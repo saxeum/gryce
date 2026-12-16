@@ -56,7 +56,7 @@ motions and operators live. `i` (and friends) return to insert.
 | --- | --- |
 | ctrl + arrows | rotate the balloon |
 | drag | rotate the balloon |
-| wheel | turn the balloon |
+| wheel | turn the balloon vertically -- scroll down pulls the south up, like scrolling a page (the opposite of a drag) |
 | ctrl + wheel | camera zoom |
 | ctrl + `+` / `-` | font scale of the active block |
 | ctrl + shift + `p` | show the clipboard around the north pole |

@@ -114,8 +114,13 @@ export function zoomCamera(view, deltaY) {
   return view;
 }
 
+// wheel: a deltaY>0 is a scroll down. It turns the balloon the way a scroll
+// moves a page, not the way a drag moves the surface: scrolling down brings the
+// southern latitudes up into view (lat0 falls), scrolling up brings the north
+// down (lat0 rises). This is the opposite of rotateByPixels, so the wheel is
+// not simply "drag by another name" -- hence the minus.
 export function turnBalloon(view, deltaY) {
-  view.lat0 = clamp(view.lat0 + deltaY * LIMITS.latPerDelta, -LIMITS.latLimit, LIMITS.latLimit);
+  view.lat0 = clamp(view.lat0 - deltaY * LIMITS.latPerDelta, -LIMITS.latLimit, LIMITS.latLimit);
   return view;
 }
 

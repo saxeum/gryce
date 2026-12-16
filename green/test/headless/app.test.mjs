@@ -111,6 +111,19 @@ test("Enter starts a new line: latitude drops, longitude returns to the margin",
   assert.ok(near(a.lat - c.lat, s.metrics.lineH, 1e-6), "dropped by one line height");
 });
 
+test("the bare wheel turns the balloon like a scroll: down moves the south up", async () => {
+  await reset();
+  await b.type("abc");
+  await settle(); // let the caret follow stop, so lat0 is still to begin with
+  const before = await state();
+  await b.wheel(+300); // scroll down, no ctrl: turns the balloon, not the camera
+  const after = await state();
+  assert.ok(after.view.lat0 < before.view.lat0, "scrolling down lowers the latitude we look at");
+  assert.equal(after.view.camZoom, before.view.camZoom, "the bare wheel does not zoom");
+  await b.wheel(-300);
+  assert.ok(near((await state()).view.lat0, before.view.lat0, 1e-9), "and scrolling up comes back");
+});
+
 test("ctrl+wheel zooms the camera but leaves the font:radius ratio alone", async () => {
   await reset();
   await b.type("abc");

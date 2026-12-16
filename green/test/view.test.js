@@ -76,6 +76,26 @@ test("rotateByPixels moves the surface with the pointer", () => {
   assert.ok(c.lat0 > lat0);
 });
 
+test("the wheel turns the balloon like a scroll, not like a drag", () => {
+  const c = v.createView();
+  const lat0 = c.lat0;
+  v.turnBalloon(c, +100); // scroll down
+  assert.ok(c.lat0 < lat0, "scrolling down brings the south up (lat0 falls)");
+  v.turnBalloon(c, -100);
+  assert.ok(Math.abs(c.lat0 - lat0) < 1e-12, "and scrolling up undoes it");
+  // the drag still moves the surface with the pointer, i.e. the other way
+  v.rotateByPixels(c, 0, +100, 100); // drag down: surface follows, lat0 rises
+  assert.ok(c.lat0 > lat0, "a drag down is the opposite of a scroll down");
+});
+
+test("the wheel turn is clamped at the poles", () => {
+  const c = v.createView();
+  for (let i = 0; i < 2000; i++) v.turnBalloon(c, +100);
+  assert.equal(c.lat0, -v.LIMITS.latLimit);
+  for (let i = 0; i < 4000; i++) v.turnBalloon(c, -100);
+  assert.equal(c.lat0, v.LIMITS.latLimit);
+});
+
 test("reset restores every default", () => {
   const c = v.createView();
   v.rotate(c, "ArrowRight");

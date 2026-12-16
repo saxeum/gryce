@@ -26,7 +26,9 @@
  *   ctrl +/-        font scale of the active block (per block, not global)
  *   ctrl+shift+p    show the clipboard wound around the north pole
  *   ctrl+shift+[ ]  scale that polar cap
- *   wheel / drag    turn the balloon
+ *   wheel           turn the balloon: scroll down pulls the south up (scroll
+ *                   semantics, the opposite of a drag)
+ *   drag            turn the balloon with the surface under the pointer
  *   click           edit the nearest text block, caret where you clicked
  *   ctrl+click      start a new text block anchored there (standard scale)
  *   double click    zoom to the block under the pointer, centred
