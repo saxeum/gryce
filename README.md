@@ -1,7 +1,8 @@
 # gryce
 
 The smallest version of the Bryce idea: a fractal heightmap, ray-marched in a
-fragment shader. 176 lines in one file, no dependencies, no build step.
+fragment shader. 175 lines across `index.html` (the page) and `main.js`
+(all the code), no dependencies, no build step.
 
 Open `index.html` in any WebGL2 browser.
 
