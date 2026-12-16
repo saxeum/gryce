@@ -32,12 +32,62 @@
     pointer-events: none;
     user-select: none;
   }
+  /* A small, always-there toolbar. ctrl+s / ctrl+o are the browser's own
+   * accelerators, so a page cannot reliably claim them; these buttons are the
+   * dependable way to save and open, and they carry the same code paths. */
+  #bar {
+    position: fixed;
+    left: 0.6rem;
+    bottom: 0.5rem;
+    display: flex;
+    gap: 0.4rem;
+    font-size: 0.75em;
+    user-select: none;
+  }
+  #bar button {
+    font: inherit;
+    color: #7d937d;
+    background: #0b120b;
+    border: 1px solid #223022;
+    border-radius: 3px;
+    padding: 0.15rem 0.5rem;
+    cursor: pointer;
+  }
+  #bar button:hover {
+    color: #cfe6cf;
+    border-color: #3a523a;
+  }
+  #toast {
+    position: fixed;
+    left: 0.6rem;
+    bottom: 2.1rem;
+    font-size: 0.75em;
+    color: #9fd89f;
+    opacity: 0;
+    transition: opacity 0.2s;
+    pointer-events: none;
+    user-select: none;
+  }
+  #toast[data-show] {
+    opacity: 1;
+  }
 </style>
 <input id="pick" type="file" accept="application/json,.json" hidden />
 <canvas></canvas>
+<div id="bar">
+  <button id="save" type="button">save</button>
+  <button id="open" type="button">open</button>
+</div>
+<div id="toast"></div>
 <div id="clip" hidden aria-hidden="true"></div>
 <div id="hud"></div>
 <script type="module">
   import { run } from "./green.js";
-  await run(document.querySelector("canvas"), document.querySelector("#pick"), document.querySelector("#clip"));
+  await run(document.querySelector("canvas"), {
+    picker: document.querySelector("#pick"),
+    clipEl: document.querySelector("#clip"),
+    saveBtn: document.querySelector("#save"),
+    openBtn: document.querySelector("#open"),
+    toastEl: document.querySelector("#toast"),
+  });
 </script>

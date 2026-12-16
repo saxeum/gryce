@@ -65,7 +65,8 @@ const COLOR_TEXT_DIM = [0.34, 0.42, 0.36, 1.0]; // the blocks you are not editin
 const COLOR_CLIP = [0.55, 0.75, 0.9, 1.0]; // the clipboard cap, so it reads as "other"
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
-export async function run(canvas, picker, clipEl) {
+export async function run(canvas, ui = {}) {
+  const { picker, saveBtn, openBtn, toastEl } = ui;
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
   if (!gl) throw new Error("no WebGL2 context");
 
@@ -391,6 +392,12 @@ export async function run(canvas, picker, clipEl) {
     reader.readAsText(file);
   }
 
+  // The buttons call exactly what the chords call. ctrl+s / ctrl+o are the
+  // browser's own accelerators and a page cannot reliably cancel them, so the
+  // toolbar is how you save and open for real.
+  saveBtn?.addEventListener("click", () => save());
+  openBtn?.addEventListener("click", () => picker?.click());
+
   picker?.addEventListener("change", () => {
     const file = picker.files?.[0];
     if (file) loadFile(file);
@@ -433,11 +440,13 @@ export async function run(canvas, picker, clipEl) {
     return true;
   }
 
+  let flashTimer = 0;
   function flash(msg) {
-    const el = document.querySelector("#hud");
-    if (!el) return;
-    el.dataset.flash = msg;
-    setTimeout(() => delete el.dataset.flash, 900);
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.dataset.show = "";
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => delete toastEl.dataset.show, 1200);
   }
 
   // Keep the insertion point in view: aim the camera at the caret. Called after
