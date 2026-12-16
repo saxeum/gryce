@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>blue</title>
+<style>
+  html,
+  body {
+    margin: 0;
+    height: 100%;
+    background: #000;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+</style>
+<canvas></canvas>
+<script>
+  /* the smallest WebGL2 program: one blue point.
+   no buffers, no attributes, no camera. */
+
+  const canvas = document.querySelector("canvas");
+  const gl = canvas.getContext("webgl2");
+
+  const VERT = `#version 300 es
+void main() {
+  gl_Position = vec4(0.0, 0.0, 0.0, 1.0);  // centre of the screen
+  gl_PointSize = 150.0;                    // a point is 1 pixel unless you say otherwise
+}`;
+
+  const FRAG = `#version 300 es
+precision highp float;        // fragment shaders must pick a float precision
+out vec4 outColor;
+void main() {
+  outColor = vec4(0.0, 0.0, 1.0, 1.0);   // blue
+}`;
+
+  function compile(type, source) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, source);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+      throw gl.getShaderInfoLog(s);
+    return s;
+  }
+
+  const program = gl.createProgram();
+  gl.attachShader(program, compile(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAG));
+  gl.linkProgram(program);
+
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    console.log(gl.getProgramInfoLog(program));   // shader logs are empty here
+  }
+
+  gl.useProgram(program);
+
+  canvas.width = innerWidth;
+  canvas.height = innerHeight;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(0, 0, 0, 1);              // the rest of the canvas: black
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.POINTS, 0, 1);         // one point, one vertex
+</script>
