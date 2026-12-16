@@ -48,7 +48,7 @@ export async function run(canvas) {
     // Every frame the square is smaller than the last, so it cannot cover the
     // previous one; clear the whole buffer, or we would just pile up rings of
     // once-bigger squares.
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    // gl.clear(gl.COLOR_BUFFER_BIT);
 
     // size runs PX_MAX -> PX_MIN, then wraps back. gl_PointSize is in pixels
     // and is clamped by the driver to ALIASED_POINT_SIZE_RANGE (often 63-255,
