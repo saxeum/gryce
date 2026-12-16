@@ -5,3 +5,6 @@ node_modules/
 review.md
 *.pdf
 !review-*.pdf
+
+# the plans/documents under docs/ keep their rendered PDF alongside the source
+!docs/*.pdf
