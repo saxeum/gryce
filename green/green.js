@@ -86,7 +86,6 @@ export async function run(canvas) {
   const U = {
     zoom: gl.getUniformLocation(prog, "uZoom"),
     pan: gl.getUniformLocation(prog, "uPan"),
-    anchor: gl.getUniformLocation(prog, "uAnchor"),
     radius: gl.getUniformLocation(prog, "uRadius"),
     camZ: gl.getUniformLocation(prog, "uCamZ"),
     focal: gl.getUniformLocation(prog, "uFocal"),
@@ -241,7 +240,6 @@ export async function run(canvas) {
     // on the live size, so it holds however the window is resized
     const radiusDev = Math.max(curve * dpr * zoom, curveMinFor(w));
     gl.uniform1f(U.zoom, zoom);
-    gl.uniform2f(U.anchor, PAD * dpr - w / 2, PAD * dpr - h / 2); // text top-left
     gl.uniform2f(U.pan, pan.x * dpr, pan.y * dpr); // pan is in CSS px
     gl.uniform1f(U.radius, radiusDev);
     gl.uniform1f(U.camZ, radiusDev + focalDev);

@@ -15,7 +15,6 @@ in vec2 aPos;    // page position, pixels, centred, unzoomed
 in vec2 aUV;     // atlas uv
 uniform float uZoom;    // text size multiplier
 uniform vec2 uPan;      // page-space pan, in unzoomed page pixels
-uniform vec2 uAnchor;   // page px that zoom grows from (text top-left)
 uniform float uRadius;  // sphere radius in pixels, pre-scaled by zoom
 uniform float uCamZ;    // camera distance from the sphere centre, pixels
 uniform float uFocal;   // focal length in pixels
@@ -23,10 +22,9 @@ uniform vec2 uRes;      // canvas size in pixels
 out vec2 vUV;
 
 void main() {
-  // pan, then zoom about the anchor so the text grows in place rather than
-  // sliding off the top-left corner
-  vec2 q = aPos + uPan;
-  vec2 l = uAnchor + (q - uAnchor) * uZoom;
+  // pan in page space, then zoom about the page centre (page coords are already
+  // centred on the canvas), so text scales from the middle of the view
+  vec2 l = (aPos + uPan) * uZoom;
   // keep the angle short of the pole: past 90 deg the far side of the sphere
   // swings into view, which reads as upside-down, mirrored text
   const float MAX_ANGLE = 1.35;      // ~77 deg
