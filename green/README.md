@@ -63,7 +63,8 @@ motions and operators live. `i` (and friends) return to insert.
 | ctrl + shift + `[` / `]` | scale that polar cap |
 | ctrl + `s` / `o` | save / open a document |
 | click | edit the nearest text block, caret where you clicked |
-| ctrl + click | start a new text block anchored there |
+| ctrl + click | start a new text block anchored there (starts small) |
+| double click | zoom to the block under the pointer, centred |
 | Tab / shift+Tab | cycle text blocks |
 | ctrl + shift + `r` | reset the view (and every block's font scale) |
 | `` ` `` | toggle the graticule |
@@ -78,6 +79,14 @@ relative to the balloon radius, in radians per advance -- and `camZoom` is how
 large the balloon is drawn. Camera zoom leaves `ratio` alone, so the text keeps
 its proportions on the surface as you zoom; only ctrl +/- changes the ratio, and
 it changes it for the active block only: each block carries its own font scale.
+The hud reports `ratio` in degrees per glyph, and latitude and longitude as
+degrees, minutes and seconds.
+
+The ratio floor is deliberately low (0.086 deg/glyph): on-screen size is
+`ratio * radiusPx`, and `radiusPx` grows with `camZoom`, so a ratio too small to
+read at zoom 1 is legible once you zoom in. What the floor really caps is how
+many glyphs fit round the balloon -- about 4200. A ctrl+click block starts at
+0.5 deg/glyph, a small label you grow with ctrl + if you want it big.
 
 There is no word wrapping by design: a line runs on in longitude. The camera
 follows the insertion point -- typing past the edge of the view eases the
@@ -86,8 +95,10 @@ Any manual rotation (drag, ctrl+arrows, wheel) releases the follow, so the
 camera never fights your hand; the next edit resumes it.
 
 There can be more than one text block on the balloon. ctrl+click drops a new
-one anchored wherever you clicked; a plain click edits the block nearest the
-point, with the caret placed there. The block being edited is bright and carries
+one anchored wherever you clicked, starting small; a plain click edits the block
+nearest the point, with the caret placed there; a double click frames the block
+under the pointer -- it centres it and zooms to fill a comfortable part of the
+view. The block being edited is bright and carries
 the caret; the rest are dimmed. Tab cycles them, and Escape (in normal mode)
 takes back an empty block you just made. Each block keeps its own font scale.
 
@@ -116,8 +127,8 @@ its scale.
 ## Tests
 
 ```
-npm test              # 100 unit tests of the pure modules; no browser
-npm run test:headless # 31 integration tests driving the real app in chromium
+npm test              # 115 unit tests of the pure modules; no browser
+npm run test:headless # 33 integration tests driving the real app in chromium
 npm run test:all
 ```
 

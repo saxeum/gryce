@@ -91,3 +91,38 @@ test("isVisible agrees with project's z sign", () => {
   assert.ok(!s.isVisible(Math.PI, 0, 0, 0), "the antipode is hidden");
   assert.ok(s.isVisible(0, 0, 0, 0), "the view centre is visible");
 });
+
+// --- angles as degrees, minutes and seconds ---
+const D = Math.PI / 180;
+
+test("formatAngle writes degrees, minutes and seconds with a hemisphere", () => {
+  assert.equal(s.formatAngle(0, "lat"), "N0\u00b000'00\"");
+  assert.equal(s.formatAngle(51.5 * D, "lat"), "N51\u00b030'00\"");
+  assert.equal(s.formatAngle(-33.8688 * D, "lat"), "S33\u00b052'08\"");
+});
+
+test("formatAngle uses E/W for longitude", () => {
+  assert.equal(s.formatAngle(0.5 * D + 0 * D, "lon"), "E0\u00b030'00\"");
+  assert.equal(s.formatAngle(-0.85, "lon"), "W48\u00b042'05\"");
+});
+
+test("formatAngle pads minutes and seconds to two digits", () => {
+  assert.equal(s.formatAngle(5 * D, "lon"), "E5\u00b000'00\"");
+  assert.equal(s.formatAngle(5.05 * D, "lon"), "E5\u00b003'00\"");
+});
+
+test("formatAngle carries rounding into the next minute and degree", () => {
+  // 10 deg 59'59.6" rounds to 11 deg 00'00", not 10 deg 60'00"
+  assert.equal(s.formatAngle((10 + 59.9999 / 60) * D, "lon"), "E11\u00b000'00\"");
+});
+
+test("formatAngle round-trips to the nearest arcsecond", () => {
+  const rad = 12.3456 * D;
+  const back = (parts) => {
+    const m = /^([NSEW])(\d+)\u00b0(\d{2})'(\d{2})"$/.exec(parts);
+    assert.ok(m, `parsed: ${parts}`);
+    const sign = m[1] === "S" || m[1] === "W" ? -1 : 1;
+    return sign * (Number(m[2]) + Number(m[3]) / 60 + Number(m[4]) / 3600) * D;
+  };
+  assert.ok(Math.abs(back(s.formatAngle(rad, "lat")) - rad) < 1 / 3600 * D + 1e-12);
+});

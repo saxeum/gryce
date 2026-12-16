@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as b from "../buffers.js";
-import { metrics, ORIGIN, RATIO } from "../text.js";
+import { metrics, ORIGIN, RATIO, NEW_BLOCK_RATIO, NEW_BLOCK_DEG } from "../text.js";
 
 const m = metrics(0.05, 1.5);
 const metricsFor = () => m; // all blocks share one ratio in these tests
@@ -106,11 +106,14 @@ test("discardIfEmpty refuses the last block and any block with text", () => {
   assert.equal(b.count(bufs), 2);
 });
 
-test("a new block starts at the default font ratio", () => {
+test("the first block starts at the default ratio, a ctrl+click block small", () => {
   const bufs = b.createBuffers();
-  assert.equal(b.activeBlock(bufs).ratio, RATIO.default);
+  assert.equal(b.activeBlock(bufs).ratio, RATIO.default, "the first block is the default size");
   b.addBlock(bufs, { lon: 0, lat: 0 });
-  assert.equal(b.activeBlock(bufs).ratio, RATIO.default);
+  assert.equal(b.activeBlock(bufs).ratio, NEW_BLOCK_RATIO, "a new block starts small");
+  assert.equal(NEW_BLOCK_DEG, 0.5, "0.5 degrees per glyph, as the hud shows");
+  assert.ok(NEW_BLOCK_RATIO < RATIO.default, "smaller than the default");
+  assert.ok(NEW_BLOCK_RATIO > RATIO.min, "but above the floor, so it is legible");
 });
 
 test("bumpRatio scales one block only: blocks are independent in size", () => {
@@ -118,8 +121,9 @@ test("bumpRatio scales one block only: blocks are independent in size", () => {
   b.activeBlock(bufs).text = "small";
   b.addBlock(bufs, { lon: 0, lat: 0 });
   b.activeBlock(bufs).text = "big";
+  const before = bufs.blocks[1].ratio;
   b.bumpRatio(b.activeBlock(bufs), +1);
-  assert.ok(bufs.blocks[1].ratio > RATIO.default, "the active block grew");
+  assert.ok(bufs.blocks[1].ratio > before, "the active block grew");
   assert.equal(bufs.blocks[0].ratio, RATIO.default, "the other block is untouched");
 });
 

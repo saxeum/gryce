@@ -16,14 +16,17 @@ function sample() {
 }
 
 test("toDoc carries the active index, and each block's text, caret, ratio, origin", () => {
-  const doc = s.toDoc(sample());
+  const bufs = sample();
+  const doc = s.toDoc(bufs);
   assert.equal(doc.green, s.FORMAT);
   assert.equal(doc.active, 1);
   assert.equal(doc.blocks.length, 2);
   assert.equal(doc.blocks[0].text, "hello\nworld");
   assert.equal(doc.blocks[0].caret, 3);
   assert.deepEqual(doc.blocks[1].origin, { lon: 0.5, lat: -0.25 });
-  assert.ok(doc.blocks[1].ratio > RATIO.default);
+  // every block's ratio is carried through verbatim, block by block
+  doc.blocks.forEach((d, i) => assert.equal(d.ratio, bufs.blocks[i].ratio, `block ${i} ratio carried`));
+  assert.notEqual(doc.blocks[0].ratio, doc.blocks[1].ratio, "the two blocks differ in scale");
 });
 
 test("a round trip through JSON preserves everything that matters", () => {

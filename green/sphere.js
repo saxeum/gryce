@@ -77,6 +77,23 @@ export function cross(a, b) {
 }
 
 // smallest signed difference a-b, wrapped to (-pi, pi]
+// A latitude or longitude in radians, written as degrees, minutes and seconds
+// ("51°28'38\""). Geography spends its angles in d/m/s, and whole degrees are too
+// coarse to read a heading off. Hemisphere letters for the two axes: lon is E/W,
+// lat is N/S. Pure, so the formatting is testable without a camera.
+export function formatAngle(rad, axis) {
+  const deg = (rad * 180) / Math.PI;
+  const hemi = axis === "lat" ? (deg < 0 ? "S" : "N") : deg < 0 ? "W" : "E";
+  const a = Math.abs(deg);
+  let d = Math.floor(a);
+  let m = Math.floor((a - d) * 60);
+  let sec = Math.round(((a - d) * 60 - m) * 60);
+  if (sec === 60) { sec = 0; m += 1; } // rounding can carry into the minute
+  if (m === 60) { m = 0; d += 1; }
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${hemi}${d}\u00b0${pad(m)}'${pad(sec)}"`;
+}
+
 export function angleDelta(a, b) {
   let d = (a - b) % (2 * Math.PI);
   if (d > Math.PI) d -= 2 * Math.PI;

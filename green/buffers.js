@@ -7,14 +7,14 @@
  * edit.
  */
 
-import { ORIGIN, RATIO, clampCaret, nearestCaret, caretLonLat, metrics, stepRatio } from "./text.js";
+import { ORIGIN, RATIO, NEW_BLOCK_RATIO, clampCaret, nearestCaret, caretLonLat, metrics, stepRatio } from "./text.js";
 
-export function createBlock(origin = ORIGIN, text = "") {
+export function createBlock(origin = ORIGIN, text = "", ratio = RATIO.default) {
   return {
     text,
     caret: 0,
     origin: { lon: origin.lon, lat: origin.lat },
-    ratio: RATIO.default, // font-size : radius, per block (ctrl +/- edits one block)
+    ratio, // font-size : radius, per block (ctrl +/- edits one block)
   };
 }
 
@@ -34,9 +34,11 @@ export function createBuffers() {
 // the block being edited
 export const activeBlock = (bufs) => bufs.blocks[bufs.active];
 
-// a new block at `origin`, made active, with the caret at its beginning
+// a new block at `origin`, made active, with the caret at its beginning. A
+// fresh ctrl+click block starts small (NEW_BLOCK_RATIO): it is a label on the
+// planet, grown with ctrl + if wanted, not a full-size block by default.
 export function addBlock(bufs, origin) {
-  bufs.blocks.push(createBlock(origin));
+  bufs.blocks.push(createBlock(origin, "", NEW_BLOCK_RATIO));
   bufs.active = bufs.blocks.length - 1;
   return bufs;
 }
