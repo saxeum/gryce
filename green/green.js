@@ -154,15 +154,15 @@ function buildAtlas(gl, dpr) {
   atlas.height = rows * cellH;
   const ctx = atlas.getContext("2d");
   ctx.font = `${size}px "Monofur Nerd Font"`;
-  ctx.textBaseline = "alphabetic";
+  ctx.textBaseline = "top";
   ctx.fillStyle = "#fff";
 
   const cells = new Map();
-  const baseline = cellH - Math.floor(size * 0.28); // room for descenders
+  const topGap = Math.round(size * 0.12); // a little air above the glyph
   CHARS.forEach((ch, i) => {
     const cx = (i % cols) * cellW;
     const cy = Math.floor(i / cols) * cellH;
-    ctx.fillText(ch, cx + 1, cy + baseline);
+    ctx.fillText(ch, cx + 1, cy + topGap);
     cells.set(ch, {
       u0: cx / atlas.width,
       v0: cy / atlas.height,
@@ -208,11 +208,13 @@ function buildAtlas(gl, dpr) {
 // one quad (6 verts of x,y,u,v) for a glyph cell placed at pen (x, y)
 function quad(x, y, w, h, cell) {
   const { u0, v0, u1, v1 } = cell;
-  // v flips: canvas rows are top-down, GL texture rows are bottom-up
-  const TL = [x, y, u0, v1];
-  const TR = [x + w, y, u1, v1];
-  const BL = [x, y + h, u0, v0];
-  const BR = [x + w, y + h, u1, v0];
+  // texImage2D already puts the image's top row at v=0, so screen-top maps to
+  // v0 (the cell's top) -- no extra flip. Adding one turned the glyphs upside
+  // down.
+  const TL = [x, y, u0, v0];
+  const TR = [x + w, y, u1, v0];
+  const BL = [x, y + h, u0, v1];
+  const BR = [x + w, y + h, u1, v1];
   return new Float32Array([...TL, ...BL, ...TR, ...TR, ...BL, ...BR]);
 }
 
