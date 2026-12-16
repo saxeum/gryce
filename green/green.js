@@ -31,9 +31,15 @@
  *   drag            turn the balloon with the surface under the pointer
  *   click           edit the nearest text block, caret where you clicked
  *   ctrl+click      start a new text block anchored there (standard scale)
- *   double click    zoom to the block under the pointer, centred
- *   Tab / shift+Tab cycle the text blocks
+ *   double click    put the caret where you clicked, settle the view there
+ *   Tab / shift+Tab cycle the text blocks, each at its own comfort zoom
  *   ctrl+shift+r    reset the view      `   toggle the graticule
+ *
+ * Both size controls -- ctrl+wheel and ctrl +/- -- step finer once the camera is
+ * zoomed in past the standard reading zoom (view.stepDamp), so a step close in
+ * is a small move on screen. Double click and Tab settle on the comfort zoom of
+ * the block they land on (view.comfortZoom), which is the zoom at which its
+ * glyphs read at the standard apparent size.
  *
  * Insert mode:
  *   type            insert at the caret; Enter starts a new line
@@ -170,13 +176,13 @@ export async function run(canvas, ui = {}) {
     }
     if (ctrl && (e.key === "=" || e.key === "+")) {
       e.preventDefault();
-      buffers.bumpRatio(b, +1);
+      buffers.bumpRatio(b, +1, view.stepDamp(cam.camZoom));
       done(true);
       return;
     }
     if (ctrl && (e.key === "-" || e.key === "_")) {
       e.preventDefault();
-      buffers.bumpRatio(b, -1);
+      buffers.bumpRatio(b, -1, view.stepDamp(cam.camZoom));
       done(true);
       return;
     }
@@ -234,7 +240,10 @@ export async function run(canvas, ui = {}) {
     if (e.key === "Tab" && buffers.count(bufs) > 1) {
       e.preventDefault();
       buffers.select(bufs, (bufs.active + (e.shiftKey ? -1 : 1) + buffers.count(bufs)) % buffers.count(bufs));
-      done(true);
+      // land on the next block at its own comfort zoom: blocks carry their own
+      // font scale, so one zoom cannot suit them all
+      cam.camZoom = view.comfortZoom(bk().ratio);
+      done(true); // and ease to its caret (done -> followCaret)
       return;
     }
 
@@ -325,7 +334,7 @@ export async function run(canvas, ui = {}) {
     "wheel",
     (e) => {
       e.preventDefault();
-      if (e.ctrlKey) view.zoomCamera(cam, e.deltaY);
+      if (e.ctrlKey) view.zoomCamera(cam, e.deltaY, view.stepDamp(cam.camZoom));
       else view.releaseAim(view.turnBalloon(cam, e.deltaY));
       dirty = true;
       hud();
@@ -370,20 +379,21 @@ export async function run(canvas, ui = {}) {
     canvas.releasePointerCapture(e.pointerId);
   });
 
-  // double click frames a block: aim at its middle and zoom so it fills a
-  // comfortable part of the view. The span framed is the larger of the block's
-  // width and height, so a tall block and a wide one both frame sensibly.
+  // double click: pick the block under the pointer, put the caret where you
+  // clicked, and settle the view on that insertion point at the comfort zoom --
+  // the size the text reads at, not the whole block squeezed into the frame.
+  // Framing the whole block used to zoom a long line right out, the opposite of
+  // what you want when you double click a word. The pan eases (aimAt), the zoom
+  // is set at once.
   canvas.addEventListener("dblclick", (e) => {
     const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
     if (!ll) return;
     const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
     buffers.select(bufs, n.block, n.caret);
     const b = bk();
-    const m = metricsFor(b);
-    const e2 = text.extent(b.text, m);
-    const c = text.center(b.text, m, b.origin);
-    view.aimAt(cam, c.lon, c.lat); // ease to the middle, not the caret
-    view.frameSpan(cam, Math.max(e2.width, e2.height));
+    const c = text.caretLonLat(b.text, b.caret, metricsFor(b), b.origin);
+    cam.camZoom = view.comfortZoom(b.ratio);
+    view.aimAt(cam, c.lon, c.lat);
     dirty = true;
     hud();
   });

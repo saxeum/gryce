@@ -21,9 +21,11 @@ export function createBlock(origin = ORIGIN, text = "", ratio = RATIO.default) {
 // the layout metrics of a block, given the atlas line ratio
 export const metricsOf = (block, lineRatio) => metrics(block.ratio, lineRatio);
 
-// change one block's font scale (ctrl +/-), leaving every other block alone
-export function bumpRatio(block, dir) {
-  block.ratio = stepRatio(block.ratio, dir);
+// change one block's font scale (ctrl +/-), leaving every other block alone.
+// `damp` in (0,1] shrinks the step; the app passes view.stepDamp so the step is
+// finer when the camera is zoomed in.
+export function bumpRatio(block, dir, damp = 1) {
+  block.ratio = stepRatio(block.ratio, dir, damp);
   return block;
 }
 

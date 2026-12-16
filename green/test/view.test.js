@@ -203,40 +203,66 @@ test("stepping down from the default reaches the floor and stops there", () => {
   assert.ok(steps > 10, "there is real range to step through");
 });
 
-// --- framing a block (double click) ---
-test("frameSpan zooms in more for a smaller block", () => {
-  const small = v.createView(), big = v.createView();
-  v.frameSpan(small, 0.05);
-  v.frameSpan(big, 0.9);
-  assert.ok(small.camZoom > big.camZoom, "a small block needs more zoom");
+// --- the comfort zoom (double click, Tab, the opening view) ---
+test("comfortZoom is the startup zoom for the standard scale", () => {
+  assert.equal(v.comfortZoom(RATIO.default), v.START_ZOOM);
+  assert.ok(Math.abs(v.START_ZOOM - v.REFERENCE_RATIO / RATIO.default) < 1e-12);
 });
 
-test("frameSpan makes the block fill a comparable part of the view either way", () => {
-  // the same fraction of the view for two very different spans, within the
-  // camera's range
-  const a = v.createView(), b = v.createView();
-  v.frameSpan(a, 0.2);
-  v.frameSpan(b, 0.8);
-  const fill = (zoom, span) => (span * v.BASE_FRACTION * zoom) / (Math.PI / 2);
-  assert.ok(Math.abs(fill(a.camZoom, 0.2) - fill(b.camZoom, 0.8)) < 1e-9, "same fill fraction");
+test("comfortZoom holds the apparent glyph size: ratio * zoom is the reference", () => {
+  for (const ratio of [0.0012, 0.004, RATIO.default, 0.05, 0.2]) {
+    const z = v.comfortZoom(ratio);
+    if (z > v.LIMITS.camMin && z < v.LIMITS.camMax) {
+      assert.ok(Math.abs(ratio * z - v.REFERENCE_RATIO) < 1e-12, `${ratio}: ${ratio * z}`);
+    }
+  }
 });
 
-test("frameSpan never frames tighter than the floor, and clamps a huge span", () => {
-  const vv = v.createView();
-  // an empty or one-glyph block must not zoom to the camera limit; the floor
-  // span keeps it sane, so a tiny span lands on the floor's zoom, not camMax
-  const floorZoom = v.createView();
-  v.frameSpan(floorZoom, v.FRAME_MIN_SPAN);
-  v.frameSpan(vv, 1e-6);
-  assert.equal(vv.camZoom, floorZoom.camZoom, "a tiny span frames at the floor");
-  assert.ok(vv.camZoom <= v.LIMITS.camMax, "and never past the camera limit");
-  v.frameSpan(vv, 100);
-  assert.equal(vv.camZoom, v.LIMITS.camMin, "a huge span stops at the min zoom");
+test("comfortZoom shrinks as the block's font grows, and is clamped", () => {
+  assert.ok(v.comfortZoom(0.002) > v.comfortZoom(0.02), "a smaller font needs more zoom");
+  assert.equal(v.comfortZoom(RATIO.min), v.LIMITS.camMax, "a floor-sized font clamps at the camera limit");
+  assert.equal(v.comfortZoom(RATIO.max), v.LIMITS.camMin, "a huge font clamps at the min zoom");
 });
 
-test("frameSpan ignores the sign of the span", () => {
-  const a = v.createView(), b = v.createView();
-  v.frameSpan(a, 0.3);
-  v.frameSpan(b, -0.3);
-  assert.equal(a.camZoom, b.camZoom);
+// --- damping the size steps when zoomed in ---
+test("stepDamp is a full step at or below the reading zoom, finer above it", () => {
+  assert.equal(v.stepDamp(v.START_ZOOM), 1);
+  assert.equal(v.stepDamp(v.LIMITS.camMin), 1, "zoomed out: never damped");
+  const high = v.stepDamp(v.LIMITS.camMax);
+  assert.ok(high > 0 && high < 1, `damped at the camera limit (${high})`);
+  assert.ok(v.stepDamp(2 * v.START_ZOOM) > v.stepDamp(4 * v.START_ZOOM), "and falls as it zooms in");
+});
+
+test("a notch at the reading zoom is the notch it always was", () => {
+  // the damping is exactly 1 there, so this is the un-damped formula
+  const damped = v.createView(), plain = v.createView();
+  v.zoomCamera(damped, -100, v.stepDamp(v.START_ZOOM));
+  v.zoomCamera(plain, -100);
+  assert.equal(damped.camZoom, plain.camZoom);
+  assert.ok(damped.camZoom > v.START_ZOOM, "and it does move the zoom in");
+});
+
+test("a notch at the camera limit is finer than it used to be, but not dead", () => {
+  const damp = v.stepDamp(v.LIMITS.camMax);
+  const out = (d) => {
+    const c = v.createView();
+    c.camZoom = v.LIMITS.camMax;
+    v.zoomCamera(c, +100, d);
+    return c.camZoom / v.LIMITS.camMax; // the fraction one notch leaves behind
+  };
+  const damped = out(damp), plain = out(1);
+  assert.ok(damped > plain, "a damped notch moves the zoom less than an undamped one");
+  assert.ok(damped > 0.9, "but still moves it: not a dead control");
+  assert.ok(1 - damped < (1 - plain) / 2, "and it is properly finer, not a hair");
+});
+
+test("the whole zoom range is still a couple of dozen notches wide", () => {
+  const c = v.createView();
+  let n = 0;
+  while (c.camZoom < v.LIMITS.camMax && n < 1000) {
+    v.zoomCamera(c, -100, v.stepDamp(c.camZoom));
+    n++;
+  }
+  assert.ok(n > 8, `not absurdly fine (${n} notches)`);
+  assert.ok(n < 40, `not a slog either (${n} notches to the limit)`);
 });

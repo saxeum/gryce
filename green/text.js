@@ -38,7 +38,16 @@ export const RATIO = {
 };
 
 export const clampRatio = (r) => Math.max(RATIO.min, Math.min(RATIO.max, r));
-export const stepRatio = (r, dir) => clampRatio(r * (dir > 0 ? RATIO.factor : 1 / RATIO.factor));
+
+// One press of ctrl +/-: scale the ratio by RATIO.factor (or divide it), so
+// presses are reversible. `damp` in (0,1] shrinks the step -- the caller passes
+// a smaller one when the camera is zoomed in (view.stepDamp), where a full step
+// is a large jump across the screen. It is applied to the *difference* from 1,
+// so a damped step is still exactly undone by the opposite press.
+export const stepRatio = (r, dir, damp = 1) => {
+  const up = 1 + (RATIO.factor - 1) * damp;
+  return clampRatio(r * (dir > 0 ? up : 1 / up));
+};
 
 // Where line 0 of a block sits by default. Each block may carry its own origin
 // (a new text buffer is anchored wherever it was created), so every placement
@@ -83,23 +92,6 @@ export const lineEnd = (text, caret) => {
   const { line } = lineCol(text, caret);
   return toIndex(text, line, splitLines(text)[line].length);
 };
-
-// The block's size in radians: its widest line in longitude, its line count in
-// latitude. Used to frame a block (double click). Pure.
-export function extent(text, m) {
-  const lines = splitLines(text);
-  const cols = lines.reduce((n, l) => Math.max(n, l.length), 0);
-  return { cols, rows: Math.max(1, lines.length), width: cols * m.advance, height: Math.max(1, lines.length) * m.lineH };
-}
-
-// The middle of a block's ink on the balloon: the camera aims here to centre it.
-// Longitude is the midpoint of the widest line; latitude is the midpoint of the
-// text's vertical span (the top-left is the origin, and lat falls as text goes
-// down, so the centre is half a block below the origin). Pure.
-export function center(text, m, origin = ORIGIN) {
-  const { cols, rows } = extent(text, m);
-  return { lon: origin.lon + (cols * m.advance) / 2, lat: origin.lat - (rows * m.lineH) / 2 };
-}
 
 // caret index -> (lon, lat) of that slot on the balloon
 export function caretLonLat(text, caret, m, origin = ORIGIN) {

@@ -64,10 +64,15 @@ motions and operators live. `i` (and friends) return to insert.
 | ctrl + `s` / `o` | save / open a document |
 | click | edit the nearest text block, caret where you clicked |
 | ctrl + click | start a new text block anchored there (standard scale) |
-| double click | zoom to the block under the pointer, centred |
-| Tab / shift+Tab | cycle text blocks |
+| double click | put the caret where you clicked, and settle the view on it at the comfort zoom |
+| Tab / shift+Tab | cycle text blocks, each at its own comfort zoom |
 | ctrl + shift + `r` | reset the view (and every block's font scale) |
 | `` ` `` | toggle the graticule |
+
+Both size steps get finer once you are zoomed in past the standard reading zoom
+(`view.stepDamp`): above it a wheel notch or a `ctrl +/-` press moves the picture
+by a smaller fraction, where a full step would be a jump across the screen. Below
+it the step is what it always was.
 
 A document saves as JSON: every block's text, caret, font scale and anchor,
 plus which block is active. `ctrl+s` downloads it, `ctrl+o` opens one back;
@@ -89,6 +94,13 @@ text is the same apparent size it would be at any other ratio, not tiny. A
 ctrl+click block starts at the same standard scale, so a fresh block and a fresh
 session look alike.
 
+That apparent size is what the comfort zoom holds: `comfortZoom(ratio)` is
+`REFERENCE_RATIO/ratio`, the zoom at which a block's glyphs read at the reference
+size, clamped to the camera range. `START_ZOOM` is just the comfort zoom of the
+standard scale, and double click and Tab settle on the comfort zoom of whatever
+block they land on -- so a block you have grown, or shrunk to a tiny label, is
+legible as soon as you get to it.
+
 The ratio floor is deliberately low (0.029 deg/glyph): on-screen size is
 `ratio * radiusPx`, and `radiusPx` grows with `camZoom`, so a ratio too small to
 read at zoom 1 is legible once you zoom in. What the floor really caps is how
@@ -103,12 +115,13 @@ Any manual rotation (drag, ctrl+arrows, wheel) releases the follow, so the
 camera never fights your hand; the next edit resumes it.
 
 There can be more than one text block on the balloon. ctrl+click drops a new
-one anchored wherever you clicked, at the standard scale; a plain click edits the block
-nearest the point, with the caret placed there; a double click frames the block
-under the pointer -- it centres it and zooms to fill a comfortable part of the
-view. The block being edited is bright and carries
-the caret; the rest are dimmed. Tab cycles them, and Escape (in normal mode)
-takes back an empty block you just made. Each block keeps its own font scale.
+one anchored wherever you clicked, at the standard scale; a plain click edits the
+block nearest the point, with the caret placed there; a double click puts the
+caret where you clicked and settles the view there at the comfort zoom. The block
+being edited is bright and carries
+the caret; the rest are dimmed. Tab cycles them -- landing on each block at its
+own comfort zoom, since the blocks carry separate font scales -- and Escape (in
+normal mode) takes back an empty block you just made.
 
 `ctrl+shift+p` shows the clipboard wound around the north pole, scaled down:
 each line of the yanked text becomes a parallel of latitude, and the cap shrinks

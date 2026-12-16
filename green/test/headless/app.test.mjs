@@ -379,26 +379,98 @@ test("a plain click selects the nearest block to edit", async () => {
   assert.equal(typed.blocks[1].text, "right", "second untouched");
 });
 
-test("double click zooms to the block and centres it", async () => {
+test("double click lands on the insertion point at the comfort zoom", async () => {
   await reset();
-  await settle();
-  // make a small block, then aim the camera away so the zoom change is real
-  const home = (await state()).blocks[0].origin;
+  // grow the font, so the comfort zoom is below the zoom the app happens to be
+  // at: the point is that the zoom is chosen, not kept
+  for (let i = 0; i < 5; i++) await b.key("+", { ctrl: true });
   await b.type("label");
   await settle();
   const before = await state();
-  const at = await projectPoint(home.lon + 3 * before.blocks[0].ratio, home.lat - before.blocks[0].ratio);
+  assert.ok(before.view.camZoom > 1, "starting in, so the zoom change is real");
+  // double click the third caret slot (3 glyph widths in), not halfway between
+  // two slots, so the nearest-caret snap is unambiguous
+  const home = before.blocks[0].origin;
+  const at = await projectPoint(home.lon + 3 * before.blocks[0].ratio, home.lat);
   await b.dblclick(Math.round(at.x), Math.round(at.y));
   await settle();
   const after = await state();
-  assert.ok(after.view.camZoom > before.view.camZoom, "zoomed in on the block");
-  assert.equal(after.active, 0, "and selected the block it framed");
-  // centred on the block's middle, not its top-left origin: "label" is five
-  // glyphs wide and one line, so the middle sits half its width right of the origin
   const b0 = after.blocks[0];
-  const midLon = b0.origin.lon + (5 * b0.ratio) / 2;
-  assert.ok(Math.abs(after.view.lon0 - midLon) < 1e-3, "camera settled on the block's middle");
+  assert.ok(near(after.caret, 3, 0.9), `caret landed on the click (got ${after.caret})`);
+  // the zoom is the comfort zoom for this block's font scale: ratio*zoom back
+  // at the reference, so the glyphs read the same size as the standard scale
+  assert.ok(near(b0.ratio * after.view.camZoom, 0.045, 1e-9), "the comfort zoom, not the whole block framed");
+  assert.ok(near(after.view.lon0, after.caretAt.lon, 1e-4), "centred on the insertion point");
+  assert.ok(near(after.view.lat0, after.caretAt.lat, 1e-4), "in both axes");
   assert.equal(after.view.following, false, "the ease finished, so nothing is still moving");
+});
+
+test("double click does not zoom out to fit a long block", async () => {
+  await reset();
+  await b.type("a very long line of text that would not fit at the reading zoom");
+  await settle();
+  await b.click(300, 300, { ctrl: true }); // a second block to click on
+  await b.type("x");
+  await settle();
+  const before = await state();
+  // double click the long block: framing the whole thing would zoom right out
+  const g = before.blocks[0];
+  const at = await projectPoint(g.origin.lon + g.ratio, g.origin.lat);
+  await b.dblclick(Math.round(at.x), Math.round(at.y));
+  await settle();
+  const after = await state();
+  assert.ok(after.view.camZoom >= before.view.camZoom, "the zoom did not fall to fit the whole block");
+  const b0 = after.blocks[after.active];
+  assert.ok(near(b0.ratio * after.view.camZoom, 0.045, 1e-9), "still the comfort zoom for that block");
+});
+
+test("Tab lands on the next block at its own comfort zoom", async () => {
+  await reset();
+  await b.type("one");
+  await b.click(300, 300, { ctrl: true }); // a second block
+  await b.type("two");
+  // give the two blocks different font scales, so one zoom cannot suit both
+  for (let i = 0; i < 15; i++) await b.key("+", { ctrl: true });
+  await settle();
+  const grown = await state();
+  assert.equal(grown.active, 1);
+  await b.key("Tab");
+  await settle();
+  const first = await state();
+  assert.equal(first.active, 0, "Tab cycled to the other block");
+  assert.ok(near(first.blocks[0].ratio * first.view.camZoom, 0.045, 1e-9), "its own comfort zoom");
+  await b.key("Tab");
+  await settle();
+  const second = await state();
+  assert.equal(second.active, 1, "and back again");
+  assert.ok(near(second.blocks[1].ratio * second.view.camZoom, 0.045, 1e-9), "the grown block's comfort zoom");
+  assert.ok(second.view.camZoom < first.view.camZoom, "which is smaller, since its font is larger");
+  assert.ok(near(second.view.lon0, second.caretAt.lon, 1e-4), "settled on the block's insertion point");
+});
+
+test("the size steps are finer once the camera is zoomed in", async () => {
+  await reset();
+  await b.type("abc");
+  await settle();
+  const atReadingZoom = await state();
+  await b.key("+", { ctrl: true });
+  const stepAtReading = (await state()).blocks[0].ratio / atReadingZoom.blocks[0].ratio;
+  // zoom in a long way, then step the font again
+  for (let i = 0; i < 25; i++) await b.wheel(-300, { ctrl: true });
+  const zoomed = await state();
+  assert.ok(zoomed.view.camZoom > atReadingZoom.view.camZoom, "we are zoomed in");
+  await b.key("+", { ctrl: true });
+  const stepZoomed = (await state()).blocks[0].ratio / zoomed.blocks[0].ratio;
+  assert.ok(stepZoomed < stepAtReading, `finer when zoomed in (${stepZoomed.toFixed(3)} < ${stepAtReading.toFixed(3)})`);
+  // and the wheel itself likewise moves the zoom by a smaller fraction
+  const near = (await state()).view.camZoom;
+  await b.wheel(-100, { ctrl: true });
+  const wheelFrac = (await state()).view.camZoom / near;
+  const out = await state();
+  await b.wheel(+100, { ctrl: true });
+  const wheelFracOut = (await state()).view.camZoom / out.view.camZoom;
+  assert.ok(wheelFracOut > 0.9, `a notch still moves the zoom (${wheelFracOut.toFixed(3)})`);
+  assert.ok(wheelFrac < 1.1, `but gently (${wheelFrac.toFixed(3)})`);
 });
 
 test("only the active block carries the caret; all blocks are drawn", async () => {

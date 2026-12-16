@@ -8,10 +8,10 @@ import { angleDelta } from "./sphere.js";
 
 export const LIMITS = {
   camMin: 0.3,
-  // A block can be small (a fresh one is a 0.5 deg/glyph label), and double
-  // click frames it by zooming in; 20 was not enough headroom for that, so it
-  // saturated on anything under ~6 deg. 40 leaves room down to the framing
-  // floor below.
+  // Comfortable reading of a block means zoom = REFERENCE_RATIO/ratio, and a
+  // block's ratio can be tiny (RATIO.min is 0.0005). 40 covers everything down
+  // to ratio ~0.0011; below that the camera is clamped and the text stays
+  // smaller than the comfort size, which is the honest thing to show.
   camMax: 40,
   rotStep: (7.5 * Math.PI) / 180,
   latLimit: (85 * Math.PI) / 180,
@@ -21,16 +21,28 @@ export const LIMITS = {
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-// The camera opens zoomed in, so the default block is legible straight away even
-// though its ratio is small. The reference is the apparent size a block used to
-// have at zoom 1 (ratio 0.045): the startup text keeps that size.
+// The reference apparent size, in radians of glyph advance at zoom 1: the size
+// the startup text has always had (ratio 0.045). On-screen advance is
 //
 //   on-screen advance = ratio * BASE_FRACTION * min(w,h) * camZoom
 //
-// so holding the product ratio*camZoom fixed keeps the size. camZoom is only a
-// number here; createView clamps nothing, and the controls clamp as usual.
+// so holding the product ratio*camZoom at this reference keeps a glyph's
+// apparent size, and that is what "comfortable" means below.
 export const REFERENCE_RATIO = 0.045;
-export const START_ZOOM = REFERENCE_RATIO / RATIO.default;
+
+// The zoom at which a block reads comfortably: the apparent glyph size the app
+// opens with, which is held by keeping ratio*camZoom at the reference. So the
+// comfort zoom is REFERENCE_RATIO/ratio -- large for a small block, small for a
+// grown one -- clamped to what the camera can do. The app opens here (for the
+// default ratio that is START_ZOOM), and double click and Tab settle here, so
+// whatever block you land on is legible without hunting for the right zoom.
+export function comfortZoom(ratio) {
+  return clamp(REFERENCE_RATIO / ratio, LIMITS.camMin, LIMITS.camMax);
+}
+
+// the comfort zoom of the standard scale: where the app opens, and the zoom
+// above which size steps start to be damped (see stepDamp)
+export const START_ZOOM = comfortZoom(RATIO.default);
 
 export function createView() {
   return {
@@ -109,8 +121,28 @@ export function rotateByPixels(view, dx, dy, radiusPx) {
   return view;
 }
 
-export function zoomCamera(view, deltaY) {
-  view.camZoom = clamp(view.camZoom * Math.exp(-deltaY * LIMITS.camPerDelta), LIMITS.camMin, LIMITS.camMax);
+// How much to shrink one size step, for a camera at `camZoom`. At or below the
+// standard reading zoom it is 1: a full step, the step the app has always used.
+// Above it the step is damped, because the same fraction of a *bigger* picture
+// is a bigger jump across the screen, and adjusting the size close in is the
+// one place a coarse step hurts.
+//
+// The damping is the geometric mean of the two obvious rules -- a fixed
+// fraction of the current zoom (1) and a fixed amount of zoom per notch
+// (reading/camZoom). Taken literally, the first never gets fine enough up top
+// and the second stretches the whole range to ~45 notches; halfway between them
+// the near end is fine (a notch at the camera limit moves ~5% where it used to
+// move ~16%) while the wheel still crosses the range in a couple of dozen
+// turns. It is a smooth function of camZoom alone, so opposite steps still
+// cancel while the zoom stands still.
+export function stepDamp(camZoom) {
+  return Math.min(1, Math.sqrt(START_ZOOM / camZoom));
+}
+
+// ctrl+wheel: camera zoom. `damp` in (0,1] scales a step down; the app passes
+// stepDamp(camZoom), and 1 (the default) is the undamped step.
+export function zoomCamera(view, deltaY, damp = 1) {
+  view.camZoom = clamp(view.camZoom * Math.exp(-deltaY * LIMITS.camPerDelta * damp), LIMITS.camMin, LIMITS.camMax);
   return view;
 }
 
@@ -121,29 +153,6 @@ export function zoomCamera(view, deltaY) {
 // not simply "drag by another name" -- hence the minus.
 export function turnBalloon(view, deltaY) {
   view.lat0 = clamp(view.lat0 - deltaY * LIMITS.latPerDelta, -LIMITS.latLimit, LIMITS.latLimit);
-  return view;
-}
-
-// Frame a block: pick the camera zoom that makes something spanning `span`
-// radians fill a comfortable part of the view. Used by double click.
-//
-// The visible hemisphere runs pi/2 radians from the centre to the limb, so the
-// screen has about radiusPx/(pi/2) px per radian near the middle. A block of
-// angular span `span` therefore spans span*radiusPx/(pi/2) px, and radiusPx is
-// BASE_FRACTION*min(w,h)*camZoom -- so the min(w,h) cancels and the zoom is
-// independent of the window size:
-//
-//   FRAME_FILL * min(w,h) = span * BASE_FRACTION * min(w,h) * camZoom / (pi/2)
-//
-// A floor on the span keeps an empty or one-glyph block from zooming to the
-// limit, and the result is clamped to the camera's own range.
-export const FRAME_FILL = 0.62; // how much of the view's short side to fill
-export const FRAME_MIN_SPAN = (4 * Math.PI) / 180; // never frame tighter than ~4 deg
-
-export function frameSpan(view, span) {
-  const s = Math.max(Math.abs(span), FRAME_MIN_SPAN);
-  const zoom = (FRAME_FILL * (Math.PI / 2)) / (BASE_FRACTION * s);
-  view.camZoom = clamp(zoom, LIMITS.camMin, LIMITS.camMax);
   return view;
 }
 
