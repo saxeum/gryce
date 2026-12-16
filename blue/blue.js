@@ -11,7 +11,10 @@
  */
 
 export async function run(canvas) {
-    const gl = canvas.getContext('webgl2');
+    // preserveDrawingBuffer keeps what we draw between frames: without it the
+    // browser hands us a freshly-cleared (transparent black) back buffer
+    // after every composite, so points drawn in earlier frames would vanish.
+    const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true });
     if (!gl) throw new Error('no WebGL2 context');
 
     // load shaders -- the whole reason the GLSL lives in its own files
