@@ -27,27 +27,22 @@ const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0]; // pale green
 const COLOR_CARET = [0.43, 0.88, 0.43, 1.0]; // accent green
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
-// camera field of view: a normal lens, so the curvature reads as gentle depth
-const FOCAL = Math.tan((55 * Math.PI) / 180 / 2);
+// Curvature is the sphere radius in CSS pixels: big = flat, small = strongly
+// curved. The camera is a long lens (focal ~2x the window), so the visible
+// patch is nearly orthographic and only the curvature bends the text.
+const CURVE_DEFAULT = 900; // px radius; a gentle but clearly visible bow
+const CURVE_MIN = 250; // tightest bend
+const CURVE_MAX = 1e6; // effectively flat
+const CURVE_STEP = 60; // px per keypress
 
-// curvature presets, in 1/px: 1/radius. 0 is flat; 0.0008 bows a line ~25px.
-const CURVE_MIN = 0;
-const CURVE_MAX = 0.0025;
-const CURVE_STEP = 0.0001;
+// focal length in pixels: a long lens keeps the centre 1:1 and distortion low
+const focalFor = (widthPx) => 2 * widthPx;
 
 // printable ASCII, the range an atlas needs to cover for a text box
 const CHARS = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
 
-// curvature is clamped off zero: the sphere parametrisation is singular at
-// kappa=0 (all vertices collapse to the pole). 1e-5 renders as flat to the eye.
-const KAPPA_FLOOR = 1e-5;
-
-// camera distance (in sphere radii) that makes the page centre 1:1 with screen
-// pixels, for a given curvature. Independent of zoom, so zoom is a clean
-// multiplier on top.
-function camZFor(kappa, widthCss, aspect) {
-  return 1 + (Math.max(kappa, KAPPA_FLOOR) * widthCss) / (2 * FOCAL * aspect);
-}
+// camera sits one focal length above the sphere surface
+const camZFor = (radius, widthPx) => radius + focalFor(widthPx);
 
 export async function run(canvas) {
   const gl = canvas.getContext("webgl2", { alpha: false });
@@ -73,12 +68,19 @@ export async function run(canvas) {
 
   gl.useProgram(prog);
   gl.uniform1i(gl.getUniformLocation(prog, "uAtlas"), 0);
+
+  // glyphs are white-on-transparent, so their alpha must blend -- without this
+  // every quad paints solid and the text merges into one block
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
   const U = {
     zoom: gl.getUniformLocation(prog, "uZoom"),
-    kappa: gl.getUniformLocation(prog, "uKappa"),
+    anchor: gl.getUniformLocation(prog, "uAnchor"),
+    radius: gl.getUniformLocation(prog, "uRadius"),
     camZ: gl.getUniformLocation(prog, "uCamZ"),
     focal: gl.getUniformLocation(prog, "uFocal"),
-    aspect: gl.getUniformLocation(prog, "uAspect"),
+    res: gl.getUniformLocation(prog, "uRes"),
     colour: gl.getUniformLocation(prog, "uColor"),
   };
 
@@ -86,7 +88,7 @@ export async function run(canvas) {
   let text = "";
   let caret = 0;
   let zoom = 1;
-  let curve = 0.0008; // a small, noticeable default
+  let curve = CURVE_DEFAULT; // sphere radius in px
   let scroll = 0; // first visible page row (for long text)
   let dirty = true;
 
@@ -111,9 +113,9 @@ export async function run(canvas) {
     } else if (e.key === "-" || e.key === "_") {
       zoom = Math.max(0.15, zoom / 1.12); // zoom out
     } else if (e.key === "[") {
-      setCurve(curve - CURVE_STEP);
+      setCurve(curve / 1.3); // smaller radius: more curve
     } else if (e.key === "]") {
-      setCurve(curve + CURVE_STEP);
+      setCurve(curve * 1.3); // bigger radius: flatter
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       text = text.slice(0, caret) + e.key + text.slice(++caret);
     } else {
@@ -134,7 +136,8 @@ export async function run(canvas) {
       if (e.ctrlKey) {
         zoom = Math.min(8, Math.max(0.15, zoom * Math.exp(-e.deltaY * 0.01)));
       } else {
-        curve = Math.min(CURVE_MAX, Math.max(CURVE_MIN, curve + e.deltaY * 1e-6));
+        // up (deltaY<0) = more curve = smaller radius
+        curve = Math.min(CURVE_MAX, Math.max(CURVE_MIN, curve * Math.exp(e.deltaY * 0.001)));
       }
       dirty = true;
       updateHud();
@@ -143,13 +146,13 @@ export async function run(canvas) {
   );
 
   function setCurve(v) {
-    curve = Math.min(CURVE_MAX, Math.max(CURVE_MIN, +v.toFixed(6)));
+    curve = Math.min(CURVE_MAX, Math.max(CURVE_MIN, v));
   }
 
   function updateHud() {
     const hud = document.querySelector("#hud");
     if (hud) {
-      hud.textContent = `${text.length} chars · zoom ${zoom.toFixed(2)}x · curve ${(curve * 1000).toFixed(2)}`;
+      hud.textContent = `${text.length} chars · zoom ${zoom.toFixed(2)}x · radius ${Math.round(curve)}px`;
     }
   }
 
@@ -179,11 +182,13 @@ export async function run(canvas) {
       dirty = false;
     }
 
+    const padDev = PAD * dpr;
+    gl.uniform2f(U.anchor, padDev - w / 2, padDev - h / 2); // text top-left
     gl.uniform1f(U.zoom, zoom);
-    gl.uniform1f(U.kappa, Math.max(curve, KAPPA_FLOOR));
-    gl.uniform1f(U.camZ, camZFor(curve, w, w / h));
-    gl.uniform1f(U.focal, FOCAL);
-    gl.uniform1f(U.aspect, w / h);
+    gl.uniform1f(U.radius, curve);
+    gl.uniform1f(U.camZ, camZFor(curve, w));
+    gl.uniform1f(U.focal, focalFor(w));
+    gl.uniform2f(U.res, w, h);
 
     gl.uniform4fv(U.colour, COLOR_TEXT);
     gl.bufferData(gl.ARRAY_BUFFER, carry, gl.DYNAMIC_DRAW);
