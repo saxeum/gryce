@@ -151,3 +151,25 @@ test("a long frame cannot jerk the ease (dt is clamped)", () => {
   v.aimAt(c, c.lon0, c.lat0);
   assert.ok(afterHuge < c.lon0 + 1.0 - 1e-6 || Math.abs(afterHuge - c.lon0) < 1e-9);
 });
+
+test("the ratio floor lets the font go much smaller than the default", () => {
+  // The floor is deliberately small: a tiny ratio is legible once you zoom the
+  // camera in, and many small glyphs is the point (text wrapped round the
+  // planet). Guard against it creeping back up to a coarse floor.
+  assert.ok(RATIO.min * 10 < RATIO.default, "the floor is at least an order below the default");
+  assert.ok(RATIO.min <= 0.002, "and below 0.002 rad, so the font can get properly tiny");
+  // the number of glyphs round a full ring, which is what the floor really caps
+  assert.ok(2 * Math.PI / RATIO.min > 3000, "thousands of glyphs fit round the balloon");
+});
+
+test("stepping down from the default reaches the floor and stops there", () => {
+  let r = RATIO.default;
+  let steps = 0;
+  while (r > RATIO.min && steps < 1000) {
+    r = stepRatio(r, -1);
+    steps++;
+  }
+  assert.equal(r, RATIO.min, "lands exactly on the floor");
+  assert.equal(stepRatio(r, -1), RATIO.min, "and cannot go below it");
+  assert.ok(steps > 10, "there is real range to step through");
+});

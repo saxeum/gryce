@@ -15,7 +15,14 @@ export function metrics(ratio, atlasLineRatio) {
 // The font-size : radius ratio for a block: its own, so each text block scales
 // independently (ctrl +/-). Clamped, and stepped by a constant factor so presses
 // are reversible.
-export const RATIO = { min: 0.006, max: 0.35, default: 0.045, factor: 1.15 };
+//
+// The floor is small on purpose. On-screen glyph size is ratio * radiusPx, and
+// radiusPx grows with the camera zoom (up to LIMITS.camMax), so a ratio too
+// small to read at zoom 1 is perfectly legible once you zoom in. What the floor
+// really limits is how many glyphs fit round the balloon: 2*pi/ratio, so the
+// default fills ~140 and the floor fills ~4190 -- a whole long text wrapped
+// around the planet. At max zoom the floor still draws ~9 px glyphs.
+export const RATIO = { min: 0.0015, max: 0.35, default: 0.045, factor: 1.15 };
 
 export const clampRatio = (r) => Math.max(RATIO.min, Math.min(RATIO.max, r));
 export const stepRatio = (r, dir) => clampRatio(r * (dir > 0 ? RATIO.factor : 1 / RATIO.factor));
