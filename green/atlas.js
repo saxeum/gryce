@@ -10,21 +10,32 @@ export const LINE_RATIO = 1.5; // line height as a multiple of the cell width
 export const CHARS = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
 
 // Pure: the uv rectangle of every cell, plus the solid-white cell last.
+//
+// Each rectangle is inset by half a texel. Without the inset the quad edges sit
+// exactly on the boundary between two cells, and LINEAR filtering averages the
+// two -- so a glyph would pick up its neighbour's ink. That is not hypothetical:
+// 'o' is the last cell of its row and the solid-white cell is directly below it,
+// so 'o' grew a bright ghost line along its base. Half a texel keeps every
+// sample strictly inside its own cell.
 export function cellCoords({ cols, cellW, cellH, count }) {
   const rows = Math.ceil((count + 1) / cols); // +1 for the white cell
   const width = cols * cellW;
   const height = rows * cellH;
+  const insetU = 0.5 / width;
+  const insetV = 0.5 / height;
+  const rect = (cx, cy) => ({
+    u0: cx / width + insetU,
+    v0: cy / height + insetV,
+    u1: (cx + cellW) / width - insetU,
+    v1: (cy + cellH) / height - insetV,
+  });
   const cells = new Map();
   for (let i = 0; i < count; i++) {
-    const cx = (i % cols) * cellW;
-    const cy = Math.floor(i / cols) * cellH;
-    cells.set(CHARS[i], { u0: cx / width, v0: cy / height, u1: (cx + cellW) / width, v1: (cy + cellH) / height });
+    cells.set(CHARS[i], rect((i % cols) * cellW, Math.floor(i / cols) * cellH));
   }
   const wi = count;
-  const wx = (wi % cols) * cellW;
-  const wy = Math.floor(wi / cols) * cellH;
-  const white = { u0: wx / width, v0: wy / height, u1: (wx + cellW) / width, v1: (wy + cellH) / height };
-  return { cells, white, width, height, cellW, cellH, cols, rows };
+  const white = rect((wi % cols) * cellW, Math.floor(wi / cols) * cellH);
+  return { cells, white, width, height, cellW, cellH, cols, rows, insetU, insetV };
 }
 
 // Does the atlas cover every glyph our text might use, and is the white cell on

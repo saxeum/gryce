@@ -42,3 +42,32 @@ test("cellCoords keeps the atlas a whole number of cells", () => {
   assert.equal(width, cols * cellW);
   assert.equal(height % cellH, 0);
 });
+
+test("cells do not share a uv edge: neighbours cannot bleed into each other", () => {
+  // The bug this guards: quads that meet exactly on a cell boundary let LINEAR
+  // filtering average two cells. 'o' is the last cell of its row and the solid
+  // white cell is directly below it, so 'o' grew a ghost line along its base.
+  const c = cellCoords({ cols: 16, cellW: 10, cellH: 20, count: 95 });
+  const o = c.cells.get("o");
+  // 'o' is index 79 = col 15, row 4; the white cell is index 95 = col 15, row 5,
+  // directly below. Their rects must not touch.
+  assert.ok(o.v1 < c.white.v0, "a gap in v between 'o' and the white cell below it");
+  // and in general, no two nested/adjacent cells share an edge
+  const gapV = c.white.v0 - o.v1;
+  assert.ok(gapV > 0, "the inset opens a gap");
+});
+
+test("the inset is half a texel on every side", () => {
+  const p = { cols: 16, cellW: 10, cellH: 20, count: 95 };
+  const c = cellCoords(p);
+  const width = p.cols * p.cellW;
+  const rows = Math.ceil((p.count + 1) / p.cols);
+  const height = rows * p.cellH;
+  const raw = c.cells.get("A"); // index 33 = col 1, row 2
+  const cx = (33 % 16) * p.cellW;
+  const cy = Math.floor(33 / 16) * p.cellH;
+  assert.equal(raw.u0, cx / width + 0.5 / width);
+  assert.equal(raw.u1, (cx + p.cellW) / width - 0.5 / width);
+  assert.equal(raw.v0, cy / height + 0.5 / height);
+  assert.equal(raw.v1, (cy + p.cellH) / height - 0.5 / height);
+});
