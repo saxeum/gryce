@@ -3,7 +3,7 @@
  * here so the behaviour can be tested without a browser.
  */
 
-import { ORIGIN } from "./text.js";
+import { ORIGIN, RATIO } from "./text.js";
 import { angleDelta } from "./sphere.js";
 
 export const LIMITS = {
@@ -21,11 +21,22 @@ export const LIMITS = {
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
+// The camera opens zoomed in, so the default block is legible straight away even
+// though its ratio is small. The reference is the apparent size a block used to
+// have at zoom 1 (ratio 0.045): the startup text keeps that size.
+//
+//   on-screen advance = ratio * BASE_FRACTION * min(w,h) * camZoom
+//
+// so holding the product ratio*camZoom fixed keeps the size. camZoom is only a
+// number here; createView clamps nothing, and the controls clamp as usual.
+export const REFERENCE_RATIO = 0.045;
+export const START_ZOOM = REFERENCE_RATIO / RATIO.default;
+
 export function createView() {
   return {
     lon0: ORIGIN.lon, // look at the text's start, not the far side
     lat0: ORIGIN.lat,
-    camZoom: 1,
+    camZoom: START_ZOOM,
     grid: true,
     // where the camera is easing towards, and whether it still is. The camera
     // follows the caret so that typing a long line scrolls the text under a

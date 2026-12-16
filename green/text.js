@@ -12,6 +12,12 @@ export function metrics(ratio, atlasLineRatio) {
   return { advance: ratio, lineH: ratio * atlasLineRatio };
 }
 
+// The standard font scale, in degrees per glyph -- the unit the hud shows. Small:
+// a block is a label on the planet, and you grow it with ctrl + if you want it
+// large. The camera opens zoomed to match (view.START_ZOOM), so at startup the
+// text is the same apparent size it would be at any other size, not tiny.
+export const GLYPH_DEG = 0.5;
+
 // The font-size : radius ratio for a block: its own, so each text block scales
 // independently (ctrl +/-). Clamped, and stepped by a constant factor so presses
 // are reversible.
@@ -20,9 +26,14 @@ export function metrics(ratio, atlasLineRatio) {
 // radiusPx grows with the camera zoom (up to LIMITS.camMax), so a ratio too
 // small to read at zoom 1 is perfectly legible once you zoom in. What the floor
 // really limits is how many glyphs fit round the balloon: 2*pi/ratio, so the
-// default fills ~140 and the floor fills ~4190 -- a whole long text wrapped
+// default fills ~720 and the floor fills ~4190 -- a whole long text wrapped
 // around the planet. At max zoom the floor still draws ~9 px glyphs.
-export const RATIO = { min: 0.0015, max: 0.35, default: 0.045, factor: 1.15 };
+export const RATIO = {
+  min: 0.0015,
+  max: 0.35,
+  default: (GLYPH_DEG * Math.PI) / 180,
+  factor: 1.15,
+};
 
 export const clampRatio = (r) => Math.max(RATIO.min, Math.min(RATIO.max, r));
 export const stepRatio = (r, dir) => clampRatio(r * (dir > 0 ? RATIO.factor : 1 / RATIO.factor));
@@ -31,12 +42,6 @@ export const stepRatio = (r, dir) => clampRatio(r * (dir > 0 ? RATIO.factor : 1 
 // (a new text buffer is anchored wherever it was created), so every placement
 // function takes an optional origin and falls back to this.
 export const ORIGIN = { lon: -0.85, lat: 0.35 };
-
-// The font scale a ctrl+click block starts at, in degrees per glyph. Smaller
-// than the old default: a fresh block is a small label on the planet, and you
-// grow it with ctrl + if you want it big. (This is the same unit the hud shows.)
-export const NEW_BLOCK_DEG = 0.5;
-export const NEW_BLOCK_RATIO = (NEW_BLOCK_DEG * Math.PI) / 180;
 
 // split into lines, dropping the newline characters. Always at least one line.
 export function splitLines(text) {

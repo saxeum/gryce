@@ -199,14 +199,21 @@ test("clicking on the surface moves the caret there", async () => {
 });
 
 test("ctrl+shift+r resets the view", async () => {
+  await reset();
+  const startup = await state(); // the opening zoom and standard ratio, before any change
   await b.type("wow");
   await b.key("ArrowRight", { ctrl: true });
   await b.wheel(-300, { ctrl: true });
   await b.key("+", { ctrl: true });
+  const changed = await state();
+  assert.notEqual(changed.view.camZoom, startup.view.camZoom, "the view moved and zoomed");
+  assert.notEqual(changed.blocks[changed.active].ratio, startup.blocks[0].ratio, "and the font changed");
   await b.key("r", { ctrl: true, shift: true });
   const s = await state();
-  assert.equal(s.view.camZoom, 1, "camera reset");
-  assert.equal(s.blocks[s.active].ratio, 0.045, "ratio reset");
+  // reset restores the *startup* state: the opening zoom and the standard ratio
+  assert.equal(s.view.camZoom, startup.view.camZoom, "camera back to its opening zoom");
+  assert.equal(s.blocks[s.active].ratio, startup.blocks[0].ratio, "ratio back to the standard scale");
+  assert.ok(Math.abs((s.blocks[s.active].ratio * 180) / Math.PI - 0.5) < 1e-9, "which is 0.5 deg/glyph");
 });
 
 test("a bare r types an r (it is not a reset)", async () => {
@@ -264,13 +271,17 @@ test("a manual rotation releases the follow (the camera does not fight the hand)
 
 test("clicking places the caret and the camera follows it there", async () => {
   await reset();
-  // a line long enough that its two ends are well apart on the balloon
   await b.type("abcdefghijklmnopqrstuvwxyz0123456789");
+  await settle();
+  // zoom the camera out so the whole line is on screen: at the startup zoom a
+  // 36-glyph line runs past the frame, and its start would be off-screen
+  for (let i = 0; i < 12; i++) await b.wheel(400, { ctrl: true });
   await settle();
   const start = await state();
   // click on the first glyph, near the left, then let the camera follow back
   const g = start.glyphs[0];
   const pt = await projectToScreen(g);
+  assert.ok(pt.x > 0 && pt.x < start.w, "the target glyph is on screen");
   await b.click(Math.round(pt.x), Math.round(pt.y));
   const clicked = await state();
   assert.ok(clicked.caret < 3, `caret snapped to the start (got ${clicked.caret})`);
@@ -321,13 +332,16 @@ test("the new block is anchored where you clicked, not at the default origin", a
   await reset();
   await b.type("here");
   await settle(); // the camera must be still before we project a point onto it
-  const home = (await state()).blocks[0].origin;
-  // click somewhere clearly away from the origin but still on the front face
-  const at = await projectPoint(home.lon + 0.5, home.lat - 0.35);
+  const before = await state();
+  const home = before.blocks[0].origin;
+  assert.ok(before.view.following === false, "settled: nothing still moving");
+  // click a little left of, and below, the view centre: on the front face, and
+  // clearly away from the block's own origin, whatever the camera zoom is
+  const at = await projectFraction(-0.18, 0.18);
   await b.click(Math.round(at.x), Math.round(at.y), { ctrl: true });
   const made = (await state()).blocks[1];
-  assert.ok(Math.abs(made.origin.lon - home.lon) > 0.2, "anchored away in longitude");
-  assert.ok(Math.abs(made.origin.lat - home.lat) > 0.1, "anchored away in latitude");
+  assert.ok(Math.abs(made.origin.lon - home.lon) > 0.01, "anchored away in longitude");
+  assert.ok(Math.abs(made.origin.lat - home.lat) > 0.01, "anchored away in latitude");
 });
 
 test("a plain click selects the nearest block to edit", async () => {
@@ -389,6 +403,18 @@ test("only the active block carries the caret; all blocks are drawn", async () =
 });
 
 // project a {lon, lat} to screen px using the app's live view
+// A point on the balloon that projects to a chosen *screen* offset from the view
+// centre, in fractions of the frame. Tests that click "away from the origin"
+// must use this rather than a fixed lon/lat offset: the visible hemisphere is
+// pi/2 radians centre-to-limb at any zoom, so a fixed offset in radians lands
+// further off-screen the more the camera is zoomed in.
+async function projectFraction(fx, fy) {
+  return b.eval(`(() => {
+    const s = greenState, v = s.view;
+    return { x: s.w / 2 + (${fx}) * s.w, y: s.h / 2 + (${fy}) * s.h };
+  })()`);
+}
+
 async function projectPoint(lon, lat) {
   return b.eval(`(() => {
     const s = greenState, v = s.view;

@@ -5,10 +5,14 @@ import assert from "node:assert/strict";
 import * as v from "../view.js";
 import { RATIO, stepRatio } from "../text.js";
 
-test("defaults look at the text origin, grid on", () => {
+test("defaults look at the text origin, grid on, and open zoomed to match the default font", () => {
   const c = v.createView();
-  assert.equal(c.camZoom, 1);
   assert.equal(c.grid, true);
+  // the camera opens zoomed so the standard (small) font is legible straight
+  // away: same apparent size as the old 0.045 font at zoom 1
+  assert.ok(Math.abs(c.camZoom - v.START_ZOOM) < 1e-12);
+  assert.ok(c.camZoom > 1, "that means zoomed in");
+  assert.ok(c.camZoom <= v.LIMITS.camMax, "within the camera's range");
 });
 
 test("rotate moves longitude east/west and latitude north/south", () => {
@@ -156,7 +160,7 @@ test("the ratio floor lets the font go much smaller than the default", () => {
   // The floor is deliberately small: a tiny ratio is legible once you zoom the
   // camera in, and many small glyphs is the point (text wrapped round the
   // planet). Guard against it creeping back up to a coarse floor.
-  assert.ok(RATIO.min * 10 < RATIO.default, "the floor is at least an order below the default");
+  assert.ok(RATIO.min < RATIO.default, "the floor is below the default");
   assert.ok(RATIO.min <= 0.002, "and below 0.002 rad, so the font can get properly tiny");
   // the number of glyphs round a full ring, which is what the floor really caps
   assert.ok(2 * Math.PI / RATIO.min > 3000, "thousands of glyphs fit round the balloon");

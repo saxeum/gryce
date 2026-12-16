@@ -7,7 +7,7 @@
  * edit.
  */
 
-import { ORIGIN, RATIO, NEW_BLOCK_RATIO, clampCaret, nearestCaret, caretLonLat, metrics, stepRatio } from "./text.js";
+import { ORIGIN, RATIO, clampCaret, nearestCaret, caretLonLat, metrics, stepRatio } from "./text.js";
 
 export function createBlock(origin = ORIGIN, text = "", ratio = RATIO.default) {
   return {
@@ -34,11 +34,11 @@ export function createBuffers() {
 // the block being edited
 export const activeBlock = (bufs) => bufs.blocks[bufs.active];
 
-// a new block at `origin`, made active, with the caret at its beginning. A
-// fresh ctrl+click block starts small (NEW_BLOCK_RATIO): it is a label on the
-// planet, grown with ctrl + if wanted, not a full-size block by default.
+// a new block at `origin`, made active, with the caret at its beginning. It
+// starts at the standard scale (RATIO.default), the same as the block the app
+// opens with, so a ctrl+click block and a fresh session look alike.
 export function addBlock(bufs, origin) {
-  bufs.blocks.push(createBlock(origin, "", NEW_BLOCK_RATIO));
+  bufs.blocks.push(createBlock(origin));
   bufs.active = bufs.blocks.length - 1;
   return bufs;
 }

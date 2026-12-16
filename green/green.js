@@ -28,7 +28,7 @@
  *   ctrl+shift+[ ]  scale that polar cap
  *   wheel / drag    turn the balloon
  *   click           edit the nearest text block, caret where you clicked
- *   ctrl+click      start a new text block anchored there (starts small)
+ *   ctrl+click      start a new text block anchored there (standard scale)
  *   double click    zoom to the block under the pointer, centred
  *   Tab / shift+Tab cycle the text blocks
  *   ctrl+shift+r    reset the view      `   toggle the graticule

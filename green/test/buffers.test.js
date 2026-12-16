@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as b from "../buffers.js";
-import { metrics, ORIGIN, RATIO, NEW_BLOCK_RATIO, NEW_BLOCK_DEG } from "../text.js";
+import { metrics, ORIGIN, RATIO, GLYPH_DEG } from "../text.js";
 
 const m = metrics(0.05, 1.5);
 const metricsFor = () => m; // all blocks share one ratio in these tests
@@ -106,14 +106,15 @@ test("discardIfEmpty refuses the last block and any block with text", () => {
   assert.equal(b.count(bufs), 2);
 });
 
-test("the first block starts at the default ratio, a ctrl+click block small", () => {
+test("a fresh block starts at the standard ratio, the same as the first", () => {
   const bufs = b.createBuffers();
-  assert.equal(b.activeBlock(bufs).ratio, RATIO.default, "the first block is the default size");
+  const first = b.activeBlock(bufs).ratio;
+  assert.equal(first, RATIO.default, "the first block is the default size");
   b.addBlock(bufs, { lon: 0, lat: 0 });
-  assert.equal(b.activeBlock(bufs).ratio, NEW_BLOCK_RATIO, "a new block starts small");
-  assert.equal(NEW_BLOCK_DEG, 0.5, "0.5 degrees per glyph, as the hud shows");
-  assert.ok(NEW_BLOCK_RATIO < RATIO.default, "smaller than the default");
-  assert.ok(NEW_BLOCK_RATIO > RATIO.min, "but above the floor, so it is legible");
+  assert.equal(b.activeBlock(bufs).ratio, RATIO.default, "a ctrl+click block matches it");
+  // the standard scale is 0.5 degrees per glyph, the unit the hud shows
+  assert.ok(Math.abs((RATIO.default * 180) / Math.PI - GLYPH_DEG) < 1e-12, "0.5 deg/glyph");
+  assert.ok(RATIO.default > RATIO.min, "above the floor, so it is legible");
 });
 
 test("bumpRatio scales one block only: blocks are independent in size", () => {

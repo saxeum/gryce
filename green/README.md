@@ -63,7 +63,7 @@ motions and operators live. `i` (and friends) return to insert.
 | ctrl + shift + `[` / `]` | scale that polar cap |
 | ctrl + `s` / `o` | save / open a document |
 | click | edit the nearest text block, caret where you clicked |
-| ctrl + click | start a new text block anchored there (starts small) |
+| ctrl + click | start a new text block anchored there (standard scale) |
 | double click | zoom to the block under the pointer, centred |
 | Tab / shift+Tab | cycle text blocks |
 | ctrl + shift + `r` | reset the view (and every block's font scale) |
@@ -82,11 +82,17 @@ it changes it for the active block only: each block carries its own font scale.
 The hud reports `ratio` in degrees per glyph, and latitude and longitude as
 degrees, minutes and seconds.
 
+The standard scale is 0.5 deg/glyph (`GLYPH_DEG`): a block is a small label on
+the planet, and you grow it with ctrl + if you want it large. The app opens at
+that scale, and the camera opens zoomed to match (`START_ZOOM`), so the startup
+text is the same apparent size it would be at any other ratio, not tiny. A
+ctrl+click block starts at the same standard scale, so a fresh block and a fresh
+session look alike.
+
 The ratio floor is deliberately low (0.086 deg/glyph): on-screen size is
 `ratio * radiusPx`, and `radiusPx` grows with `camZoom`, so a ratio too small to
 read at zoom 1 is legible once you zoom in. What the floor really caps is how
-many glyphs fit round the balloon -- about 4200. A ctrl+click block starts at
-0.5 deg/glyph, a small label you grow with ctrl + if you want it big.
+many glyphs fit round the balloon -- about 4200.
 
 There is no word wrapping by design: a line runs on in longitude. The camera
 follows the insertion point -- typing past the edge of the view eases the
@@ -95,7 +101,7 @@ Any manual rotation (drag, ctrl+arrows, wheel) releases the follow, so the
 camera never fights your hand; the next edit resumes it.
 
 There can be more than one text block on the balloon. ctrl+click drops a new
-one anchored wherever you clicked, starting small; a plain click edits the block
+one anchored wherever you clicked, at the standard scale; a plain click edits the block
 nearest the point, with the caret placed there; a double click frames the block
 under the pointer -- it centres it and zooms to fill a comfortable part of the
 view. The block being edited is bright and carries
