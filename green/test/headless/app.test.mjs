@@ -108,16 +108,20 @@ test("ctrl+wheel zooms the camera but leaves the font:radius ratio alone", async
   await b.wheel(-300, { ctrl: true });
   const after = await state();
   assert.ok(after.view.camZoom > before.view.camZoom, "camera zoomed in");
-  assert.equal(after.view.ratio, before.view.ratio, "ratio untouched");
+  assert.equal(after.blocks[after.active].ratio, before.blocks[before.active].ratio, "ratio untouched");
   assert.ok(after.radiusPx > before.radiusPx, "the balloon grew on screen");
 });
 
-test("ctrl +/- changes the ratio but not the camera zoom", async () => {
+test("ctrl +/- scales the active block without touching the camera or other blocks", async () => {
   await reset();
+  await b.type("a");
+  await b.click(300, 300, { ctrl: true }); // a second block
+  await b.type("b");
   const before = await state();
   await b.key("+", { ctrl: true });
   const after = await state();
-  assert.ok(after.view.ratio > before.view.ratio, "ratio grew");
+  assert.ok(after.blocks[1].ratio > before.blocks[1].ratio, "the active block grew");
+  assert.equal(after.blocks[0].ratio, before.blocks[0].ratio, "the other block is untouched");
   assert.equal(after.view.camZoom, before.view.camZoom, "camera untouched");
 });
 
@@ -185,7 +189,7 @@ test("ctrl+shift+r resets the view", async () => {
   await b.key("r", { ctrl: true, shift: true });
   const s = await state();
   assert.equal(s.view.camZoom, 1, "camera reset");
-  assert.equal(s.view.ratio, 0.045, "ratio reset");
+  assert.equal(s.blocks[s.active].ratio, 0.045, "ratio reset");
 });
 
 test("a bare r types an r (it is not a reset)", async () => {

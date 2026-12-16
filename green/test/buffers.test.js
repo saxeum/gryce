@@ -2,9 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as b from "../buffers.js";
-import { metrics, ORIGIN } from "../text.js";
+import { metrics, ORIGIN, RATIO } from "../text.js";
 
 const m = metrics(0.05, 1.5);
+const metricsFor = () => m; // all blocks share one ratio in these tests
 
 test("a fresh set has one empty block, active", () => {
   const bufs = b.createBuffers();
@@ -48,9 +49,9 @@ test("nearest picks the block whose text sits closest to the point", () => {
   b.addBlock(bufs, { lon: 0.5, lat: 0 }); // "bbb" around lon 0.5
   b.activeBlock(bufs).text = "bbb";
 
-  const atRight = b.nearest(bufs, 0.5, 0, m);
+  const atRight = b.nearest(bufs, 0.5, 0, metricsFor);
   assert.equal(atRight.block, 1, "click near the right block selects it");
-  const atLeft = b.nearest(bufs, -0.85, 0.35, m);
+  const atLeft = b.nearest(bufs, -0.85, 0.35, metricsFor);
   assert.equal(atLeft.block, 0, "click near the left block selects it");
 });
 
@@ -59,7 +60,7 @@ test("nearest returns the caret slot within the chosen block", () => {
   b.activeBlock(bufs).text = "hello";
   // the third caret of "hello" is two advances right of its origin
   const lon = ORIGIN.lon + 2 * m.advance;
-  const n = b.nearest(bufs, lon, ORIGIN.lat, m);
+  const n = b.nearest(bufs, lon, ORIGIN.lat, metricsFor);
   assert.equal(n.block, 0);
   assert.equal(n.caret, 2);
 });
@@ -103,4 +104,41 @@ test("discardIfEmpty refuses the last block and any block with text", () => {
   b.activeBlock(bufs).text = "y";
   assert.equal(b.discardIfEmpty(bufs), false, "a block with text stays");
   assert.equal(b.count(bufs), 2);
+});
+
+test("a new block starts at the default font ratio", () => {
+  const bufs = b.createBuffers();
+  assert.equal(b.activeBlock(bufs).ratio, RATIO.default);
+  b.addBlock(bufs, { lon: 0, lat: 0 });
+  assert.equal(b.activeBlock(bufs).ratio, RATIO.default);
+});
+
+test("bumpRatio scales one block only: blocks are independent in size", () => {
+  const bufs = b.createBuffers();
+  b.activeBlock(bufs).text = "small";
+  b.addBlock(bufs, { lon: 0, lat: 0 });
+  b.activeBlock(bufs).text = "big";
+  b.bumpRatio(b.activeBlock(bufs), +1);
+  assert.ok(bufs.blocks[1].ratio > RATIO.default, "the active block grew");
+  assert.equal(bufs.blocks[0].ratio, RATIO.default, "the other block is untouched");
+});
+
+test("metricsOf reflects the block's own ratio", () => {
+  const bufs = b.createBuffers();
+  const a = b.activeBlock(bufs);
+  const wide = b.metricsOf(a, 1.5);
+  b.bumpRatio(a, +1);
+  const wider = b.metricsOf(a, 1.5);
+  assert.ok(wider.advance > wide.advance, "advance grows with the block ratio");
+  assert.equal(wider.lineH, wider.advance * 1.5, "line height follows the ratio");
+});
+
+test("resetRatios puts every block back to the default scale", () => {
+  const bufs = b.createBuffers();
+  b.addBlock(bufs, { lon: 0, lat: 0 });
+  b.bumpRatio(bufs.blocks[0], +1);
+  b.bumpRatio(bufs.blocks[1], -1);
+  b.resetRatios(bufs);
+  assert.equal(bufs.blocks[0].ratio, RATIO.default);
+  assert.equal(bufs.blocks[1].ratio, RATIO.default);
 });

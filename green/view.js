@@ -7,10 +7,6 @@ import { ORIGIN } from "./text.js";
 import { angleDelta } from "./sphere.js";
 
 export const LIMITS = {
-  ratioMin: 0.006,
-  ratioMax: 0.35,
-  ratioDefault: 0.045,
-  ratioFactor: 1.15,
   camMin: 0.3,
   camMax: 20,
   rotStep: (7.5 * Math.PI) / 180,
@@ -25,7 +21,6 @@ export function createView() {
   return {
     lon0: ORIGIN.lon, // look at the text's start, not the far side
     lat0: ORIGIN.lat,
-    ratio: LIMITS.ratioDefault,
     camZoom: 1,
     grid: true,
     // where the camera is easing towards, and whether it still is. The camera
@@ -96,12 +91,6 @@ export function rotateByPixels(view, dx, dy, radiusPx) {
   const radPerPx = 1 / radiusPx;
   view.lon0 -= dx * radPerPx;
   view.lat0 = clamp(view.lat0 + dy * radPerPx, -LIMITS.latLimit, LIMITS.latLimit);
-  return view;
-}
-
-// ctrl +/- changes the font-size : radius ratio
-export function bumpRatio(view, dir) {
-  view.ratio = clamp(view.ratio * (dir > 0 ? LIMITS.ratioFactor : 1 / LIMITS.ratioFactor), LIMITS.ratioMin, LIMITS.ratioMax);
   return view;
 }
 

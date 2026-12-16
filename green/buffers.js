@@ -7,10 +7,24 @@
  * edit.
  */
 
-import { ORIGIN, clampCaret, nearestCaret, caretLonLat } from "./text.js";
+import { ORIGIN, RATIO, clampCaret, nearestCaret, caretLonLat, metrics, stepRatio } from "./text.js";
 
 export function createBlock(origin = ORIGIN, text = "") {
-  return { text, caret: 0, origin: { lon: origin.lon, lat: origin.lat } };
+  return {
+    text,
+    caret: 0,
+    origin: { lon: origin.lon, lat: origin.lat },
+    ratio: RATIO.default, // font-size : radius, per block (ctrl +/- edits one block)
+  };
+}
+
+// the layout metrics of a block, given the atlas line ratio
+export const metricsOf = (block, lineRatio) => metrics(block.ratio, lineRatio);
+
+// change one block's font scale (ctrl +/-), leaving every other block alone
+export function bumpRatio(block, dir) {
+  block.ratio = stepRatio(block.ratio, dir);
+  return block;
 }
 
 export function createBuffers() {
@@ -30,9 +44,10 @@ export function addBlock(bufs, origin) {
 // Which block is nearest to a point on the balloon, and the caret slot within
 // it. Distance is measured at the selected caret, longitude scaled by cos(lat)
 // so a block near a pole is not over-weighted in longitude.
-export function nearest(bufs, lon, lat, m) {
+export function nearest(bufs, lon, lat, metricsFor) {
   let best = { block: 0, caret: 0, d: Infinity };
   bufs.blocks.forEach((b, i) => {
+    const m = metricsFor(b);
     const caret = nearestCaret(b.text, lon, lat, m, b.origin);
     const p = caretLonLat(b.text, caret, m, b.origin);
     const c = Math.cos(lat) || 1e-6;
@@ -61,6 +76,12 @@ export function discardIfEmpty(bufs) {
   bufs.blocks.splice(bufs.active, 1);
   bufs.active = Math.max(0, bufs.active - 1);
   return true;
+}
+
+// put every block's font scale back to the default (ctrl+shift+r)
+export function resetRatios(bufs) {
+  for (const b of bufs.blocks) b.ratio = RATIO.default;
+  return bufs;
 }
 
 export function count(bufs) {

@@ -3,10 +3,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as v from "../view.js";
+import { RATIO, stepRatio } from "../text.js";
 
-test("defaults look at the text origin, ratio at its default, grid on", () => {
+test("defaults look at the text origin, grid on", () => {
   const c = v.createView();
-  assert.equal(c.ratio, v.LIMITS.ratioDefault);
   assert.equal(c.camZoom, 1);
   assert.equal(c.grid, true);
 });
@@ -32,30 +32,29 @@ test("rotate clamps latitude at the poles", () => {
   assert.equal(c.lat0, -v.LIMITS.latLimit);
 });
 
-test("camera zoom changes camZoom but NOT the font:radius ratio", () => {
+test("camera zoom changes camZoom but carries no ratio of its own", () => {
   const c = v.createView();
-  const ratio = c.ratio;
   v.zoomCamera(c, -500);
   assert.ok(c.camZoom > 1, "zoomed in");
-  assert.equal(c.ratio, ratio, "ratio is untouched by camera zoom");
+  assert.ok(!("ratio" in c), "the ratio lives on the text block, not the camera");
 });
 
-test("ctrl +/- changes the ratio but NOT the camera zoom", () => {
+test("stepping the ratio is reversible and leaves the camera alone", () => {
   const c = v.createView();
   const cam = c.camZoom;
-  v.bumpRatio(c, +1);
-  assert.ok(c.ratio > v.LIMITS.ratioDefault, "ratio grew");
+  const up = stepRatio(RATIO.default, +1);
+  assert.ok(up > RATIO.default, "ratio grew");
   assert.equal(c.camZoom, cam, "camera untouched");
-  v.bumpRatio(c, -1);
-  assert.ok(Math.abs(c.ratio - v.LIMITS.ratioDefault) < 1e-12, "and back");
+  assert.ok(Math.abs(stepRatio(up, -1) - RATIO.default) < 1e-12, "and back");
 });
 
 test("ratio and camera zoom are clamped at both ends", () => {
+  let r = RATIO.default;
+  for (let i = 0; i < 500; i++) r = stepRatio(r, +1);
+  assert.equal(r, RATIO.max);
+  for (let i = 0; i < 1000; i++) r = stepRatio(r, -1);
+  assert.equal(r, RATIO.min);
   const c = v.createView();
-  for (let i = 0; i < 500; i++) v.bumpRatio(c, +1);
-  assert.equal(c.ratio, v.LIMITS.ratioMax);
-  for (let i = 0; i < 1000; i++) v.bumpRatio(c, -1);
-  assert.equal(c.ratio, v.LIMITS.ratioMin);
   for (let i = 0; i < 500; i++) v.zoomCamera(c, -1000);
   assert.equal(c.camZoom, v.LIMITS.camMax);
   for (let i = 0; i < 1000; i++) v.zoomCamera(c, +1000);
@@ -77,7 +76,6 @@ test("reset restores every default", () => {
   const c = v.createView();
   v.rotate(c, "ArrowRight");
   v.zoomCamera(c, -400);
-  v.bumpRatio(c, +1);
   v.toggleGrid(c);
   Object.assign(c, v.reset());
   assert.deepEqual(c, v.createView());
@@ -86,7 +84,7 @@ test("reset restores every default", () => {
 test("balloonRadiusPx grows with the camera zoom, not the ratio", () => {
   const c = v.createView();
   const r0 = v.balloonRadiusPx(800, 600, c);
-  v.bumpRatio(c, +1);
+  assert.equal(stepRatio(RATIO.default, +1) > 0, true);
   assert.equal(v.balloonRadiusPx(800, 600, c), r0, "ratio does not resize the balloon");
   v.zoomCamera(c, -400);
   assert.ok(v.balloonRadiusPx(800, 600, c) > r0, "camera zoom does");

@@ -12,6 +12,14 @@ export function metrics(ratio, atlasLineRatio) {
   return { advance: ratio, lineH: ratio * atlasLineRatio };
 }
 
+// The font-size : radius ratio for a block: its own, so each text block scales
+// independently (ctrl +/-). Clamped, and stepped by a constant factor so presses
+// are reversible.
+export const RATIO = { min: 0.006, max: 0.35, default: 0.045, factor: 1.15 };
+
+export const clampRatio = (r) => Math.max(RATIO.min, Math.min(RATIO.max, r));
+export const stepRatio = (r, dir) => clampRatio(r * (dir > 0 ? RATIO.factor : 1 / RATIO.factor));
+
 // Where line 0 of a block sits by default. Each block may carry its own origin
 // (a new text buffer is anchored wherever it was created), so every placement
 // function takes an optional origin and falls back to this.

@@ -19,7 +19,7 @@
  *   arrows          move the caret
  *   ctrl+arrows     rotate the balloon
  *   ctrl+wheel      camera zoom (font:radius held fixed)
- *   ctrl +/-        font size relative to the balloon radius
+ *   ctrl +/-        font scale of the active block (per block, not global)
  *   wheel           turn the balloon
  *   drag            rotate the balloon
  *   click           edit the nearest text block, caret where you clicked
@@ -95,7 +95,8 @@ export async function run(canvas) {
   let dirty = true;
   const bk = () => buffers.activeBlock(bufs); // the block being edited
 
-  const m = () => text.metrics(cam.ratio, atlas.lineRatio);
+  const metricsFor = (b) => buffers.metricsOf(b, atlas.lineRatio);
+  const m = () => metricsFor(bk()); // the active block's metrics
   const size = () => ({ w: Math.floor(innerWidth * dpr), h: Math.floor(innerHeight * dpr) });
   const radius = () => view.balloonRadiusPx(size().w, size().h, cam);
   const allCells = atlas.cellFor;
@@ -109,12 +110,15 @@ export async function run(canvas) {
 
     if (ctrl && e.shiftKey && e.key.toLowerCase() === "r") {
       Object.assign(cam, view.reset()); // ctrl+shift+r: reset the view
+      buffers.resetRatios(bufs); // and every block's font scale
     } else if (ctrl && e.key.startsWith("Arrow")) {
       view.releaseAim(view.rotate(cam, e.key)); // a hand on the balloon stops the follow
     } else if (ctrl && (e.key === "=" || e.key === "+")) {
-      view.bumpRatio(cam, +1);
+      buffers.bumpRatio(b, +1); // font scale is per block
+      edit = true;
     } else if (ctrl && (e.key === "-" || e.key === "_")) {
-      view.bumpRatio(cam, -1);
+      buffers.bumpRatio(b, -1);
+      edit = true;
     } else if (e.key === "Escape") {
       // take back an empty block you just made, or select the previous one
       if (!buffers.discardIfEmpty(bufs)) {
@@ -205,7 +209,7 @@ export async function run(canvas) {
         if (e.ctrlKey || e.metaKey) {
           buffers.addBlock(bufs, ll);
         } else {
-          const n = buffers.nearest(bufs, ll.lon, ll.lat, m());
+          const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
           buffers.select(bufs, n.block, n.caret);
         }
         dirty = true;
@@ -231,8 +235,8 @@ export async function run(canvas) {
   // model. Cheap: a handful of small objects.
   function publish() {
     const { w, h } = size();
-    const mm = m();
     const b = bk();
+    const mm = metricsFor(b);
     const c = text.caretLonLat(b.text, b.caret, mm, b.origin);
     globalThis.greenState = {
       text: b.text, // the active block's text (the common case)
@@ -241,8 +245,9 @@ export async function run(canvas) {
       blocks: bufs.blocks.map((k) => ({
         text: k.text,
         caret: k.caret,
+        ratio: k.ratio,
         origin: { ...k.origin },
-        glyphs: text.glyphs(k.text, mm, k.origin),
+        glyphs: text.glyphs(k.text, metricsFor(k), k.origin),
       })),
       view: { ...cam },
       w,
@@ -262,7 +267,7 @@ export async function run(canvas) {
       el.textContent =
         `${bk().text.length} chars · ${buffers.count(bufs)} block${buffers.count(bufs) > 1 ? "s" : ""}` +
         ` · ${Math.round((cam.lon0 * 180) / Math.PI)}°, ${Math.round((cam.lat0 * 180) / Math.PI)}°` +
-        ` · cam ${cam.camZoom.toFixed(2)}x · ratio ${((cam.ratio * 180) / Math.PI).toFixed(2)}°/glyph · ${cam.grid ? "grid" : "no grid"}`;
+        ` · cam ${cam.camZoom.toFixed(2)}x · ratio ${((bk().ratio * 180) / Math.PI).toFixed(2)}°/glyph · ${cam.grid ? "grid" : "no grid"}`;
     }
   }
 
@@ -311,9 +316,9 @@ export async function run(canvas) {
     }
 
     // rebuild the block buffers when any text, origin or the ratio changed
-    const key = `${cam.ratio}|` + bufs.blocks.map((b) => `${b.text}@${b.origin.lon},${b.origin.lat}`).join("\u0000");
+    const key = bufs.blocks.map((b) => `${b.text}@${b.origin.lon},${b.origin.lat}@${b.ratio}`).join("\u0000");
     if (dirty || key !== carryKey) {
-      blockBufs = bufs.blocks.map((b) => geometry.textBuffer(b.text, m(), allCells, b.origin));
+      blockBufs = bufs.blocks.map((b) => geometry.textBuffer(b.text, metricsFor(b), allCells, b.origin));
       carryKey = key;
       dirty = false;
     }
