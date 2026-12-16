@@ -15,7 +15,7 @@
  *   zoom   - text scale; the page is 1:1 with pixels at zoom 1
  *   curve  - how strongly the page is bent (0 = flat)
  *   The camera distance is derived from curve so that zoom and curve stay
- *   independent (see camZFor()).
+ *   independent of zoom, which scales both text and radius together.
  *
  * Font is Monofur Nerd Font at 20px, rasterised once into an atlas.
  */
@@ -30,19 +30,28 @@ const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 // Curvature is the sphere radius in CSS pixels: big = flat, small = strongly
 // curved. The camera is a long lens (focal ~2x the window), so the visible
 // patch is nearly orthographic and only the curvature bends the text.
-const CURVE_DEFAULT = 900; // px radius; a gentle but clearly visible bow
-const CURVE_MIN = 250; // tightest bend
+// Curvature is a sphere radius in *unzoomed* page pixels, so it is relative to
+// the text: zooming scales text and radius together and the shape is preserved.
+const CURVE_DEFAULT = 1400; // a gentle but clearly visible bow
+// Tightest bend allowed. The window edge sits at angle (width/2)/radius from the
+// pole; past 90 deg the sphere folds over and the text inverts. 1.6 keeps the
+// edge under ~62 deg on a wide monitor. See curveMinFor().
+const CURVE_MIN = 350;
 const CURVE_MAX = 1e6; // effectively flat
-const CURVE_STEP = 60; // px per keypress
+const CURVE_FACTOR = 1.3; // per keypress
+const PAN_STEP = 40; // page px per arrow keypress
 
 // focal length in pixels: a long lens keeps the centre 1:1 and distortion low
 const focalFor = (widthPx) => 2 * widthPx;
 
+// Smallest radius, in device pixels, that keeps the window's edge well short of
+// the sphere's pole. Past 90 deg the far side of the sheet swings into view,
+// which reads as inverted text; 1.5 rad (~86 deg) is a comfortable margin.
+// This grows with the window, so a wide monitor cannot fold over.
+const curveMinFor = (widthDevicePx) => Math.max(CURVE_MIN, widthDevicePx / 1.5);
+
 // printable ASCII, the range an atlas needs to cover for a text box
 const CHARS = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
-
-// camera sits one focal length above the sphere surface
-const camZFor = (radius, widthPx) => radius + focalFor(widthPx);
 
 export async function run(canvas) {
   const gl = canvas.getContext("webgl2", { alpha: false });
@@ -76,6 +85,7 @@ export async function run(canvas) {
 
   const U = {
     zoom: gl.getUniformLocation(prog, "uZoom"),
+    pan: gl.getUniformLocation(prog, "uPan"),
     anchor: gl.getUniformLocation(prog, "uAnchor"),
     radius: gl.getUniformLocation(prog, "uRadius"),
     camZ: gl.getUniformLocation(prog, "uCamZ"),
@@ -88,8 +98,8 @@ export async function run(canvas) {
   let text = "";
   let caret = 0;
   let zoom = 1;
-  let curve = CURVE_DEFAULT; // sphere radius in px
-  let scroll = 0; // first visible page row (for long text)
+  let curve = CURVE_DEFAULT; // sphere radius in unzoomed page px
+  let pan = { x: 0, y: 0 }; // page-space pan, unzoomed px
   let dirty = true;
 
   window.addEventListener("keydown", (e) => {
@@ -98,11 +108,16 @@ export async function run(canvas) {
       if (caret > 0) text = text.slice(0, --caret) + text.slice(caret + 1);
     } else if (e.key === "Delete") {
       text = text.slice(0, caret) + text.slice(caret + 1);
+    } else if (e.key.startsWith("Arrow") && e.shiftKey) {
+      panBy(e.key, PAN_STEP); // shift+arrows pan the view
     } else if (e.key === "ArrowLeft") {
       caret = Math.max(0, caret - 1);
     } else if (e.key === "ArrowRight") {
       caret = Math.min(text.length, caret + 1);
-    } else if (e.key === "Home") {
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      caret = caret; // no line navigation yet; swallow so it does not scroll
+    } else if (e.key === "0" || e.key === "r") {
+      resetView(); // zoom/curve/pan back to defaults
       caret = 0;
     } else if (e.key === "End") {
       caret = text.length;
@@ -113,9 +128,9 @@ export async function run(canvas) {
     } else if (e.key === "-" || e.key === "_") {
       zoom = Math.max(0.15, zoom / 1.12); // zoom out
     } else if (e.key === "[") {
-      setCurve(curve / 1.3); // smaller radius: more curve
+      setCurve(curve / CURVE_FACTOR); // smaller radius: more curve
     } else if (e.key === "]") {
-      setCurve(curve * 1.3); // bigger radius: flatter
+      setCurve(curve * CURVE_FACTOR); // bigger radius: flatter
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       text = text.slice(0, caret) + e.key + text.slice(++caret);
     } else {
@@ -145,14 +160,50 @@ export async function run(canvas) {
     { passive: false },
   );
 
+  // drag the canvas to pan; the delta is screen px, converted to page px by
+  // dividing out the zoom (the projection is ~1:1 near the centre)
+  let dragging = null;
+  canvas.addEventListener("pointerdown", (e) => {
+    dragging = { x: e.clientX, y: e.clientY };
+    canvas.setPointerCapture(e.pointerId);
+    canvas.style.cursor = "grabbing";
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    pan.x += (e.clientX - dragging.x) / zoom;
+    pan.y += (e.clientY - dragging.y) / zoom;
+    dragging = { x: e.clientX, y: e.clientY };
+    dirty = true;
+    updateHud();
+  });
+  canvas.addEventListener("pointerup", (e) => {
+    dragging = null;
+    canvas.releasePointerCapture(e.pointerId);
+    canvas.style.cursor = "text";
+  });
+
   function setCurve(v) {
     curve = Math.min(CURVE_MAX, Math.max(CURVE_MIN, v));
+  }
+
+  // pan the view one step; arrows move the content the way you would expect
+  function panBy(key, step) {
+    if (key === "ArrowLeft") pan.x -= step;
+    else if (key === "ArrowRight") pan.x += step;
+    else if (key === "ArrowUp") pan.y -= step;
+    else if (key === "ArrowDown") pan.y += step;
+  }
+
+  function resetView() {
+    zoom = 1;
+    curve = CURVE_DEFAULT;
+    pan = { x: 0, y: 0 };
   }
 
   function updateHud() {
     const hud = document.querySelector("#hud");
     if (hud) {
-      hud.textContent = `${text.length} chars · zoom ${zoom.toFixed(2)}x · radius ${Math.round(curve)}px`;
+      hud.textContent = `${text.length} chars · zoom ${zoom.toFixed(2)}x · radius ${Math.round(curve)}px · pan ${Math.round(pan.x)},${Math.round(pan.y)}`;
     }
   }
 
@@ -182,12 +233,19 @@ export async function run(canvas) {
       dirty = false;
     }
 
-    const padDev = PAD * dpr;
-    gl.uniform2f(U.anchor, padDev - w / 2, padDev - h / 2); // text top-left
+    // all of these are in device pixels. The sphere radius scales with zoom so
+    // the text keeps its shape as it grows; the camera sits one focal length
+    // above the (zoomed) surface, which is what keeps the centre 1:1.
+    const focalDev = focalFor(w);
+    // clamp the radius so the window edge never reaches the pole -- done here,
+    // on the live size, so it holds however the window is resized
+    const radiusDev = Math.max(curve * dpr * zoom, curveMinFor(w));
     gl.uniform1f(U.zoom, zoom);
-    gl.uniform1f(U.radius, curve);
-    gl.uniform1f(U.camZ, camZFor(curve, w));
-    gl.uniform1f(U.focal, focalFor(w));
+    gl.uniform2f(U.anchor, PAD * dpr - w / 2, PAD * dpr - h / 2); // text top-left
+    gl.uniform2f(U.pan, pan.x * dpr, pan.y * dpr); // pan is in CSS px
+    gl.uniform1f(U.radius, radiusDev);
+    gl.uniform1f(U.camZ, radiusDev + focalDev);
+    gl.uniform1f(U.focal, focalDev);
     gl.uniform2f(U.res, w, h);
 
     gl.uniform4fv(U.colour, COLOR_TEXT);
