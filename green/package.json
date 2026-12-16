@@ -1,0 +1,11 @@
+{
+  "name": "green",
+  "private": true,
+  "type": "module",
+  "description": "a text box painted on a balloon",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "test:headless": "node test/headless/runner.mjs",
+    "test:all": "npm test && npm run test:headless"
+  }
+}

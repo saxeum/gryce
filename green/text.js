@@ -1,0 +1,134 @@
+/* text.js - the text model: the string, the caret, and where each glyph lands
+ * in (longitude, latitude) on the balloon. Pure functions, no GL, no DOM.
+ *
+ * A line is a run of characters ending at '\n'. There is no word wrapping, by
+ * design: a line marches on in longitude and the reader rotates the balloon to
+ * follow it. Consecutive lines drop by one line height in latitude.
+ */
+
+// Layout metrics, all in radians. `advance` is one glyph cell's width and *is*
+// the font-size : radius ratio; `lineH` is the line height.
+export function metrics(ratio, atlasLineRatio) {
+  return { advance: ratio, lineH: ratio * atlasLineRatio };
+}
+
+// Geometry of the text block: where line 0 sits. Kept here so the layout, the
+// caret and the tests all agree.
+export const ORIGIN = { lon: -0.85, lat: 0.35 };
+
+// split into lines, dropping the newline characters. Always at least one line.
+export function splitLines(text) {
+  return text.split("\n");
+}
+
+// caret index -> { line, col }
+export function lineCol(text, caret) {
+  const c = Math.max(0, Math.min(caret, text.length));
+  const before = text.slice(0, c);
+  const line = countNewlines(before);
+  const lastNl = before.lastIndexOf("\n");
+  const col = c - (lastNl + 1);
+  return { line, col };
+}
+
+// { line, col } -> caret index, clamped into the text
+export function toIndex(text, line, col) {
+  const lines = splitLines(text);
+  const l = Math.max(0, Math.min(line, lines.length - 1));
+  let idx = 0;
+  for (let i = 0; i < l; i++) idx += lines[i].length + 1; // +1 for the '\n'
+  return idx + Math.max(0, Math.min(col, lines[l].length));
+}
+
+// move the caret up/down a line, keeping the column where possible
+export function moveLine(text, caret, dir) {
+  const { line, col } = lineCol(text, caret);
+  const target = line + dir;
+  const lines = splitLines(text);
+  if (target < 0 || target >= lines.length) return caret;
+  return toIndex(text, target, col);
+}
+
+export const lineStart = (text, caret) => toIndex(text, lineCol(text, caret).line, 0);
+export const lineEnd = (text, caret) => {
+  const { line } = lineCol(text, caret);
+  return toIndex(text, line, splitLines(text)[line].length);
+};
+
+// caret index -> (lon, lat) of that slot on the balloon
+export function caretLonLat(text, caret, m) {
+  const { line, col } = lineCol(text, caret);
+  return { lon: ORIGIN.lon + col * m.advance, lat: ORIGIN.lat - line * m.lineH };
+}
+
+// a character's quad origin: (lon, lat) of its top-left corner
+export function charLonLat(text, index, m) {
+  return caretLonLat(text, index, m);
+}
+
+// every glyph of the text as { ch, lon, lat }
+export function glyphs(text, m) {
+  const out = [];
+  let lon = ORIGIN.lon;
+  let lat = ORIGIN.lat;
+  for (const ch of text) {
+    if (ch === "\n") {
+      lon = ORIGIN.lon;
+      lat -= m.lineH;
+      continue;
+    }
+    out.push({ ch, lon, lat });
+    lon += m.advance;
+  }
+  return out;
+}
+
+// nearest caret index to a point on the balloon. Longitude is scaled by cos(lat)
+// so a glyph near the pole is not over-weighted in longitude.
+export function nearestCaret(text, lon, lat, m) {
+  let best = 0;
+  let bestD = Infinity;
+  const c = Math.cos(lat) || 1e-6;
+  for (let i = 0; i <= text.length; i++) {
+    const p = caretLonLat(text, i, m);
+    const dl = (p.lon - lon) * c;
+    const db = p.lat - lat;
+    const d = dl * dl + db * db;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+// insert / delete, returning the new { text, caret }. Kept pure so the editor
+// behaviour is testable without a DOM.
+export function insert(text, caret, s) {
+  const c = clampCaret(text, caret);
+  return { text: text.slice(0, c) + s + text.slice(c), caret: c + s.length };
+}
+
+export function backspace(text, caret) {
+  const c = clampCaret(text, caret);
+  if (c === 0) return { text, caret: c };
+  return { text: text.slice(0, c - 1) + text.slice(c), caret: c - 1 };
+}
+
+export function del(text, caret) {
+  const c = clampCaret(text, caret);
+  if (c >= text.length) return { text, caret: c };
+  return { text: text.slice(0, c) + text.slice(c + 1), caret: c };
+}
+
+export function moveCaret(text, caret, dir) {
+  return clampCaret(text, caret + dir);
+}
+
+const countNewlines = (s) => {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) if (s[i] === "\n") n++;
+  return n;
+};
+
+const clampCaret = (text, caret) => Math.max(0, Math.min(caret, text.length));

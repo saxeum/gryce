@@ -25,3 +25,10 @@ dev:
 blue:
 	@echo "blue -> http://$(HOST):$(PORT)/blue.html"
 	$(PYTHON) -m http.server $(PORT) --bind $(HOST) --directory blue
+
+# green - tests
+green-test:
+	cd green && npm test
+
+green-test-headless:
+	cd green && npm run test:headless
