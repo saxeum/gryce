@@ -1,8 +1,8 @@
 /* Unit tests for the vertex buffers: the mapping from the model to triangles. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as g from "../geometry.js";
-import { metrics } from "../text.js";
+import * as g from "../src/renderer/geometry.js";
+import { metrics } from "../src/renderer/text.js";
 
 const cell = { u0: 0, v0: 0, u1: 1, v1: 1 };
 const stride = 4; // floats per vertex: lon, lat, u, v

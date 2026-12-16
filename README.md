@@ -19,7 +19,7 @@ npm install     # once: fetches electron
 npm start       # or: make gryce
 ```
 
-The renderer is a plain WebGL2 canvas: `gryce.html` + `gryce.js`, nothing
+The renderer is a plain WebGL2 canvas: `src/renderer/index.html` + `gryce.js`, nothing
 Electron-specific in it, so the app logic stays in plain, testable modules.
 What Electron adds is the two things a sandboxed page cannot do, both in
 `main.js`:
@@ -200,23 +200,43 @@ its scale.
 
 ## Layout
 
+The code sits under `src/`, split the way Electron splits a process:
+
+```
+src/
+  main/       main.js      the main process: window, file IPC, app:// scheme
+              servePath.js resolve a ":" path against a base dir, or refuse it. Pure.
+  preload/    preload.cjs  the renderer's only door to the filesystem: read/write
+  renderer/   index.html   the page
+              gryce.js     the glue: wires the modules to WebGL2, keyboard, pointer
+              gryce.vert / gryce.frag
+              atlas.js buffers.js excmd.js files.js geometry.js keymap.js
+              polarClip.js serialize.js sphere.js text.js view.js   (the pure core)
+test/         the unit suite, and test/electron/ for the integration suite
+```
+
+The route a keystroke takes: the page (renderer) → `gryce.js` → a pure module
+(`text`, `view`, …) → WebGL2. A `:` file command leaves the renderer only through
+`preload.cjs`, into `main.js`, which does the `fs` work inside `GRYCE_ROOT`
+(guarded by `servePath.js`).
+
 | file | what it is |
 | --- | --- |
-| `sphere.js` | lon/lat <-> screen geometry. Pure. The shader mirrors `project`. |
-| `text.js` | a block's string, its caret, word motions, and where each glyph lands. Pure. |
-| `keymap.js` | the modal keymap: mode + key -> action. Pure. |
-| `excmd.js` | the ":" command line: a line of text -> a parsed command. Pure. |
-| `serialize.js` | the save/load format: the block set <-> a plain object. Pure. |
-| `polarClip.js` | the clipboard laid out around the north pole. Pure. |
-| `buffers.js` | the set of text blocks: which is active, which is nearest. Pure. |
-| `view.js` | the camera and every control, as pure state transitions. |
-| `geometry.js` | model -> vertex buffers (glyph quads, graticule). Pure. |
-| `atlas.js` | the glyph atlas; cell uv layout is pure, upload touches GL. |
-| `servePath.js` | resolve a ":" path against a base dir, or refuse it. Pure. |
-| `files.js` | reading and writing a file by name, over the installed backend. |
-| `gryce.js` | the glue: wires the modules to WebGL2, the keyboard, the pointer. |
-| `main.js` | the Electron main process: the window, the file IPC, the app:// scheme. |
-| `preload.cjs` | the renderer's only door to the filesystem: read and write, nothing more. |
+| `renderer/sphere.js` | lon/lat <-> screen geometry. Pure. The shader mirrors `project`. |
+| `renderer/text.js` | a block's string, its caret, word motions, and where each glyph lands. Pure. |
+| `renderer/keymap.js` | the modal keymap: mode + key -> action. Pure. |
+| `renderer/excmd.js` | the ":" command line: a line of text -> a parsed command. Pure. |
+| `renderer/serialize.js` | the save/load format: the block set <-> a plain object. Pure. |
+| `renderer/polarClip.js` | the clipboard laid out around the north pole. Pure. |
+| `renderer/buffers.js` | the set of text blocks: which is active, which is nearest. Pure. |
+| `renderer/view.js` | the camera and every control, as pure state transitions. |
+| `renderer/geometry.js` | model -> vertex buffers (glyph quads, graticule). Pure. |
+| `renderer/atlas.js` | the glyph atlas; cell uv layout is pure, upload touches GL. |
+| `renderer/files.js` | reading and writing a file by name, over the installed backend. |
+| `renderer/gryce.js` | the glue: wires the modules to WebGL2, the keyboard, the pointer. |
+| `main/servePath.js` | resolve a ":" path against a base dir, or refuse it. Pure. |
+| `main/main.js` | the Electron main process: the window, the file IPC, the app:// scheme. |
+| `preload/preload.cjs` | the renderer's only door to the filesystem: read and write, nothing more. |
 
 ## Tests
 

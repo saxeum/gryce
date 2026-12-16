@@ -14,7 +14,7 @@ import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const ROOT = resolve(here, "../.."); // the repo root: main.js, gryce.js, ...
+const ROOT = resolve(here, "../.."); // the repo root: package.json, src/, ...
 const PORT = 9333;
 
 // the electron binary, from the repo's own install (npm install)

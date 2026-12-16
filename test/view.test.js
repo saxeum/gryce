@@ -2,8 +2,8 @@
  * so the rules (clamps, what changes, what must NOT change) are pinned here. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as v from "../view.js";
-import { RATIO, FIELD_COLUMNS, stepRatio } from "../text.js";
+import * as v from "../src/renderer/view.js";
+import { RATIO, FIELD_COLUMNS, stepRatio } from "../src/renderer/text.js";
 
 test("defaults look at the text origin, grid on, and open zoomed to match the default font", () => {
   const c = v.createView();

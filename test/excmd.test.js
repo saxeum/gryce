@@ -1,7 +1,7 @@
 /* Unit tests for the ":" command parser. Pure: a line in, a command out. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as x from "../excmd.js";
+import * as x from "../src/renderer/excmd.js";
 
 test("':e <path>' is an edit of that file", () => {
   assert.deepEqual(x.parse("e hello.c"), { name: "edit", path: "hello.c", force: false });

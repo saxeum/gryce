@@ -1,7 +1,7 @@
 /* Unit tests for the atlas cell layout, the part that does not need a canvas. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cellCoords, CHARS, covers } from "../atlas.js";
+import { cellCoords, CHARS, covers } from "../src/renderer/atlas.js";
 
 test("the atlas covers all of printable ASCII", () => {
   assert.equal(CHARS.length, 95);

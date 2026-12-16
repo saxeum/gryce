@@ -2,7 +2,7 @@
    object with read/write, so a stand-in stands in. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as f from "../files.js";
+import * as f from "../src/renderer/files.js";
 
 test("read: goes to the backend and returns its result unchanged", async () => {
   const backend = { read: (p) => Promise.resolve({ ok: true, text: `${p}!` }) };
