@@ -173,3 +173,41 @@ test("stepping down from the default reaches the floor and stops there", () => {
   assert.equal(stepRatio(r, -1), RATIO.min, "and cannot go below it");
   assert.ok(steps > 10, "there is real range to step through");
 });
+
+// --- framing a block (double click) ---
+test("frameSpan zooms in more for a smaller block", () => {
+  const small = v.createView(), big = v.createView();
+  v.frameSpan(small, 0.05);
+  v.frameSpan(big, 0.9);
+  assert.ok(small.camZoom > big.camZoom, "a small block needs more zoom");
+});
+
+test("frameSpan makes the block fill a comparable part of the view either way", () => {
+  // the same fraction of the view for two very different spans, within the
+  // camera's range
+  const a = v.createView(), b = v.createView();
+  v.frameSpan(a, 0.2);
+  v.frameSpan(b, 0.8);
+  const fill = (zoom, span) => (span * v.BASE_FRACTION * zoom) / (Math.PI / 2);
+  assert.ok(Math.abs(fill(a.camZoom, 0.2) - fill(b.camZoom, 0.8)) < 1e-9, "same fill fraction");
+});
+
+test("frameSpan never frames tighter than the floor, and clamps a huge span", () => {
+  const vv = v.createView();
+  // an empty or one-glyph block must not zoom to the camera limit; the floor
+  // span keeps it sane, so a tiny span lands on the floor's zoom, not camMax
+  const floorZoom = v.createView();
+  v.frameSpan(floorZoom, v.FRAME_MIN_SPAN);
+  v.frameSpan(vv, 1e-6);
+  assert.equal(vv.camZoom, floorZoom.camZoom, "a tiny span frames at the floor");
+  assert.ok(vv.camZoom <= v.LIMITS.camMax, "and never past the camera limit");
+  v.frameSpan(vv, 100);
+  assert.equal(vv.camZoom, v.LIMITS.camMin, "a huge span stops at the min zoom");
+});
+
+test("frameSpan ignores the sign of the span", () => {
+  const a = v.createView(), b = v.createView();
+  v.frameSpan(a, 0.3);
+  v.frameSpan(b, -0.3);
+  assert.equal(a.camZoom, b.camZoom);
+});

@@ -148,3 +148,34 @@ test("wordEnd lands on the last character of the current/next word", () => {
   assert.equal(t.wordEnd(w, 6), 10, "end of 'world'");
   assert.equal(t.wordEnd(w, w.length), w.length);
 });
+
+// --- extent / center: framing a block (double click) ---
+test("extent measures the widest line and the line count", () => {
+  const m = t.metrics(0.05, 1.5);
+  const e = t.extent("ab\ncdef", m);
+  assert.equal(e.cols, 4, "widest line is 4 columns");
+  assert.equal(e.rows, 2, "two lines");
+  assert.ok(Math.abs(e.width - 4 * 0.05) < 1e-12, "width is cols * advance");
+  assert.ok(Math.abs(e.height - 2 * 0.05 * 1.5) < 1e-12, "height is rows * lineH");
+});
+
+test("extent of empty text still has a size, so framing cannot divide by zero", () => {
+  const m = t.metrics(0.05, 1.5);
+  const e = t.extent("", m);
+  assert.equal(e.rows, 1);
+  assert.ok(e.height > 0);
+});
+
+test("center is the middle of the block's ink", () => {
+  const m = t.metrics(0.05, 1.5);
+  const c = t.center("ab\ncdef", m, { lon: 0, lat: 0 });
+  assert.ok(Math.abs(c.lon - 0.1) < 1e-12, "half the width in from the origin");
+  assert.ok(Math.abs(c.lat + 0.075) < 1e-12, "half the height below the origin");
+});
+
+test("center of a single line sits on that line's middle", () => {
+  const m = t.metrics(0.1, 1.5);
+  const c = t.center("abcd", m, { lon: 1, lat: 2 });
+  assert.ok(Math.abs(c.lon - (1 + 0.2)) < 1e-12, "lon moved right by half the width");
+  assert.ok(c.lat < 2, "and down by half a line");
+});

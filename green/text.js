@@ -32,6 +32,12 @@ export const stepRatio = (r, dir) => clampRatio(r * (dir > 0 ? RATIO.factor : 1 
 // function takes an optional origin and falls back to this.
 export const ORIGIN = { lon: -0.85, lat: 0.35 };
 
+// The font scale a ctrl+click block starts at, in degrees per glyph. Smaller
+// than the old default: a fresh block is a small label on the planet, and you
+// grow it with ctrl + if you want it big. (This is the same unit the hud shows.)
+export const NEW_BLOCK_DEG = 0.5;
+export const NEW_BLOCK_RATIO = (NEW_BLOCK_DEG * Math.PI) / 180;
+
 // split into lines, dropping the newline characters. Always at least one line.
 export function splitLines(text) {
   return text.split("\n");
@@ -70,6 +76,23 @@ export const lineEnd = (text, caret) => {
   const { line } = lineCol(text, caret);
   return toIndex(text, line, splitLines(text)[line].length);
 };
+
+// The block's size in radians: its widest line in longitude, its line count in
+// latitude. Used to frame a block (double click). Pure.
+export function extent(text, m) {
+  const lines = splitLines(text);
+  const cols = lines.reduce((n, l) => Math.max(n, l.length), 0);
+  return { cols, rows: Math.max(1, lines.length), width: cols * m.advance, height: Math.max(1, lines.length) * m.lineH };
+}
+
+// The middle of a block's ink on the balloon: the camera aims here to centre it.
+// Longitude is the midpoint of the widest line; latitude is the midpoint of the
+// text's vertical span (the top-left is the origin, and lat falls as text goes
+// down, so the centre is half a block below the origin). Pure.
+export function center(text, m, origin = ORIGIN) {
+  const { cols, rows } = extent(text, m);
+  return { lon: origin.lon + (cols * m.advance) / 2, lat: origin.lat - (rows * m.lineH) / 2 };
+}
 
 // caret index -> (lon, lat) of that slot on the balloon
 export function caretLonLat(text, caret, m, origin = ORIGIN) {

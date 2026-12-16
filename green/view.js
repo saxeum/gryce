@@ -8,7 +8,11 @@ import { angleDelta } from "./sphere.js";
 
 export const LIMITS = {
   camMin: 0.3,
-  camMax: 20,
+  // A block can be small (a fresh one is a 0.5 deg/glyph label), and double
+  // click frames it by zooming in; 20 was not enough headroom for that, so it
+  // saturated on anything under ~6 deg. 40 leaves room down to the framing
+  // floor below.
+  camMax: 40,
   rotStep: (7.5 * Math.PI) / 180,
   latLimit: (85 * Math.PI) / 180,
   camPerDelta: 0.0015, // camera zoom per wheel delta unit
@@ -101,6 +105,29 @@ export function zoomCamera(view, deltaY) {
 
 export function turnBalloon(view, deltaY) {
   view.lat0 = clamp(view.lat0 + deltaY * LIMITS.latPerDelta, -LIMITS.latLimit, LIMITS.latLimit);
+  return view;
+}
+
+// Frame a block: pick the camera zoom that makes something spanning `span`
+// radians fill a comfortable part of the view. Used by double click.
+//
+// The visible hemisphere runs pi/2 radians from the centre to the limb, so the
+// screen has about radiusPx/(pi/2) px per radian near the middle. A block of
+// angular span `span` therefore spans span*radiusPx/(pi/2) px, and radiusPx is
+// BASE_FRACTION*min(w,h)*camZoom -- so the min(w,h) cancels and the zoom is
+// independent of the window size:
+//
+//   FRAME_FILL * min(w,h) = span * BASE_FRACTION * min(w,h) * camZoom / (pi/2)
+//
+// A floor on the span keeps an empty or one-glyph block from zooming to the
+// limit, and the result is clamped to the camera's own range.
+export const FRAME_FILL = 0.62; // how much of the view's short side to fill
+export const FRAME_MIN_SPAN = (4 * Math.PI) / 180; // never frame tighter than ~4 deg
+
+export function frameSpan(view, span) {
+  const s = Math.max(Math.abs(span), FRAME_MIN_SPAN);
+  const zoom = (FRAME_FILL * (Math.PI / 2)) / (BASE_FRACTION * s);
+  view.camZoom = clamp(zoom, LIMITS.camMin, LIMITS.camMax);
   return view;
 }
 

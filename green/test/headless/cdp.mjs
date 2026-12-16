@@ -195,6 +195,15 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
       await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1, modifiers });
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1, modifiers });
     },
+    // a double click, as the browser would synthesise it: two press/release
+    // pairs with a rising clickCount, which is what fires the dblclick event
+    async dblclick(x, y, { ctrl = false } = {}) {
+      const modifiers = ctrl ? 2 : 0;
+      for (const n of [1, 2]) {
+        await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: n, modifiers });
+        await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: n, modifiers });
+      }
+    },
     // a PNG screenshot, base64-decoded
     async screenshot() {
       const r = await send("Page.captureScreenshot", { format: "png" });
