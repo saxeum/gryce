@@ -134,6 +134,37 @@ export function moveCaret(text, caret, dir) {
   return clampCaret(text, caret + dir);
 }
 
+// --- word motions (helix/vi style) ---------------------------------------
+const isWord = (ch) => ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+const isSpace = (ch) => ch === " " || ch === "\t";
+
+// next word start: skip the current run, then any whitespace
+export function wordForward(text, caret) {
+  let i = clampCaret(text, caret);
+  const startIsWord = isWord(text[i]);
+  while (i < text.length && isWord(text[i]) === startIsWord && !isSpace(text[i])) i++;
+  while (i < text.length && isSpace(text[i])) i++;
+  return i;
+}
+
+// previous word start
+export function wordBack(text, caret) {
+  let i = clampCaret(text, caret);
+  while (i > 0 && isSpace(text[i - 1])) i--;
+  while (i > 0 && isWord(text[i - 1])) i--;
+  return i;
+}
+
+// end of the current/next word
+export function wordEnd(text, caret) {
+  let i = clampCaret(text, caret);
+  if (i >= text.length) return text.length;
+  i++;
+  while (i < text.length && isSpace(text[i])) i++;
+  while (i < text.length && isWord(text[i])) i++;
+  return Math.max(0, Math.min(text.length, i - 1));
+}
+
 const countNewlines = (s) => {
   let n = 0;
   for (let i = 0; i < s.length; i++) if (s[i] === "\n") n++;

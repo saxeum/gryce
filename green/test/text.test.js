@@ -116,3 +116,35 @@ test("splitLines always yields at least one line", () => {
   assert.deepEqual(t.splitLines("a\nb"), ["a", "b"]);
   assert.deepEqual(t.splitLines("a\n"), ["a", ""]);
 });
+
+// --- word motions (helix h/j/k/l companions: w, b, e) ---
+test("wordForward lands on the next word start", () => {
+  const w = "hello world foo";
+  assert.equal(t.wordForward(w, 0), 6);
+  assert.equal(t.wordForward(w, 6), 12);
+  assert.equal(t.wordForward(w, 12), w.length, "past the last word -> end");
+});
+
+test("wordForward skips trailing whitespace and reaches the end", () => {
+  assert.equal(t.wordForward("a   b", 0), 4);
+  assert.equal(t.wordForward("a   ", 0), 4);
+});
+
+test("wordBack lands on the previous word start", () => {
+  const w = "hello world foo";
+  assert.equal(t.wordBack(w, 15), 12);
+  assert.equal(t.wordBack(w, 12), 6);
+  assert.equal(t.wordBack(w, 6), 0);
+  assert.equal(t.wordBack(w, 0), 0, "at the start, stays");
+});
+
+test("wordBack from mid-word goes to that word's start", () => {
+  assert.equal(t.wordBack("hello world", 9), 6);
+});
+
+test("wordEnd lands on the last character of the current/next word", () => {
+  const w = "hello world foo";
+  assert.equal(t.wordEnd(w, 0), 4, "end of 'hello'");
+  assert.equal(t.wordEnd(w, 6), 10, "end of 'world'");
+  assert.equal(t.wordEnd(w, w.length), w.length);
+});
