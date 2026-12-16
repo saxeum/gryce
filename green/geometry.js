@@ -25,10 +25,18 @@ export function solidQuad(p0, p1, p2, p3) {
   return new Float32Array([...a, ...c, ...b, ...b, ...c, ...d]);
 }
 
-// The text as one buffer. `cellFor(ch)` returns an atlas cell.
-export function textBuffer(text, m, cellFor) {
-  const quads = glyphs(text, m).map((g) => glyphQuad(g.lon, g.lat, m.advance, m.lineH, cellFor(g.ch)));
+// The text as one vertex buffer. `cellFor(ch)` returns an atlas cell; `origin`
+// is where line 0 sits on the balloon.
+export function textBuffer(text, m, cellFor, origin) {
+  const quads = glyphs(text, m, origin).map((g) => glyphQuad(g.lon, g.lat, m.advance, m.lineH, cellFor(g.ch)));
   return concat(quads);
+}
+
+// Every text block in one buffer: the active block draws in the text colour,
+// the others are drawn the same way but from their own buffers, so the caller
+// can tint them. Here we just concatenate like blocks.
+export function textBuffers(blocks, m, cellFor) {
+  return blocks.map((b) => textBuffer(b.text, m, cellFor, b.origin));
 }
 
 // A thin quad between two (lon, lat) points; `half` is the half-width in radians.

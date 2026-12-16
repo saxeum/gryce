@@ -124,9 +124,10 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
       }
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x1, y: y1, button: "left", clickCount: 1 });
     },
-    async click(x, y) {
-      await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-      await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    async click(x, y, { ctrl = false } = {}) {
+      const modifiers = ctrl ? 2 : 0;
+      await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1, modifiers });
+      await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1, modifiers });
     },
     // a PNG screenshot, base64-decoded
     async screenshot() {

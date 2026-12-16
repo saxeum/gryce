@@ -15,26 +15,34 @@
  * keeps its proportions on the surface.
  *
  * Controls:
- *   type          insert at the caret; Enter starts a new line
- *   arrows        move the caret
- *   ctrl+arrows   rotate the balloon
- *   ctrl+wheel    camera zoom (font:radius held fixed)
- *   ctrl +/-      font size relative to the balloon radius
- *   wheel         turn the balloon
- *   drag          rotate the balloon
- *   click         put the caret at that point on the surface
- *   r             reset view        `   toggle the graticule
+ *   type            insert at the caret; Enter starts a new line
+ *   arrows          move the caret
+ *   ctrl+arrows     rotate the balloon
+ *   ctrl+wheel      camera zoom (font:radius held fixed)
+ *   ctrl +/-        font size relative to the balloon radius
+ *   wheel           turn the balloon
+ *   drag            rotate the balloon
+ *   click           edit the nearest text block, caret where you clicked
+ *   ctrl+click      start a new text block anchored there
+ *   Tab / shift+Tab cycle the text blocks
+ *   Escape          take back an empty block, or move to the previous one
+ *   ctrl+shift+r    reset the view      `   toggle the graticule
+ *
+ * There can be more than one block of text on the balloon. The one being edited
+ * is bright and carries the caret; the others are dimmed.
  */
 
 import { buildAtlas, FONT_PX } from "./atlas.js";
 import * as text from "./text.js";
 import * as view from "./view.js";
 import * as geometry from "./geometry.js";
+import * as buffers from "./buffers.js";
 import { screenToLonLat, isVisible } from "./sphere.js";
 
 const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
 const COLOR_CARET = [0.43, 0.88, 0.43, 1.0];
 const COLOR_GRID = [0.10, 0.18, 0.12, 1.0]; // very faint
+const COLOR_TEXT_DIM = [0.34, 0.42, 0.36, 1.0]; // the blocks you are not editing
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 export async function run(canvas) {
@@ -82,10 +90,10 @@ export async function run(canvas) {
   }
 
   // --- state ---------------------------------------------------------------
-  let doc = "";
-  let caret = 0;
+  const bufs = buffers.createBuffers(); // one text block to start
   const cam = view.createView();
   let dirty = true;
+  const bk = () => buffers.activeBlock(bufs); // the block being edited
 
   const m = () => text.metrics(cam.ratio, atlas.lineRatio);
   const size = () => ({ w: Math.floor(innerWidth * dpr), h: Math.floor(innerHeight * dpr) });
@@ -97,6 +105,7 @@ export async function run(canvas) {
     let used = true;
     let edit = false; // did this move the caret? then follow it with the camera
     const ctrl = e.ctrlKey || e.metaKey;
+    const b = bk();
 
     if (ctrl && e.shiftKey && e.key.toLowerCase() === "r") {
       Object.assign(cam, view.reset()); // ctrl+shift+r: reset the view
@@ -106,37 +115,46 @@ export async function run(canvas) {
       view.bumpRatio(cam, +1);
     } else if (ctrl && (e.key === "-" || e.key === "_")) {
       view.bumpRatio(cam, -1);
+    } else if (e.key === "Escape") {
+      // take back an empty block you just made, or select the previous one
+      if (!buffers.discardIfEmpty(bufs)) {
+        if (buffers.count(bufs) > 1) buffers.select(bufs, (bufs.active - 1 + buffers.count(bufs)) % buffers.count(bufs));
+      }
+      edit = true;
     } else if (e.key === "`") {
       view.toggleGrid(cam);
+    } else if (e.key === "Tab" && buffers.count(bufs) > 1) {
+      buffers.select(bufs, (bufs.active + (e.shiftKey ? -1 : 1) + buffers.count(bufs)) % buffers.count(bufs));
+      edit = true;
     } else if (e.key === "Backspace") {
-      ({ text: doc, caret } = text.backspace(doc, caret));
+      ({ text: b.text, caret: b.caret } = text.backspace(b.text, b.caret));
       edit = true;
     } else if (e.key === "Delete") {
-      ({ text: doc, caret } = text.del(doc, caret));
+      ({ text: b.text, caret: b.caret } = text.del(b.text, b.caret));
       edit = true;
     } else if (e.key === "Enter") {
-      ({ text: doc, caret } = text.insert(doc, caret, "\n"));
+      ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, "\n"));
       edit = true;
     } else if (e.key === "ArrowLeft") {
-      caret = text.moveCaret(doc, caret, -1);
+      b.caret = text.moveCaret(b.text, b.caret, -1);
       edit = true;
     } else if (e.key === "ArrowRight") {
-      caret = text.moveCaret(doc, caret, +1);
+      b.caret = text.moveCaret(b.text, b.caret, +1);
       edit = true;
     } else if (e.key === "ArrowUp") {
-      caret = text.moveLine(doc, caret, -1);
+      b.caret = text.moveLine(b.text, b.caret, -1);
       edit = true;
     } else if (e.key === "ArrowDown") {
-      caret = text.moveLine(doc, caret, +1);
+      b.caret = text.moveLine(b.text, b.caret, +1);
       edit = true;
     } else if (e.key === "Home") {
-      caret = text.lineStart(doc, caret);
+      b.caret = text.lineStart(b.text, b.caret);
       edit = true;
     } else if (e.key === "End") {
-      caret = text.lineEnd(doc, caret);
+      b.caret = text.lineEnd(b.text, b.caret);
       edit = true;
     } else if (e.key.length === 1 && !ctrl && !e.altKey) {
-      ({ text: doc, caret } = text.insert(doc, caret, e.key));
+      ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, e.key));
       edit = true;
     } else {
       used = false;
@@ -179,26 +197,32 @@ export async function run(canvas) {
     hud();
   });
   canvas.addEventListener("pointerup", (e) => {
-    if (drag && !drag.moved) placeCaret(e.offsetX * dpr, e.offsetY * dpr);
+    if (drag && !drag.moved) {
+      const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
+      if (ll) {
+        // ctrl+click drops a new block anchored where you clicked; a plain
+        // click picks the nearest block and places its caret.
+        if (e.ctrlKey || e.metaKey) {
+          buffers.addBlock(bufs, ll);
+        } else {
+          const n = buffers.nearest(bufs, ll.lon, ll.lat, m());
+          buffers.select(bufs, n.block, n.caret);
+        }
+        dirty = true;
+        followCaret(); // a click moves the insertion point, so the camera follows it
+        hud();
+      }
+    }
     drag = null;
     canvas.releasePointerCapture(e.pointerId);
   });
-
-  function placeCaret(px, py) {
-    const { w, h } = size();
-    const ll = screenToLonLat(px, py, w, h, radius(), cam.lon0, cam.lat0);
-    if (!ll) return; // clicked off the balloon
-    caret = text.nearestCaret(doc, ll.lon, ll.lat, m());
-    dirty = true;
-    followCaret(); // a click moves the insertion point, so the camera follows it
-    hud();
-  }
 
   // Keep the insertion point in view: aim the camera at the caret. Called after
   // every edit and caret move, so a long unwrapped line scrolls under a fixed
   // point instead of walking off the far side of the balloon.
   function followCaret() {
-    const c = text.caretLonLat(doc, caret, m());
+    const b = bk();
+    const c = text.caretLonLat(b.text, b.caret, m(), b.origin);
     view.aimAt(cam, c.lon, c.lat);
   }
 
@@ -208,17 +232,25 @@ export async function run(canvas) {
   function publish() {
     const { w, h } = size();
     const mm = m();
-    const c = text.caretLonLat(doc, caret, mm);
+    const b = bk();
+    const c = text.caretLonLat(b.text, b.caret, mm, b.origin);
     globalThis.greenState = {
-      text: doc,
-      caret,
+      text: b.text, // the active block's text (the common case)
+      caret: b.caret,
+      active: bufs.active,
+      blocks: bufs.blocks.map((k) => ({
+        text: k.text,
+        caret: k.caret,
+        origin: { ...k.origin },
+        glyphs: text.glyphs(k.text, mm, k.origin),
+      })),
       view: { ...cam },
       w,
       h,
       radiusPx: radius(),
       metrics: mm,
       caretAt: c,
-      glyphs: text.glyphs(doc, mm),
+      glyphs: text.glyphs(b.text, mm, b.origin),
       caretVisible: isVisible(c.lon, c.lat, cam.lon0, cam.lat0),
     };
   }
@@ -228,14 +260,15 @@ export async function run(canvas) {
     const el = document.querySelector("#hud");
     if (el) {
       el.textContent =
-        `${doc.length} chars · ${Math.round((cam.lon0 * 180) / Math.PI)}°, ${Math.round((cam.lat0 * 180) / Math.PI)}°` +
+        `${bk().text.length} chars · ${buffers.count(bufs)} block${buffers.count(bufs) > 1 ? "s" : ""}` +
+        ` · ${Math.round((cam.lon0 * 180) / Math.PI)}°, ${Math.round((cam.lat0 * 180) / Math.PI)}°` +
         ` · cam ${cam.camZoom.toFixed(2)}x · ratio ${((cam.ratio * 180) / Math.PI).toFixed(2)}°/glyph · ${cam.grid ? "grid" : "no grid"}`;
     }
   }
 
   // --- render --------------------------------------------------------------
   let carryKey = "";
-  let textBuf = new Float32Array(0);
+  let blockBufs = []; // one vertex buffer per block
   let lastT = performance.now();
 
   function draw(buf, { colour, solid, fade }) {
@@ -277,16 +310,21 @@ export async function run(canvas) {
       gl.drawArrays(gl.TRIANGLES, 0, gridBuf.length / 4);
     }
 
-    const key = `${doc}|${cam.ratio}`;
+    // rebuild the block buffers when any text, origin or the ratio changed
+    const key = `${cam.ratio}|` + bufs.blocks.map((b) => `${b.text}@${b.origin.lon},${b.origin.lat}`).join("\u0000");
     if (dirty || key !== carryKey) {
-      textBuf = geometry.textBuffer(doc, m(), allCells);
+      blockBufs = bufs.blocks.map((b) => geometry.textBuffer(b.text, m(), allCells, b.origin));
       carryKey = key;
       dirty = false;
     }
-    draw(textBuf, { colour: COLOR_TEXT, solid: 0, fade: 1 });
+    // every block is drawn; the one being edited is bright, the rest dim
+    bufs.blocks.forEach((b, i) => {
+      draw(blockBufs[i], { colour: i === bufs.active ? COLOR_TEXT : COLOR_TEXT_DIM, solid: 0, fade: 1 });
+    });
 
     if (Math.floor(performance.now() / 530) % 2 === 0) {
-      const c = text.caretLonLat(doc, caret, m());
+      const b = bk();
+      const c = text.caretLonLat(b.text, b.caret, m(), b.origin);
       draw(geometry.glyphQuad(c.lon, c.lat, m().advance * 0.12, m().lineH * 0.85, atlas.white), {
         colour: COLOR_CARET,
         solid: 1,

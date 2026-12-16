@@ -45,6 +45,17 @@ async function reset() {
   // clear the text, then reset the view with the chord (a bare r is a letter).
   // Push the caret to the end first: a backspace deletes to the left of the
   // caret, and an earlier test may have left the caret mid-text.
+  // Collapse to a single block: clear the active block, discard it, repeat.
+  // Push the caret to the end first -- backspace deletes to its left, and an
+  // earlier test may have left it mid-text.
+  for (let guard = 0; guard < 50; guard++) {
+    const s = await state();
+    if (s.blocks.length <= 1) break;
+    for (let i = 0; i < s.text.length; i++) await b.key("ArrowRight");
+    for (let i = 0; i < s.text.length; i++) await b.key("Backspace");
+    await b.key("Escape"); // now empty: discard it and select the previous
+    await frame();
+  }
   const { text } = await state();
   for (let i = 0; i < text.length; i++) await b.key("ArrowRight");
   for (let i = 0; i < text.length; i++) await b.key("Backspace");
@@ -262,6 +273,101 @@ async function projectToScreen(p) {
     return { x: s.w/2 + px*s.radiusPx, y: s.h/2 - py*s.radiusPx };
   })()`);
 }
+
+test("ctrl+click starts a new text block, and typing goes into it", async () => {
+  await reset();
+  await b.type("first");
+  assert.equal((await state()).blocks.length, 1);
+
+  // ctrl+click up and to the left of the text, on the surface
+  const spot = { x: 300, y: 300 };
+  await b.click(spot.x, spot.y, { ctrl: true });
+  const after = await state();
+  assert.equal(after.blocks.length, 2, "a second block exists");
+  assert.equal(after.active, 1, "and it is the active one");
+  assert.equal(after.blocks[1].text, "", "starting empty");
+  assert.ok(after.blocks[1].caret === 0, "caret at its start");
+
+  await b.type("second");
+  const typed = await state();
+  assert.equal(typed.blocks[0].text, "first", "the first block is untouched");
+  assert.equal(typed.blocks[1].text, "second", "typing went into the new block");
+});
+
+test("the new block is anchored where you clicked, not at the default origin", async () => {
+  await reset();
+  await b.type("here");
+  await settle(); // the camera must be still before we project a point onto it
+  const home = (await state()).blocks[0].origin;
+  // click somewhere clearly away from the origin but still on the front face
+  const at = await projectPoint(home.lon + 0.5, home.lat - 0.35);
+  await b.click(Math.round(at.x), Math.round(at.y), { ctrl: true });
+  const made = (await state()).blocks[1];
+  assert.ok(Math.abs(made.origin.lon - home.lon) > 0.2, "anchored away in longitude");
+  assert.ok(Math.abs(made.origin.lat - home.lat) > 0.1, "anchored away in latitude");
+});
+
+test("a plain click selects the nearest block to edit", async () => {
+  await reset();
+  await b.type("left");
+  await settle();
+  const first = (await state()).blocks[0];
+  await b.click(300, 300, { ctrl: true }); // a second block, active
+  await b.type("right");
+  await settle();
+  assert.equal((await state()).active, 1);
+
+  // click back on the first block's text; it should become active again
+  const onFirst = await projectPoint(first.origin.lon, first.origin.lat);
+  await b.click(Math.round(onFirst.x), Math.round(onFirst.y));
+  const back = await state();
+  assert.equal(back.active, 0, "the near block is now the one being edited");
+  // and typing goes there, leaving the other alone
+  await b.type("!");
+  const typed = await state();
+  assert.equal(typed.blocks[0].text, "!left", "typed at the caret in the first block");
+  assert.equal(typed.blocks[1].text, "right", "second untouched");
+});
+
+test("only the active block carries the caret; all blocks are drawn", async () => {
+  await reset();
+  await b.type("AAA");
+  const one = await brightPixels();
+  await b.click(300, 300, { ctrl: true });
+  await b.type("BBBB");
+  await frame();
+  const two = await brightPixels();
+  assert.ok(two > one, "more ink on the balloon with a second block");
+});
+
+// project a {lon, lat} to screen px using the app's live view
+async function projectPoint(lon, lat) {
+  return b.eval(`(() => {
+    const s = greenState, v = s.view;
+    const cl0 = Math.cos(v.lat0);
+    const f = [cl0*Math.sin(v.lon0), Math.sin(v.lat0), cl0*Math.cos(v.lon0)];
+    const right = [Math.cos(v.lon0), 0, -Math.sin(v.lon0)];
+    const up = [f[1]*right[2]-f[2]*right[1], f[2]*right[0]-f[0]*right[2], f[0]*right[1]-f[1]*right[0]];
+    const cl = Math.cos(${lat});
+    const n = [cl*Math.sin(${lon}), Math.sin(${lat}), cl*Math.cos(${lon})];
+    const px = n[0]*right[0]+n[1]*right[1]+n[2]*right[2];
+    const py = n[0]*up[0]+n[1]*up[1]+n[2]*up[2];
+    return { x: s.w/2 + px*s.radiusPx, y: s.h/2 - py*s.radiusPx };
+  })()`);
+}
+
+test("Escape takes back an empty block you just made", async () => {
+  await reset();
+  await b.type("keep");
+  await b.click(300, 300, { ctrl: true });
+  assert.equal((await state()).blocks.length, 2, "a second, empty block");
+  await b.key("Escape");
+  await frame();
+  const after = await state();
+  assert.equal(after.blocks.length, 1, "the empty block is gone");
+  assert.equal(after.active, 0, "back on the first block");
+  assert.equal(after.blocks[0].text, "keep", "and its text is untouched");
+});
 
 // count pixels brighter than the background but dimmer than the text: the grid
 async function gridPixels() {

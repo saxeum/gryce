@@ -12,8 +12,9 @@ export function metrics(ratio, atlasLineRatio) {
   return { advance: ratio, lineH: ratio * atlasLineRatio };
 }
 
-// Geometry of the text block: where line 0 sits. Kept here so the layout, the
-// caret and the tests all agree.
+// Where line 0 of a block sits by default. Each block may carry its own origin
+// (a new text buffer is anchored wherever it was created), so every placement
+// function takes an optional origin and falls back to this.
 export const ORIGIN = { lon: -0.85, lat: 0.35 };
 
 // split into lines, dropping the newline characters. Always at least one line.
@@ -56,24 +57,24 @@ export const lineEnd = (text, caret) => {
 };
 
 // caret index -> (lon, lat) of that slot on the balloon
-export function caretLonLat(text, caret, m) {
+export function caretLonLat(text, caret, m, origin = ORIGIN) {
   const { line, col } = lineCol(text, caret);
-  return { lon: ORIGIN.lon + col * m.advance, lat: ORIGIN.lat - line * m.lineH };
+  return { lon: origin.lon + col * m.advance, lat: origin.lat - line * m.lineH };
 }
 
 // a character's quad origin: (lon, lat) of its top-left corner
-export function charLonLat(text, index, m) {
-  return caretLonLat(text, index, m);
+export function charLonLat(text, index, m, origin = ORIGIN) {
+  return caretLonLat(text, index, m, origin);
 }
 
 // every glyph of the text as { ch, lon, lat }
-export function glyphs(text, m) {
+export function glyphs(text, m, origin = ORIGIN) {
   const out = [];
-  let lon = ORIGIN.lon;
-  let lat = ORIGIN.lat;
+  let lon = origin.lon;
+  let lat = origin.lat;
   for (const ch of text) {
     if (ch === "\n") {
-      lon = ORIGIN.lon;
+      lon = origin.lon;
       lat -= m.lineH;
       continue;
     }
@@ -85,12 +86,12 @@ export function glyphs(text, m) {
 
 // nearest caret index to a point on the balloon. Longitude is scaled by cos(lat)
 // so a glyph near the pole is not over-weighted in longitude.
-export function nearestCaret(text, lon, lat, m) {
+export function nearestCaret(text, lon, lat, m, origin = ORIGIN) {
   let best = 0;
   let bestD = Infinity;
   const c = Math.cos(lat) || 1e-6;
   for (let i = 0; i <= text.length; i++) {
-    const p = caretLonLat(text, i, m);
+    const p = caretLonLat(text, i, m, origin);
     const dl = (p.lon - lon) * c;
     const db = p.lat - lat;
     const d = dl * dl + db * db;
@@ -131,4 +132,4 @@ const countNewlines = (s) => {
   return n;
 };
 
-const clampCaret = (text, caret) => Math.max(0, Math.min(caret, text.length));
+export const clampCaret = (text, caret) => Math.max(0, Math.min(caret, text.length));

@@ -30,7 +30,10 @@ make dev        # from the repo root, or any static server over this directory
 | wheel | turn the balloon |
 | ctrl + wheel | camera zoom |
 | ctrl + `+` / `-` | font size relative to the balloon radius |
-| click | put the caret at that point on the surface |
+| click | edit the nearest text block, caret where you clicked |
+| ctrl + click | start a new text block anchored there |
+| Tab / shift+Tab | cycle text blocks |
+| Escape | take back an empty block, or move to the previous |
 | ctrl + shift + `r` | reset the view |
 | `` ` `` | toggle the graticule |
 
@@ -45,12 +48,19 @@ balloon round so the caret stays in view, rather than walking off the far side.
 Any manual rotation (drag, ctrl+arrows, wheel) releases the follow, so the
 camera never fights your hand; the next edit resumes it.
 
+There can be more than one text block on the balloon. ctrl+click drops a new
+one anchored wherever you clicked; a plain click edits the block nearest the
+point, with the caret placed there. The block being edited is bright and carries
+the caret; the rest are dimmed. Tab cycles them, and Escape takes back an empty
+block you just made.
+
 ## Layout
 
 | file | what it is |
 | --- | --- |
 | `sphere.js` | lon/lat <-> screen geometry. Pure. The shader mirrors `project`. |
-| `text.js` | the string, the caret, and where each glyph lands. Pure. |
+| `text.js` | a block's string, its caret, and where each glyph lands. Pure. |
+| `buffers.js` | the set of text blocks: which is active, which is nearest. Pure. |
 | `view.js` | the camera and every control, as pure state transitions. |
 | `geometry.js` | model -> vertex buffers (glyph quads, graticule). Pure. |
 | `atlas.js` | the glyph atlas; cell uv layout is pure, upload touches GL. |
@@ -59,8 +69,8 @@ camera never fights your hand; the next edit resumes it.
 ## Tests
 
 ```
-npm test              # 51 unit tests of the pure modules; no browser
-npm run test:headless # 17 integration tests driving the real app in chromium
+npm test              # 61 unit tests of the pure modules; no browser
+npm run test:headless # 22 integration tests driving the real app in chromium
 npm run test:all
 ```
 
