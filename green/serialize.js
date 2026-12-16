@@ -31,6 +31,7 @@ export function toDoc(bufs) {
       caret: b.caret,
       ratio: b.ratio,
       origin: { lon: b.origin.lon, lat: b.origin.lat },
+      path: typeof b.path === "string" ? b.path : null, // the file it came from / writes to
     })),
   };
 }
@@ -49,6 +50,8 @@ export function fromDoc(doc) {
     const b = createBlock({ lon: num(origin.lon, ORIGIN.lon), lat: num(origin.lat, ORIGIN.lat) }, text);
     b.ratio = clampRatio(num(r.ratio, RATIO.default));
     b.caret = clampCaret(text, Math.round(num(r.caret, 0)));
+    b.path = typeof r.path === "string" && r.path ? r.path : null;
+    b.dirty = false; // a freshly loaded block matches its file
     return b;
   });
   bufs.active = Math.max(0, Math.min(Math.round(num(doc.active, 0)), bufs.blocks.length - 1));

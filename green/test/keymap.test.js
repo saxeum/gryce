@@ -76,6 +76,24 @@ test("normal mode: an unbound key does nothing (the app may still want it)", () 
   assert.equal(k.normalKey("ArrowLeft").action, null);
 });
 
+test("normal mode: ':' enters command mode", () => {
+  assert.deepEqual(k.normalKey(":").action, { mode: "command" });
+});
+
+test("command mode: printable keys edit the line, Enter submits, Escape cancels", () => {
+  assert.deepEqual(k.commandKey("e").action, { line: { insert: "e" } });
+  assert.deepEqual(k.commandKey(" ").action, { line: { insert: " " } });
+  assert.deepEqual(k.commandKey("Backspace").action, { line: { backspace: true } });
+  assert.deepEqual(k.commandKey("Enter").action, { line: { submit: true } });
+  assert.deepEqual(k.commandKey("Escape").action, { mode: "normal" });
+});
+
+test("command mode: ctrl/alt chords and named keys it does not use pass on", () => {
+  assert.equal(k.commandKey("v", { ctrl: true }).action, null);
+  assert.equal(k.commandKey("x", { alt: true }).action, null);
+  assert.equal(k.commandKey("ArrowLeft").action, null);
+});
+
 test("a fresh mode state starts normal with no pending key", () => {
   assert.deepEqual(k.createModeState(), { mode: "normal", pending: "" });
 });

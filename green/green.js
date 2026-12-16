@@ -64,6 +64,8 @@ import * as geometry from "./geometry.js";
 import * as buffers from "./buffers.js";
 import * as serialize from "./serialize.js";
 import * as keymap from "./keymap.js";
+import * as excmd from "./excmd.js";
+import * as files from "./files.js";
 import * as polarClip from "./polarClip.js";
 import { screenToLonLat, isVisible, formatAngle } from "./sphere.js";
 
@@ -75,7 +77,7 @@ const COLOR_CLIP = [0.55, 0.75, 0.9, 1.0]; // the clipboard cap, so it reads as 
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 export async function run(canvas, ui = {}) {
-  const { picker, toastEl } = ui;
+  const { picker, toastEl, cmdEl } = ui;
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
   if (!gl) throw new Error("no WebGL2 context");
 
@@ -124,6 +126,15 @@ export async function run(canvas, ui = {}) {
   const cam = view.createView();
   let dirty = true;
   const bk = () => buffers.activeBlock(bufs); // the block being edited
+  // the ":" command line, held here (keymap only says what a key means). `line`
+  // is the text being typed; `error` is the last complaint, shown until the next
+  // command. Command mode is keys.mode === "command".
+  const cmdline = { line: "", error: "" };
+  // "dirty" means "there are unsaved changes worth losing". An empty block is
+  // not that: the app already treats an empty block as disposable (Escape takes
+  // it back), so there is nothing for ":e" or ":q" to protect. Only a block
+  // with text is worth refusing to clobber.
+  const dirtyWork = (b) => b.dirty && b.text.length > 0;
 
   const metricsFor = (b) => buffers.metricsOf(b, atlas.lineRatio);
   const m = () => metricsFor(bk()); // the active block's metrics
@@ -259,6 +270,17 @@ export async function run(canvas, ui = {}) {
       return;
     }
 
+    // --- the ":" command line ---
+    // In command mode almost every key is line editing: the app chords above
+    // still work (they returned already), everything else goes to the line.
+    if (keys.mode === "command") {
+      const { action } = keymap.commandKey(e.key, { ctrl, alt: e.altKey });
+      if (!action) return; // not ours; let the browser have it
+      e.preventDefault();
+      done(applyAction(action));
+      return;
+    }
+
     // --- modal editing keys ---
     const { action, pending } = keys.mode === "insert"
       ? keymap.insertKey(e.key, { ctrl, alt: e.altKey })
@@ -273,15 +295,21 @@ export async function run(canvas, ui = {}) {
   // moved (so the camera should follow it).
   function applyAction(a) {
     const b = bk();
+    if (a.line) return applyLine(a.line);
     if (a.mode) {
       keys.mode = a.mode;
       keys.pending = "";
+      if (a.mode === "command") {
+        cmdline.line = ""; // a fresh ":" line
+        cmdline.error = "";
+      }
       // some mode switches move first: a -> right, I -> line start, A -> line
       // end, o / O -> open a line. Run that here, then we are in insert.
       return a.cmd ? applyCommand(a.cmd) : false;
     }
     if (a.insert !== undefined) {
       ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, a.insert));
+      b.dirty = true;
       return true;
     }
     return applyCommand(a.cmd);
@@ -302,15 +330,17 @@ export async function run(canvas, ui = {}) {
       case keymap.CMD.lineEnd: b.caret = text.lineEnd(b.text, b.caret); break;
       case keymap.CMD.firstLine: b.caret = 0; break;
       case keymap.CMD.lastLine: b.caret = b.text.length; break;
-      case keymap.CMD.deleteChar: ({ text: b.text, caret: b.caret } = text.del(b.text, b.caret)); break;
-      case keymap.CMD.backspaceChar: ({ text: b.text, caret: b.caret } = text.backspace(b.text, b.caret)); break;
+      case keymap.CMD.deleteChar: ({ text: b.text, caret: b.caret } = text.del(b.text, b.caret)); b.dirty = true; break;
+      case keymap.CMD.backspaceChar: ({ text: b.text, caret: b.caret } = text.backspace(b.text, b.caret)); b.dirty = true; break;
       case keymap.CMD.openLineBelow:
         ({ text: b.text, caret: b.caret } = text.insert(b.text, text.lineEnd(b.text, b.caret), "\n"));
+        b.dirty = true;
         break;
       case keymap.CMD.openLineAbove: {
         const at = text.lineStart(b.text, b.caret);
         ({ text: b.text, caret: b.caret } = text.insert(b.text, at, "\n"));
         b.caret = at; // sit on the new empty line
+        b.dirty = true;
         break;
       }
       case keymap.CMD.yank: copyBlock(); return false;
@@ -321,6 +351,132 @@ export async function run(canvas, ui = {}) {
       default: return false;
     }
     return true;
+  }
+
+  // --- the ":" command line -------------------------------------------------
+  // Edit and run the line. Keymap decides what a key means; this holds the text
+  // (in cmdline) and, on submit, parses the line with excmd and runs it.
+  function applyLine(edit) {
+    if (edit.insert !== undefined) {
+      cmdline.line += edit.insert;
+      return false;
+    }
+    if (edit.backspace) {
+      cmdline.line = cmdline.line.slice(0, -1);
+      return false;
+    }
+    if (edit.submit) {
+      runCommandLine(cmdline.line);
+      return false;
+    }
+    return false;
+  }
+
+  // parse and run one ":" line. Always leaves command mode, like vim/helix: a
+  // command that failed reports in the toast and drops you back to normal.
+  function runCommandLine(line) {
+    keys.mode = "normal";
+    keys.pending = "";
+    const parsed = excmd.parse(line);
+    cmdline.line = "";
+    if (parsed.error) {
+      cmdline.error = parsed.error;
+      flash(parsed.error);
+      done(false);
+      return;
+    }
+    runEx(parsed);
+  }
+
+  // carry out a parsed ":" command. Writes and reads are async (the file API is
+  // over fetch), so this does not settle the view; the callbacks do.
+  function runEx(c) {
+    const b = bk();
+    if (excmd.reads(c)) {
+      const path = c.path;
+      // refuse to throw away unsaved changes unless banged (:e! )
+      if (dirtyWork(b) && !c.force) {
+        cmdline.error = "unsaved changes (use :e! to discard)";
+        flash(cmdline.error);
+        done(false);
+        return;
+      }
+      files.read(path).then((r) => {
+        if (!r.ok) {
+          flash(r.error);
+          done(false);
+          return;
+        }
+        openInto(b, path, r.text);
+      });
+      return;
+    }
+    if (excmd.writes(c)) {
+      const path = excmd.target(c, b.path);
+      if (!path) {
+        flash("w: no file name");
+        done(false);
+        return;
+      }
+      files.write(path, b.text, { download: downloadText }).then((r) => {
+        if (!r.ok) {
+          flash(r.error);
+          done(false);
+          return;
+        }
+        b.path = path;
+        b.dirty = false;
+        cmdline.error = "";
+        flash(r.downloaded ? `downloaded ${files.basename(path)}` : `wrote ${files.basename(path)}`);
+        if (c.name === "writeQuit") quitBuffer(c.force);
+        else done(false);
+      });
+      return;
+    }
+    if (c.name === "quit") quitBuffer(c.force);
+  }
+
+  // put a file's text into a block and name it. Used by ":e" and the file picker.
+  function openInto(block, path, contents) {
+    block.text = contents;
+    block.caret = 0;
+    block.path = path;
+    block.dirty = false;
+    cmdline.error = "";
+    dirty = true;
+    settleView(true);
+    flash(`loaded ${files.basename(path)}`);
+  }
+
+  // ":q" (and the tail of ":wq"): drop the block, refusing if it is dirty and
+  // not forced. Never removes the last block: an empty one is left instead.
+  function quitBuffer(force) {
+    const b = bk();
+    if (dirtyWork(b) && !force) {
+      cmdline.error = "unsaved changes (use :q! to discard)";
+      flash(cmdline.error);
+      done(false);
+      return;
+    }
+    b.text = "";
+    b.caret = 0;
+    b.path = null;
+    b.dirty = false;
+    dirty = true;
+    settleView(true);
+    done(false);
+  }
+
+  // the browser's last-resort write: hand the user a download, since a page
+  // cannot write a file by name on its own
+  function downloadText(name, contents) {
+    const blob = new Blob([contents], { type: "text/plain; charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = files.basename(name);
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   // mark the frame dirty and re-settle the view if the field moved; refresh the hud
@@ -500,7 +656,8 @@ export async function run(canvas, ui = {}) {
       doc: serialize.toDoc(bufs), // exactly what save would write
       text: b.text, // the active block's text (the common case)
       caret: b.caret,
-      mode: keys.mode, // "insert" or "normal"
+      mode: keys.mode, // "insert" | "normal" | "command"
+      cmdline: { line: cmdline.line, error: cmdline.error },
       clip: { shown: clip.shown, scale: clip.scale, text: clip.text, glyphs: clip.shown && clip.text ? polarClip.layout(clip.text, { scale: clip.scale, poleLon: cam.lon0 }).glyphs.length : 0 },
       pending: keys.pending,
       active: bufs.active,
@@ -509,6 +666,8 @@ export async function run(canvas, ui = {}) {
         caret: k.caret,
         ratio: k.ratio,
         origin: { ...k.origin },
+        path: k.path,
+        dirty: k.dirty,
         glyphs: text.glyphs(k.text, metricsFor(k), k.origin),
       })),
       view: { ...cam },
@@ -525,12 +684,42 @@ export async function run(canvas, ui = {}) {
 
   function hud() {
     publish();
+    drawCmdline();
     const el = document.querySelector("#hud");
     if (el) {
       el.textContent =
         `${bk().text.length} chars · ${buffers.count(bufs)} block${buffers.count(bufs) > 1 ? "s" : ""}` +
         ` · ${formatAngle(cam.lat0, "lat")} ${formatAngle(cam.lon0, "lon")}` +
         ` · cam ${cam.camZoom.toFixed(2)}x · ratio ${((bk().ratio * 180) / Math.PI).toFixed(2)}°/glyph · ${cam.grid ? "grid" : "no grid"}`;
+    }
+  }
+
+  // Show or hide the ":" line, with its text and a block caret. It is DOM text,
+  // not on the balloon -- a command line is chrome, and it wants to be crisp and
+  // legible at any camera zoom, which the surface is not. Text is set via
+  // textContent on child spans, never innerHTML, so a path with "<" is safe.
+  function drawCmdline() {
+    if (!cmdEl) return;
+    const show = keys.mode === "command";
+    if (show) cmdEl.dataset.show = "";
+    else delete cmdEl.dataset.show;
+    if (!show) return;
+    cmdEl.textContent = "";
+    const prompt = document.createElement("span");
+    prompt.textContent = ":";
+    cmdEl.append(prompt);
+    const body = document.createElement("span");
+    body.textContent = cmdline.line;
+    cmdEl.append(body);
+    const caret = document.createElement("span");
+    caret.className = "caret";
+    caret.textContent = " ";
+    cmdEl.append(caret);
+    if (cmdline.error) {
+      const err = document.createElement("span");
+      err.className = "err";
+      err.textContent = `  ${cmdline.error}`;
+      cmdEl.append(err);
     }
   }
 

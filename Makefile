@@ -7,8 +7,9 @@
 PORT ?= 8000
 HOST ?= 127.0.0.1
 PYTHON ?= python3
+NODE ?= node
 
-.PHONY: help dev blue
+.PHONY: help dev blue green
 
 help:
 	@echo "make dev    serve the repo root  -> http://$(HOST):$(PORT)/blue/blue.html"
@@ -32,3 +33,9 @@ green-test:
 
 green-test-headless:
 	cd green && npm run test:headless
+
+# green with the ":" file API (:e / :w read and write files by name). The plain
+# static server has no API, so ":w" would fall back to a browser download.
+green:
+	@echo "green -> http://$(HOST):$(PORT)/green/green.html   (with the ':' file API)"
+	$(NODE) server.mjs --port $(PORT) --root . --dir .

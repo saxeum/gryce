@@ -15,6 +15,8 @@ export function createBlock(origin = ORIGIN, text = "", ratio = RATIO.default) {
     caret: 0,
     origin: { lon: origin.lon, lat: origin.lat },
     ratio, // font-size : radius, per block (ctrl +/- edits one block)
+    path: null, // the file this block was read from / will write to (":e" / ":w")
+    dirty: false, // edited since the last read or write, so ":" can refuse to clobber
   };
 }
 

@@ -16,14 +16,23 @@ faint graticule every 15 degrees makes the curl of the surface legible.
 served over HTTP (`file://` is blocked by the same-origin rules):
 
 ```
-make dev        # from the repo root, or any static server over this directory
+make green      # from the repo root: serves it with the ":" file API
 ```
+
+`make green` runs the repo's own `server.mjs`, which is a static server plus the
+small file API the `:e` / `:w` commands need (below). A plain static server
+(`make dev`, `python3 -m http.server`) also works, but with no API to write
+through: reading a file by name still works, and writing falls back to a browser
+download. Opening `green.html` directly from disk (`file://`) is blocked by the
+same-origin rules, as it always was.
 
 ## Controls
 
 The editing keys are **modal**, as helix's are. The canvas opens in *insert*
 mode, so you type straight away; `Escape` drops to *normal* mode, where the
-motions and operators live. `i` (and friends) return to insert.
+motions and operators live; `:` (from normal) opens *command* mode, the line
+along the bottom where `:e hello.c` and `:w hello.c` read and write files by
+name. `i` (and friends) return to insert.
 
 ### Insert mode
 
@@ -49,6 +58,45 @@ motions and operators live. `i` (and friends) return to insert.
 | `x` `X` | delete the character under / before the caret |
 | `y` `p` | yank the block to the clipboard / paste at the caret |
 | Escape | take back an empty block, or move to the previous one |
+
+### Command mode (`:`)
+
+In *normal* mode `:` opens a command line along the bottom, as vim and helix
+have it. Type a command, `Enter` to run it, `Escape` to throw it away. Running a
+command always returns you to normal mode, so a failed one reports and gets out
+of the way.
+
+| command | action |
+| --- | --- |
+| `:e <path>` | read the file at `<path>` into the active block |
+| `:e! <path>` | the same, discarding unsaved changes |
+| `:w` | write the active block to its own file |
+| `:w <path>` | write it to `<path>` (and remember the name) |
+| `:wq` / `:wq <path>` | write, then clear the block |
+| `:q` | clear the block, refusing if it has unsaved text |
+| `:q!` | the same, discarding it |
+
+A path is the rest of the line verbatim, so it may contain spaces. A trailing
+`!` means "do it anyway". There is no `:qall`/`:wqall` yet: green has blocks, not
+named buffers, and `:q` clears the one you are on rather than removing it, so
+there is always a block to type into. An empty block is never "unsaved": it is
+disposable already (`Escape` takes it back), so `:e` and `:q` do not make you
+bang `!` for it.
+
+**Where the files are.** A web page has no filesystem it can name files in:
+`fetch` reads a URL, and a browser writes only by handing you a download. So
+this is a protocol with the server, in `files.js` and `server.mjs`:
+
+- the file API. `server.mjs` answers `GET /_file?path=<p>` with the file and
+  `POST /_file?path=<p>` by writing the body there, both marked with a header so
+  the app can tell the API from a static 404. Paths resolve inside the server's
+  file directory (`--dir`, the served root by default) and a path that escapes
+  it -- `..`, or absolute -- is refused.
+- a plain static server. Reading still works over the file's own URL; writing
+  cannot, so `:w` falls back to a browser download and says so in the toast.
+
+The block's own file name rides in the saved document (`serialize.js`), so a
+block you `:e`'d and later reload opens still knows where `:w` should go.
 
 ### Both modes
 
@@ -142,6 +190,8 @@ its scale.
 | `sphere.js` | lon/lat <-> screen geometry. Pure. The shader mirrors `project`. |
 | `text.js` | a block's string, its caret, word motions, and where each glyph lands. Pure. |
 | `keymap.js` | the modal keymap: mode + key -> action. Pure. |
+| `excmd.js` | the ":" command line: a line of text -> a parsed command. Pure. |
+| `files.js` | reading and writing a file by name, over the file API or a download. |
 | `serialize.js` | the save/load format: the block set <-> a plain object. Pure. |
 | `polarClip.js` | the clipboard laid out around the north pole. Pure. |
 | `buffers.js` | the set of text blocks: which is active, which is nearest. Pure. |
@@ -149,18 +199,22 @@ its scale.
 | `geometry.js` | model -> vertex buffers (glyph quads, graticule). Pure. |
 | `atlas.js` | the glyph atlas; cell uv layout is pure, upload touches GL. |
 | `green.js` | the glue: wires the modules to WebGL2, the keyboard, the pointer. |
+| `server.mjs` | the repo's dev server: static files plus the ":" file API. Node only. |
+| `servePath.js` | resolve a ":" path against a base dir, or refuse it. Pure. |
 
 ## Tests
 
 ```
-npm test              # 115 unit tests of the pure modules; no browser
-npm run test:headless # 33 integration tests driving the real app in chromium
+npm test              # unit tests of the pure modules; no browser
+npm run test:headless # integration tests driving the real app in chromium
 npm run test:all
 ```
 
 The unit tests need nothing but Node. The headless tests drive chromium over
 the DevTools protocol, using only Node built-ins (no puppeteer/playwright), via
-`test/headless/cdp.mjs`; `test/headless/runner.mjs` starts a static server and
+`test/headless/cdp.mjs`; `test/headless/runner.mjs` starts `server.mjs` (so the
+file API is present) with the ":"-file directory rooted at a scratch temp dir --
+the file tests truly read and write on disk, and never touch the repo -- then
 runs them. The app publishes `globalThis.greenState` on every input, so the
 tests read the same numbers the renderer used, and they sample the real
 composited pixels (`Page.captureScreenshot`) to check what actually reaches the

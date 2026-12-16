@@ -42,6 +42,23 @@ test("a round trip through JSON preserves everything that matters", () => {
   });
 });
 
+test("a block's file path is carried, and a loaded block is not dirty", () => {
+  const bufs = b.createBuffers();
+  b.activeBlock(bufs).text = "x";
+  b.activeBlock(bufs).path = "src/hello.c";
+  b.activeBlock(bufs).dirty = true;
+  const doc = s.toDoc(bufs);
+  assert.equal(doc.blocks[0].path, "src/hello.c", "the path is in the document");
+  const back = s.fromDoc(s.fromDoc(JSON.parse(JSON.stringify(doc)))); // full round trip
+  assert.equal(back.blocks[0].path, "src/hello.c", "and survives");
+  assert.equal(back.blocks[0].dirty, false, "but a loaded block is not dirty");
+});
+
+test("a block with no file records a null path", () => {
+  const bufs = b.createBuffers();
+  assert.equal(s.toDoc(bufs).blocks[0].path, null);
+});
+
 test("fromDoc of junk yields a single empty block, not a throw", () => {
   for (const junk of [null, undefined, 42, "nope", {}, { blocks: [] }, { blocks: "x" }]) {
     const bufs = s.fromDoc(junk);

@@ -46,10 +46,38 @@
   #toast[data-show] {
     opacity: 1;
   }
+  /* the ":" command line, along the bottom like vim's. Hidden until you press
+     ":" in normal mode; the caret is drawn as a block so you can see where the
+     line will take the next character. */
+  #cmdline {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 0.25rem 0.6rem;
+    background: #0a120a;
+    border-top: 1px solid #16211a;
+    color: #cfe6cf;
+    font-size: 0.95em;
+    white-space: pre;
+    user-select: none;
+    display: none;
+  }
+  #cmdline[data-show] {
+    display: block;
+  }
+  #cmdline .err {
+    color: #d89f6a;
+  }
+  #cmdline .caret {
+    background: #6ab56a;
+    color: #0a120a;
+  }
 </style>
 <input id="pick" type="file" accept="application/json,.json" hidden />
 <canvas></canvas>
 <div id="toast"></div>
+<div id="cmdline"></div>
 <div id="clip" hidden aria-hidden="true"></div>
 <div id="hud"></div>
 <script type="module">
@@ -57,5 +85,6 @@
   await run(document.querySelector("canvas"), {
     picker: document.querySelector("#pick"),
     toastEl: document.querySelector("#toast"),
+    cmdEl: document.querySelector("#cmdline"),
   });
 </script>

@@ -8,29 +8,39 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, "../.."); // the green/ directory
+const REPO = resolve(ROOT, ".."); // the repo root, which server.mjs serves
 const PORT = 8199;
 
 async function main() {
   let server = null;
+  let sandbox = null;
   if (!process.env.GREEN_URL) {
-    server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
-      cwd: ROOT,
+    // a scratch dir the ":" file API is rooted at, so the file tests read and
+    // write here and never touch the repo
+    sandbox = mkdtempSync(resolve(tmpdir(), "green-files-"));
+    // the repo's own server, so the ":" file API (":e" / ":w") is present. A
+    // plain static server would leave the write tests downloading instead.
+    server = spawn(process.execPath, [resolve(REPO, "server.mjs"), "--port", String(PORT), "--root", REPO, "--dir", sandbox], {
+      cwd: REPO,
       stdio: "ignore",
     });
-    await waitFor(`http://127.0.0.1:${PORT}/green.html`);
+    await waitFor(`http://127.0.0.1:${PORT}/green/green.html`);
   }
-  const url = process.env.GREEN_URL || `http://127.0.0.1:${PORT}/green.html`;
+  const url = process.env.GREEN_URL || `http://127.0.0.1:${PORT}/green/green.html`;
 
   const test = spawn(process.execPath, ["--test", "test/headless/app.test.mjs"], {
     cwd: ROOT,
     stdio: "inherit",
-    env: { ...process.env, GREEN_URL: url },
+    env: { ...process.env, GREEN_URL: url, GREEN_SANDBOX: sandbox ?? "" },
   });
   const code = await new Promise((r) => test.on("exit", r));
   server?.kill();
+  if (sandbox) rmSync(sandbox, { recursive: true, force: true });
   process.exit(code ?? 0);
 }
 

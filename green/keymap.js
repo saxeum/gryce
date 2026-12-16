@@ -5,10 +5,16 @@
  * usual character insertion only in "insert" mode, and move/operate in
  * "normal" mode. So does this.
  *
+ * The modes are helix's: *insert*, where keys type; *normal*, where they move
+ * and operate; and *command*, the ":" line at the bottom, where a whole line is
+ * typed and then run (":e hello.c"). Insert is the one you live in; the other
+ * two are reached from it and hand you back.
+ *
  * An action is one of:
  *   { insert: "<text>" }            type text at the caret (insert mode)
- *   { mode: "normal" | "insert" }   change mode
+ *   { mode: "normal" | "insert" | "command" }   change mode
  *   { cmd: "<name>", ... }          a named command the app knows how to run
+ *   { line: { ... } }               an edit to the ":" command line (command mode)
  *   null                            the key does nothing here (pass it on)
  *
  * Returning null lets the app keep its own bindings (ctrl+s, the graticule, the
@@ -53,6 +59,7 @@ const NORMAL = {
   $: { cmd: CMD.lineEnd },
   g: { pending: "g" }, // gg -> first line
   G: { cmd: CMD.lastLine },
+  ":": { mode: "command" }, // the ":" line: type a command, run it on Enter
   x: { cmd: CMD.deleteChar },
   X: { cmd: CMD.backspaceChar },
   i: { mode: "insert" },
@@ -98,7 +105,19 @@ export function insertKey(key, { ctrl = false, alt = false } = {}) {
   return { action: null, pending: "" };
 }
 
-// the two modes a block set can be in
+// Command mode (the ":" line): a printable key appends, Backspace rubs out,
+// Enter submits the line, Escape throws it away. The line itself is the app's
+// to hold -- this module only says what a key means.
+export function commandKey(key, { ctrl = false, alt = false } = {}) {
+  if (key === "Escape") return { action: { mode: "normal" }, pending: "" };
+  if (key === "Enter") return { action: { line: { submit: true } }, pending: "" };
+  if (key === "Backspace") return { action: { line: { backspace: true } }, pending: "" };
+  if (key.length === 1 && !ctrl && !alt) return { action: { line: { insert: key } }, pending: "" };
+  return { action: null, pending: "" };
+}
+
+// the three modes a block set can be in. "command" is the ":" line; the line's
+// text lives with the app, not here.
 export function createModeState() {
   return { mode: "normal", pending: "" };
 }
