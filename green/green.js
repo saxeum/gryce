@@ -31,7 +31,7 @@
  *   drag            turn the balloon with the surface under the pointer
  *   click           edit the nearest text block, caret where you clicked
  *   ctrl+click      start a new text block anchored there (standard scale)
- *   double click    put the caret where you clicked, settle the view there
+ *   double click    put the caret where you clicked, take the block's zoom
  *   Tab / shift+Tab cycle the text blocks, each at its own comfort zoom
  *   ctrl+shift+r    reset the view      `   toggle the graticule
  *
@@ -171,7 +171,7 @@ export async function run(canvas, ui = {}) {
     if (ctrl && e.key.startsWith("Arrow")) {
       e.preventDefault();
       view.releaseAim(view.rotate(cam, e.key)); // a hand on the balloon
-      done(false); // and do NOT follow the caret: that would fight the hand
+      done(false); // and do NOT settle: re-aiming would fight the hand
       return;
     }
     if (ctrl && (e.key === "=" || e.key === "+")) {
@@ -243,7 +243,7 @@ export async function run(canvas, ui = {}) {
       // land on the next block at its own comfort zoom: blocks carry their own
       // font scale, so one zoom cannot suit them all
       cam.camZoom = view.comfortZoom(bk().ratio);
-      done(true); // and ease to its caret (done -> followCaret)
+      done(true); // and ease to its field (done -> settleView)
       return;
     }
 
@@ -323,10 +323,10 @@ export async function run(canvas, ui = {}) {
     return true;
   }
 
-  // mark the frame dirty and follow the caret if it moved; refresh the hud
+  // mark the frame dirty and re-settle the view if the field moved; refresh the hud
   function done(moved) {
     dirty = true;
-    if (moved) followCaret();
+    if (moved) settleView();
     hud();
   }
 
@@ -371,7 +371,7 @@ export async function run(canvas, ui = {}) {
           buffers.select(bufs, n.block, n.caret);
         }
         dirty = true;
-        followCaret(); // a click moves the insertion point, so the camera follows it
+        settleView(); // a click can change the block and the line, so re-settle
         hud();
       }
     }
@@ -380,20 +380,20 @@ export async function run(canvas, ui = {}) {
   });
 
   // double click: pick the block under the pointer, put the caret where you
-  // clicked, and settle the view on that insertion point at the comfort zoom --
-  // the size the text reads at, not the whole block squeezed into the frame.
-  // Framing the whole block used to zoom a long line right out, the opposite of
-  // what you want when you double click a word. The pan eases (aimAt), the zoom
-  // is set at once.
+  // clicked, and settle the view on that block at the comfort zoom -- a whole
+  // 80-column field across the frame, not the block squeezed to fit. Framing the
+  // whole block used to zoom a long line right out, the opposite of what you
+  // want when you double click a word. The pan eases (aimAt), the zoom is set at
+  // once.
   canvas.addEventListener("dblclick", (e) => {
     const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
     if (!ll) return;
     const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
     buffers.select(bufs, n.block, n.caret);
     const b = bk();
-    const c = text.caretLonLat(b.text, b.caret, metricsFor(b), b.origin);
+    const a = text.fieldAim(b.text, b.caret, metricsFor(b), b.origin);
     cam.camZoom = view.comfortZoom(b.ratio);
-    view.aimAt(cam, c.lon, c.lat);
+    view.aimAt(cam, a.lon, a.lat);
     dirty = true;
     hud();
   });
@@ -417,7 +417,7 @@ export async function run(canvas, ui = {}) {
     reader.onload = () => {
       bufs = serialize.fromJSON(String(reader.result));
       dirty = true;
-      followCaret();
+      settleView(true); // a load is a new view, not a slide from the old one
       flash("loaded");
     };
     reader.readAsText(file);
@@ -444,7 +444,7 @@ export async function run(canvas, ui = {}) {
       b.text = "";
       b.caret = 0;
       dirty = true;
-      followCaret();
+      settleView();
       hud();
       flash("cut");
     }, () => flash("cut blocked"));
@@ -474,13 +474,18 @@ export async function run(canvas, ui = {}) {
     flashTimer = setTimeout(() => delete toastEl.dataset.show, 1200);
   }
 
-  // Keep the insertion point in view: aim the camera at the caret. Called after
-  // every edit and caret move, so a long unwrapped line scrolls under a fixed
-  // point instead of walking off the far side of the balloon.
-  function followCaret() {
+  // Settle the view on the block's field: the middle of the assumed 80-column
+  // buffer (column 40) in longitude, the insertion point's line in latitude
+  // (text.fieldAim). Called after every edit, caret move and block change. The
+  // longitude is a fixed offset from the block's origin, so typing does not
+  // drag the text sideways; latitude still tracks the line, so a tall block
+  // scrolls. It eases there rather than snapping, so a change is not a cut;
+  // `now` snaps instead, for setting a view up (the app opening, a load), where
+  // sliding in from wherever the camera happened to be is only a distraction.
+  function settleView(now = false) {
     const b = bk();
-    const c = text.caretLonLat(b.text, b.caret, m(), b.origin);
-    view.aimAt(cam, c.lon, c.lat);
+    const a = text.fieldAim(b.text, b.caret, m(), b.origin);
+    (now ? view.snapAim : view.aimAt)(cam, a.lon, a.lat);
   }
 
   // Publish the live state so a headless driver (and any debugging) can read
@@ -512,6 +517,7 @@ export async function run(canvas, ui = {}) {
       radiusPx: radius(),
       metrics: mm,
       caretAt: c,
+      fieldAt: text.fieldAim(b.text, b.caret, mm, b.origin),
       glyphs: text.glyphs(b.text, mm, b.origin),
       caretVisible: isVisible(c.lon, c.lat, cam.lon0, cam.lat0),
     };
@@ -558,7 +564,7 @@ export async function run(canvas, ui = {}) {
     const now = performance.now();
     const dt = (now - lastT) / 1000;
     lastT = now;
-    view.stepAim(cam, dt); // ease the camera towards the caret, if following
+    view.stepAim(cam, dt); // ease the camera towards its aim (the block's field)
     const { w, h } = size();
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;

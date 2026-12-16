@@ -44,6 +44,13 @@ after(async () => await b?.close());
 const near = (a, b, eps) => Math.abs(a - b) < eps;
 const deg = (r) => (r * 180) / Math.PI;
 
+// A block is an 80-column field (text.FIELD_COLUMNS) and the comfort zoom makes
+// that field span the short side of the frame. Assert it from the published
+// width/height/radius, so the zoom's formula is not restated here.
+const FIELD_COLUMNS = 80;
+const fieldFillsShortSide = (s, block) =>
+  near(FIELD_COLUMNS * block.ratio * s.radiusPx, Math.min(s.w, s.h), 1e-6);
+
 // clear the text by driving real Backspace keys, then reset the view. Tests
 // share one page, so each must start from a known editor state.
 async function reset() {
@@ -246,27 +253,35 @@ test("the graticule is drawn, and toggles off", async () => {
   assert.ok(off < on / 5, `graticule mostly gone when off (${off} vs ${on})`);
 });
 
-test("the camera follows the caret: a long line stays in view", async () => {
+test("the view holds the block's field: typing does not drag the text sideways", async () => {
   await reset();
-  // type well past a quarter turn, which without following would walk the caret
-  // around to the far side of the balloon
+  await settle();
+  const before = await state();
   await b.type("abcdefghijklmnopqrstuvwxyz0123456789");
   await settle();
-  const s = await state();
-  assert.ok(s.caretVisible, "the caret is still on the front hemisphere");
-  assert.ok(Math.abs(s.view.lon0 - s.view.aimLon) < 1e-4, "camera landed on its aim");
+  const after = await state();
+  // the camera sits on the middle of the assumed 80-column field (column 40),
+  // so it is pinned to the block's origin and does not move as the caret does
+  assert.equal(after.view.lon0, before.view.lon0, "the longitude did not move while typing");
+  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "and it is the field centre");
+  const halfWidth = (FIELD_COLUMNS / 2) * after.blocks[0].ratio;
+  assert.ok(near(after.fieldAt.lon, after.blocks[0].origin.lon + halfWidth, 1e-12), "column 40 of the field");
+  assert.ok(after.caret > 30, "the caret really did run on");
 });
 
-test("the view eases towards the caret rather than snapping", async () => {
+test("the view eases to a new line rather than snapping", async () => {
   await reset();
-  await b.type("abcdefghijklmnopqrstuvwxyz");
-  const mid = await state(); // captured right after typing, mid-ease
-  assert.ok(mid.view.following, "still easing just after the last keystroke");
-  assert.ok(Math.abs(mid.view.lon0 - mid.view.aimLon) > 1e-4, "not there yet");
+  await b.type("first");
+  await settle();
+  await b.key("Enter"); // the caret drops a line; the field's latitude follows
+  const mid = await state(); // captured right after the key, mid-ease
+  assert.ok(mid.view.following, "still easing just after the key");
+  assert.ok(Math.abs(mid.view.lat0 - mid.view.aimLat) > 1e-4, "not there yet");
   await settle();
   const settled = await state();
   assert.ok(!settled.view.following, "settled");
-  assert.ok(Math.abs(settled.view.lon0 - settled.view.aimLon) < 1e-4, "landed on the aim");
+  assert.ok(Math.abs(settled.view.lat0 - settled.view.aimLat) < 1e-4, "landed on the aim");
+  assert.ok(near(settled.view.lat0, settled.fieldAt.lat, 1e-9), "which is the new line");
 });
 
 test("a manual rotation releases the follow (the camera does not fight the hand)", async () => {
@@ -282,16 +297,13 @@ test("a manual rotation releases the follow (the camera does not fight the hand)
   assert.equal(later.view.lon0, turned.view.lon0, "view stayed where the hand put it");
 });
 
-test("clicking places the caret and the camera follows it there", async () => {
+test("clicking places the caret and the view stays on the block's field", async () => {
   await reset();
   await b.type("abcdefghijklmnopqrstuvwxyz0123456789");
   await settle();
-  // zoom the camera out so the whole line is on screen: at the startup zoom a
-  // 36-glyph line runs past the frame, and its start would be off-screen
-  for (let i = 0; i < 12; i++) await b.wheel(400, { ctrl: true });
-  await settle();
   const start = await state();
-  // click on the first glyph, near the left, then let the camera follow back
+  // click on the first glyph: it is on screen because the view sits on the
+  // field centre (column 40), which puts the buffer's start to the left
   const g = start.glyphs[0];
   const pt = await projectToScreen(g);
   assert.ok(pt.x > 0 && pt.x < start.w, "the target glyph is on screen");
@@ -300,7 +312,9 @@ test("clicking places the caret and the camera follows it there", async () => {
   assert.ok(clicked.caret < 3, `caret snapped to the start (got ${clicked.caret})`);
   await settle();
   const settled = await state();
-  assert.ok(Math.abs(settled.view.lon0 - settled.caretAt.lon) < 1e-4, "camera followed to the click");
+  // the caret moved, but the view did not chase it: it is still on the field
+  assert.ok(near(settled.view.lon0, settled.fieldAt.lon, 1e-9), "still on the field centre");
+  assert.equal(settled.view.lon0, start.view.lon0, "and it never moved for the click");
 });
 
 // project a {lon, lat} to screen px using the app's live view
@@ -366,9 +380,13 @@ test("a plain click selects the nearest block to edit", async () => {
   await b.type("right");
   await settle();
   assert.equal((await state()).active, 1);
-
+  // zoom out until both blocks are in shot: the view frames the active block's
+  // own field at the comfort zoom, and the first block sits outside it
+  for (let i = 0; i < 8; i++) await b.wheel(300, { ctrl: true });
+  const before = await state();
   // click back on the first block's text; it should become active again
   const onFirst = await projectPoint(first.origin.lon, first.origin.lat);
+  assert.ok(onFirst.x > 0 && onFirst.x < before.w, "the first block is on screen now");
   await b.click(Math.round(onFirst.x), Math.round(onFirst.y));
   const back = await state();
   assert.equal(back.active, 0, "the near block is now the one being edited");
@@ -379,29 +397,32 @@ test("a plain click selects the nearest block to edit", async () => {
   assert.equal(typed.blocks[1].text, "right", "second untouched");
 });
 
-test("double click lands on the insertion point at the comfort zoom", async () => {
+test("double click picks the block, sets the caret, and takes its comfort zoom", async () => {
   await reset();
-  // grow the font, so the comfort zoom is below the zoom the app happens to be
-  // at: the point is that the zoom is chosen, not kept
-  for (let i = 0; i < 5; i++) await b.key("+", { ctrl: true });
   await b.type("label");
   await settle();
+  // zoom out, so the comfort zoom is a real change and the target glyph is well
+  // inside the frame to click on
+  for (let i = 0; i < 6; i++) await b.wheel(300, { ctrl: true });
+  await frame();
   const before = await state();
-  assert.ok(before.view.camZoom > 1, "starting in, so the zoom change is real");
+  assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed out, away from the comfort zoom");
   // double click the third caret slot (3 glyph widths in), not halfway between
   // two slots, so the nearest-caret snap is unambiguous
   const home = before.blocks[0].origin;
   const at = await projectPoint(home.lon + 3 * before.blocks[0].ratio, home.lat);
+  assert.ok(at.x > 0 && at.x < before.w, "the target glyph is on screen");
   await b.dblclick(Math.round(at.x), Math.round(at.y));
   await settle();
   const after = await state();
   const b0 = after.blocks[0];
   assert.ok(near(after.caret, 3, 0.9), `caret landed on the click (got ${after.caret})`);
-  // the zoom is the comfort zoom for this block's font scale: ratio*zoom back
-  // at the reference, so the glyphs read the same size as the standard scale
-  assert.ok(near(b0.ratio * after.view.camZoom, 0.045, 1e-9), "the comfort zoom, not the whole block framed");
-  assert.ok(near(after.view.lon0, after.caretAt.lon, 1e-4), "centred on the insertion point");
-  assert.ok(near(after.view.lat0, after.caretAt.lat, 1e-4), "in both axes");
+  // the comfort zoom puts the block's whole 80-column field across the short
+  // side of the frame
+  assert.ok(fieldFillsShortSide(after, b0), "the comfort zoom, a field across the frame");
+  // and the view sits on the field's centre (column 40), not on the caret
+  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "centred on the field");
+  assert.ok(near(after.view.lat0, after.fieldAt.lat, 1e-4), "at the insertion point's line");
   assert.equal(after.view.following, false, "the ease finished, so nothing is still moving");
 });
 
@@ -421,7 +442,8 @@ test("double click does not zoom out to fit a long block", async () => {
   const after = await state();
   assert.ok(after.view.camZoom >= before.view.camZoom, "the zoom did not fall to fit the whole block");
   const b0 = after.blocks[after.active];
-  assert.ok(near(b0.ratio * after.view.camZoom, 0.045, 1e-9), "still the comfort zoom for that block");
+  assert.ok(fieldFillsShortSide(after, b0), "still the comfort zoom for that block");
+  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "on the field centre, so the buffer's start is on screen");
 });
 
 test("Tab lands on the next block at its own comfort zoom", async () => {
@@ -438,14 +460,15 @@ test("Tab lands on the next block at its own comfort zoom", async () => {
   await settle();
   const first = await state();
   assert.equal(first.active, 0, "Tab cycled to the other block");
-  assert.ok(near(first.blocks[0].ratio * first.view.camZoom, 0.045, 1e-9), "its own comfort zoom");
+  assert.ok(fieldFillsShortSide(first, first.blocks[0]), "its own comfort zoom");
+  assert.ok(near(first.view.lon0, first.fieldAt.lon, 1e-9), "settled on its field centre");
   await b.key("Tab");
   await settle();
   const second = await state();
   assert.equal(second.active, 1, "and back again");
-  assert.ok(near(second.blocks[1].ratio * second.view.camZoom, 0.045, 1e-9), "the grown block's comfort zoom");
+  assert.ok(fieldFillsShortSide(second, second.blocks[1]), "the grown block's comfort zoom");
   assert.ok(second.view.camZoom < first.view.camZoom, "which is smaller, since its font is larger");
-  assert.ok(near(second.view.lon0, second.caretAt.lon, 1e-4), "settled on the block's insertion point");
+  assert.ok(near(second.view.lon0, second.fieldAt.lon, 1e-9), "settled on its field centre");
 });
 
 test("the size steps are finer once the camera is zoomed in", async () => {
@@ -477,11 +500,11 @@ test("only the active block carries the caret; all blocks are drawn", async () =
   await reset();
   await b.type("AAA");
   const one = await brightPixels();
+  // a second block near the first: at the comfort zoom a fresh 0.5 deg/glyph
+  // block reads at the same apparent size, and both sit in the one field
   await b.click(300, 300, { ctrl: true });
   await b.type("BBBB");
-  // a fresh block starts small (0.5 deg/glyph), so grow it before counting ink;
-  // the point is that the *other* block is drawn too, not its size
-  for (let i = 0; i < 12; i++) await b.key("+", { ctrl: true });
+  await settle();
   await frame();
   const two = await brightPixels();
   assert.ok(two > one, "more ink on the balloon with a second block");

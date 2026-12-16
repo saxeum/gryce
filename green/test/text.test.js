@@ -158,3 +158,35 @@ test("a damped ratio step is smaller, and still exactly reversible", () => {
   assert.ok(Math.abs(t.stepRatio(damped, -1, 0.2) - t.RATIO.default) < 1e-12, "and back");
   assert.equal(t.stepRatio(t.RATIO.default, +1, 1), full, "damp 1 is the old step");
 });
+
+// --- the field: where the camera settles (not on the caret) ---
+test("fieldAim is the middle of the 80-column field in longitude", () => {
+  const m = t.metrics(0.05, 1.5);
+  const origin = { lon: 1, lat: 2 };
+  const a = t.fieldAim("hello", 3, m, origin);
+  assert.equal(a.lon, 1 + (t.FIELD_COLUMNS / 2) * 0.05, "column 40, not the caret's column");
+});
+
+test("fieldAim does not move as the caret does (that is the point)", () => {
+  const m = t.metrics(0.05, 1.5);
+  const origin = { lon: 1, lat: 2 };
+  const start = t.fieldAim("hello world", 0, m, origin);
+  const end = t.fieldAim("hello world", 11, m, origin);
+  assert.equal(start.lon, end.lon, "longitude is pinned to the field");
+});
+
+test("fieldAim follows the caret's line in latitude, so a tall block scrolls", () => {
+  const m = t.metrics(0.05, 1.5);
+  const origin = { lon: 0, lat: 0 };
+  const first = t.fieldAim("one\ntwo\nthree", 0, m, origin);
+  const third = t.fieldAim("one\ntwo\nthree", t.toIndex("one\ntwo\nthree", 2, 0), m, origin);
+  assert.equal(first.lat, 0, "line 0 sits at the origin's latitude");
+  assert.ok(Math.abs(third.lat - -2 * m.lineH) < 1e-12, "line 2 drops two line heights");
+});
+
+test("fieldAim sits beyond the text, so a fresh block leaves room ahead", () => {
+  const m = t.metrics(0.05, 1.5);
+  const origin = { lon: 0, lat: 0 };
+  const empty = t.fieldAim("", 0, m, origin);
+  assert.ok(empty.lon > origin.lon + 30 * m.advance, "a whole field ahead of column 0");
+});

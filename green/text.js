@@ -54,6 +54,25 @@ export const stepRatio = (r, dir, damp = 1) => {
 // function takes an optional origin and falls back to this.
 export const ORIGIN = { lon: -0.85, lat: 0.35 };
 
+// A block is treated as an 80-column buffer: the camera settles on the middle of
+// that field (column 40) rather than on the insertion point, so typing fills the
+// buffer from a still frame instead of dragging the text sideways under a pinned
+// caret. There is no wrapping (by design), so a line longer than the field runs
+// on past the right limb; what the field fixes is where the *view* sits.
+export const FIELD_COLUMNS = 80;
+
+// Where the camera settles for a block: the middle of that field in longitude,
+// the insertion point's line in latitude. Longitude is a fixed offset from the
+// block's own origin, so the view stands still while you type the buffer rather
+// than dragging the text sideways under a pinned caret; latitude still follows
+// the line you are on, so a tall block scrolls. Pure.
+export function fieldAim(text, caret, m, origin = ORIGIN) {
+  return {
+    lon: origin.lon + (FIELD_COLUMNS / 2) * m.advance,
+    lat: caretLonLat(text, caret, m, origin).lat,
+  };
+}
+
 // split into lines, dropping the newline characters. Always at least one line.
 export function splitLines(text) {
   return text.split("\n");

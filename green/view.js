@@ -3,15 +3,16 @@
  * here so the behaviour can be tested without a browser.
  */
 
-import { ORIGIN, RATIO } from "./text.js";
+import { ORIGIN, RATIO, FIELD_COLUMNS } from "./text.js";
 import { angleDelta } from "./sphere.js";
 
 export const LIMITS = {
   camMin: 0.3,
-  // Comfortable reading of a block means zoom = REFERENCE_RATIO/ratio, and a
-  // block's ratio can be tiny (RATIO.min is 0.0005). 40 covers everything down
-  // to ratio ~0.0011; below that the camera is clamped and the text stays
-  // smaller than the comfort size, which is the honest thing to show.
+  // Comfort means one field (FIELD_COLUMNS) across the short side, i.e.
+  // zoom = 1/(FIELD_COLUMNS*ratio*BASE_FRACTION), and a block's ratio can be
+  // tiny (RATIO.min is 0.0005), which wants a zoom of ~60. 40 covers everything
+  // down to ratio ~0.0007; below that the camera is clamped and the field runs
+  // a bit past the frame, which is the honest thing to show.
   camMax: 40,
   rotStep: (7.5 * Math.PI) / 180,
   latLimit: (85 * Math.PI) / 180,
@@ -21,39 +22,49 @@ export const LIMITS = {
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-// The reference apparent size, in radians of glyph advance at zoom 1: the size
-// the startup text has always had (ratio 0.045). On-screen advance is
-//
-//   on-screen advance = ratio * BASE_FRACTION * min(w,h) * camZoom
-//
-// so holding the product ratio*camZoom at this reference keeps a glyph's
-// apparent size, and that is what "comfortable" means below.
-export const REFERENCE_RATIO = 0.045;
+// How much of the short side the balloon's radius takes at zoom 1. The zoom
+// controls all work in multiples of this, so it sits up here with them.
+export const BASE_FRACTION = 0.42;
 
-// The zoom at which a block reads comfortably: the apparent glyph size the app
-// opens with, which is held by keeping ratio*camZoom at the reference. So the
-// comfort zoom is REFERENCE_RATIO/ratio -- large for a small block, small for a
-// grown one -- clamped to what the camera can do. The app opens here (for the
-// default ratio that is START_ZOOM), and double click and Tab settle here, so
-// whatever block you land on is legible without hunting for the right zoom.
+// A block is a field of FIELD_COLUMNS columns (see text.js), and the camera
+// takes one field as its unit: at the comfort zoom the field spans the short
+// side of the frame, so
+//
+//   FIELD_COLUMNS * ratio * BASE_FRACTION * min(w,h) * camZoom = min(w,h)
+//
+// and the min(w,h) cancels, leaving a zoom that depends only on the block's own
+// font scale:
+//
+//   comfortZoom(ratio) = 1 / (FIELD_COLUMNS * ratio * BASE_FRACTION)
+//
+// So the comfort zoom is large for a small block and small for a grown one, and
+// clamped to what the camera can do. The app opens here (for the default ratio
+// that is START_ZOOM), double click and Tab settle here: a whole buffer on
+// screen, at a size you can read, whichever block you land on.
 export function comfortZoom(ratio) {
-  return clamp(REFERENCE_RATIO / ratio, LIMITS.camMin, LIMITS.camMax);
+  return clamp(1 / (FIELD_COLUMNS * ratio * BASE_FRACTION), LIMITS.camMin, LIMITS.camMax);
 }
 
 // the comfort zoom of the standard scale: where the app opens, and the zoom
 // above which size steps start to be damped (see stepDamp)
 export const START_ZOOM = comfortZoom(RATIO.default);
 
+// where the app opens in longitude: the middle of the standard field, so the
+// view is pinned to the field, not to the caret (see text.fieldAim). The
+// app-level settle corrects it after a load, where the block may sit elsewhere.
+export const START_LON = ORIGIN.lon + (FIELD_COLUMNS / 2) * RATIO.default;
+
 export function createView() {
   return {
-    lon0: ORIGIN.lon, // look at the text's start, not the far side
+    lon0: START_LON, // the middle of the field, not the text's start
     lat0: ORIGIN.lat,
     camZoom: START_ZOOM,
     grid: true,
     // where the camera is easing towards, and whether it still is. The camera
-    // follows the caret so that typing a long line scrolls the text under a
-    // fixed insertion point instead of walking off the far side of the balloon.
-    aimLon: ORIGIN.lon,
+    // tracks the block's field (its assumed 80 columns, see text.fieldAim): it
+    // holds in longitude so typing does not drag the text sideways, and follows
+    // the line in latitude so a tall block scrolls.
+    aimLon: START_LON, // same as lon0: nothing to ease towards on the first frame
     aimLat: ORIGIN.lat,
     following: false,
   };
@@ -64,13 +75,28 @@ export function reset() {
 }
 
 // Aim the camera at a point on the balloon: it will ease there over the next
-// few frames. Called whenever the caret moves, so the insertion point stays in
-// view. Longitude is eased the short way round, so crossing the +/-180 seam
-// does not whip the balloon all the way about.
+// few frames. Called whenever the block's field moves -- a caret in a new line,
+// a different block -- so the view settles rather than jumps. Longitude is eased
+// the short way round, so crossing the +/-180 seam does not whip the balloon all
+// the way about. Changed longitude is rare now (the field is a fixed offset from
+// a block's origin), so in the common case only the latitude eases.
 export function aimAt(view, lon, lat) {
   view.aimLon = lon;
   view.aimLat = lat;
   view.following = true;
+  return view;
+}
+
+// Put the camera straight on a point, with no ease. For setting a view up --
+// the app opening, a document loading -- where sliding in from wherever the
+// camera happened to be would only be a distraction.
+export function snapAim(view, lon, lat) {
+  const la = clamp(lat, -LIMITS.latLimit, LIMITS.latLimit); // as aimAt would land
+  view.aimLon = lon;
+  view.aimLat = la;
+  view.lon0 = lon;
+  view.lat0 = la;
+  view.following = false;
   return view;
 }
 
@@ -163,5 +189,4 @@ export function toggleGrid(view) {
 
 // The balloon's screen radius in device px: a fraction of the short side, times
 // the camera zoom.
-export const BASE_FRACTION = 0.42;
 export const balloonRadiusPx = (w, h, view) => BASE_FRACTION * Math.min(w, h) * view.camZoom;

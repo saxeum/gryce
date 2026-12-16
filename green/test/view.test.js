@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as v from "../view.js";
-import { RATIO, stepRatio } from "../text.js";
+import { RATIO, FIELD_COLUMNS, stepRatio } from "../text.js";
 
 test("defaults look at the text origin, grid on, and open zoomed to match the default font", () => {
   const c = v.createView();
@@ -155,6 +155,25 @@ test("stepAim crosses the +/-pi seam the short way, not the long way", () => {
   assert.ok(c.lon0 > Math.PI - 0.1, "moved the short way across the seam");
 });
 
+test("snapAim puts the camera straight on a point, with nothing left to ease", () => {
+  const c = v.createView();
+  v.aimAt(c, 2.0, 0.5); // something pending, to be sure the snap drops it
+  v.snapAim(c, 1.1, -0.2);
+  assert.equal(c.lon0, 1.1);
+  assert.equal(c.lat0, -0.2);
+  assert.equal(c.aimLon, 1.1, "aim and position agree");
+  assert.equal(c.aimLat, -0.2);
+  assert.equal(c.following, false, "and there is nothing to ease towards");
+  assert.equal(v.stepAim(c, 0.05), false);
+});
+
+test("snapAim clamps the latitude like every other control", () => {
+  const c = v.createView();
+  v.snapAim(c, 0, 10); // far past the pole
+  assert.equal(c.lat0, v.LIMITS.latLimit);
+  assert.equal(c.aimLat, v.LIMITS.latLimit, "and the aim is clamped to match");
+});
+
 test("releaseAim stops the follow and holds the current view", () => {
   const c = v.createView();
   v.aimAt(c, 2.0, 0.5);
@@ -206,14 +225,16 @@ test("stepping down from the default reaches the floor and stops there", () => {
 // --- the comfort zoom (double click, Tab, the opening view) ---
 test("comfortZoom is the startup zoom for the standard scale", () => {
   assert.equal(v.comfortZoom(RATIO.default), v.START_ZOOM);
-  assert.ok(Math.abs(v.START_ZOOM - v.REFERENCE_RATIO / RATIO.default) < 1e-12);
 });
 
-test("comfortZoom holds the apparent glyph size: ratio * zoom is the reference", () => {
+test("comfortZoom puts a whole field across the short side", () => {
+  // at the comfort zoom, FIELD_COLUMNS glyphs span the short side of the frame,
+  // whatever the window: the min(w,h) in the radius cancels
+  const field = (ratio) => FIELD_COLUMNS * ratio * v.BASE_FRACTION * v.comfortZoom(ratio);
   for (const ratio of [0.0012, 0.004, RATIO.default, 0.05, 0.2]) {
     const z = v.comfortZoom(ratio);
     if (z > v.LIMITS.camMin && z < v.LIMITS.camMax) {
-      assert.ok(Math.abs(ratio * z - v.REFERENCE_RATIO) < 1e-12, `${ratio}: ${ratio * z}`);
+      assert.ok(Math.abs(field(ratio) - 1) < 1e-12, `${ratio}: field spans ${field(ratio)}`);
     }
   }
 });
