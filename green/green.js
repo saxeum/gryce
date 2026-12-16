@@ -37,15 +37,19 @@ import * as text from "./text.js";
 import * as view from "./view.js";
 import * as geometry from "./geometry.js";
 import * as buffers from "./buffers.js";
+import * as serialize from "./serialize.js";
+import * as keymap from "./keymap.js";
+import * as polarClip from "./polarClip.js";
 import { screenToLonLat, isVisible } from "./sphere.js";
 
 const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
 const COLOR_CARET = [0.43, 0.88, 0.43, 1.0];
 const COLOR_GRID = [0.10, 0.18, 0.12, 1.0]; // very faint
 const COLOR_TEXT_DIM = [0.34, 0.42, 0.36, 1.0]; // the blocks you are not editing
+const COLOR_CLIP = [0.55, 0.75, 0.9, 1.0]; // the clipboard cap, so it reads as "other"
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
-export async function run(canvas) {
+export async function run(canvas, picker, clipEl) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
   if (!gl) throw new Error("no WebGL2 context");
 
@@ -90,7 +94,7 @@ export async function run(canvas) {
   }
 
   // --- state ---------------------------------------------------------------
-  const bufs = buffers.createBuffers(); // one text block to start
+  let bufs = buffers.createBuffers(); // one text block to start (replaced on load)
   const cam = view.createView();
   let dirty = true;
   const bk = () => buffers.activeBlock(bufs); // the block being edited
@@ -102,75 +106,200 @@ export async function run(canvas) {
   const allCells = atlas.cellFor;
 
   // --- input ---------------------------------------------------------------
+  // --- keys ----------------------------------------------------------------
+  // helix-style: the editing keys are modal. We start in *insert* so the canvas
+  // types as you go; Escape drops to *normal*, where h/j/k/l and the rest move
+  // and operate. App chords (ctrl+s, camera, graticule) work in either mode.
+  const keys = keymap.createModeState();
+  keys.mode = "insert";
+
+  // the yanked text, laid out as a small cap around the north pole. ctrl+shift+p
+  // toggles it; the scale steps with ctrl+shift+[ and ].
+  const clip = { text: "", shown: false, scale: polarClip.POLAR.default };
+  let clipBuf = new Float32Array(0);
+  let clipKey = "";
+  const capAdvance = polarClip.POLAR.capDeg * (Math.PI / 180) * 0.045; // a small glyph on the cap
+
   window.addEventListener("keydown", (e) => {
-    let used = true;
-    let edit = false; // did this move the caret? then follow it with the camera
     const ctrl = e.ctrlKey || e.metaKey;
     const b = bk();
 
+    // --- app chords, the same in both modes ---
+    if (ctrl && !e.shiftKey && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      save();
+      return;
+    }
+    if (ctrl && !e.shiftKey && e.key.toLowerCase() === "o") {
+      e.preventDefault();
+      picker?.click();
+      return;
+    }
     if (ctrl && e.shiftKey && e.key.toLowerCase() === "r") {
-      Object.assign(cam, view.reset()); // ctrl+shift+r: reset the view
-      buffers.resetRatios(bufs); // and every block's font scale
-    } else if (ctrl && e.key.startsWith("Arrow")) {
-      view.releaseAim(view.rotate(cam, e.key)); // a hand on the balloon stops the follow
-    } else if (ctrl && (e.key === "=" || e.key === "+")) {
-      buffers.bumpRatio(b, +1); // font scale is per block
-      edit = true;
-    } else if (ctrl && (e.key === "-" || e.key === "_")) {
+      e.preventDefault();
+      Object.assign(cam, view.reset());
+      buffers.resetRatios(bufs);
+      done(true);
+      return;
+    }
+    if (ctrl && e.key.startsWith("Arrow")) {
+      e.preventDefault();
+      view.releaseAim(view.rotate(cam, e.key)); // a hand on the balloon
+      done(false); // and do NOT follow the caret: that would fight the hand
+      return;
+    }
+    if (ctrl && (e.key === "=" || e.key === "+")) {
+      e.preventDefault();
+      buffers.bumpRatio(b, +1);
+      done(true);
+      return;
+    }
+    if (ctrl && (e.key === "-" || e.key === "_")) {
+      e.preventDefault();
       buffers.bumpRatio(b, -1);
-      edit = true;
-    } else if (e.key === "Escape") {
-      // take back an empty block you just made, or select the previous one
+      done(true);
+      return;
+    }
+    if (ctrl && e.shiftKey && e.key.toLowerCase() === "p") {
+      e.preventDefault();
+      clip.shown = !clip.shown; // ctrl+shift+p: show the clipboard around the pole
+      done(false);
+      return;
+    }
+    if (ctrl && e.shiftKey && (e.key === "]" || e.key === "[")) {
+      e.preventDefault();
+      clip.scale = polarClip.stepScale(clip.scale, e.key === "]" ? +1 : -1);
+      done(false);
+      return;
+    }
+    if (ctrl && e.key.toLowerCase() === "c") {
+      e.preventDefault();
+      copyBlock();
+      return;
+    }
+    if (ctrl && e.key.toLowerCase() === "x") {
+      e.preventDefault();
+      cutBlock();
+      return;
+    }
+    if (ctrl && e.key.toLowerCase() === "v") {
+      e.preventDefault();
+      paste().then((did) => done(did));
+      return;
+    }
+    if (ctrl) return; // leave any other ctrl chord to the browser
+
+    // --- keys that are the same in both modes ---
+    // arrow / Home / End move the caret in insert too (you expect a text field
+    // to respond to them); h/j/k/l are the normal-mode equivalents.
+    const ARROWS = {
+      ArrowLeft: keymap.CMD.left,
+      ArrowRight: keymap.CMD.right,
+      ArrowUp: keymap.CMD.up,
+      ArrowDown: keymap.CMD.down,
+      Home: keymap.CMD.lineStart,
+      End: keymap.CMD.lineEnd,
+    };
+    if (ARROWS[e.key] && keys.mode === "insert") {
+      e.preventDefault();
+      done(applyAction({ cmd: ARROWS[e.key] }));
+      return;
+    }
+    if (e.key === "`") {
+      e.preventDefault();
+      view.toggleGrid(cam);
+      done(false);
+      return;
+    }
+    if (e.key === "Tab" && buffers.count(bufs) > 1) {
+      e.preventDefault();
+      buffers.select(bufs, (bufs.active + (e.shiftKey ? -1 : 1) + buffers.count(bufs)) % buffers.count(bufs));
+      done(true);
+      return;
+    }
+
+    // In normal mode Escape leaves no pending key and takes back an empty block
+    // (or selects the previous); in insert mode Escape is the way into normal.
+    if (e.key === "Escape" && keys.mode === "normal") {
+      e.preventDefault();
+      keys.pending = "";
       if (!buffers.discardIfEmpty(bufs)) {
         if (buffers.count(bufs) > 1) buffers.select(bufs, (bufs.active - 1 + buffers.count(bufs)) % buffers.count(bufs));
       }
-      edit = true;
-    } else if (e.key === "`") {
-      view.toggleGrid(cam);
-    } else if (e.key === "Tab" && buffers.count(bufs) > 1) {
-      buffers.select(bufs, (bufs.active + (e.shiftKey ? -1 : 1) + buffers.count(bufs)) % buffers.count(bufs));
-      edit = true;
-    } else if (e.key === "Backspace") {
-      ({ text: b.text, caret: b.caret } = text.backspace(b.text, b.caret));
-      edit = true;
-    } else if (e.key === "Delete") {
-      ({ text: b.text, caret: b.caret } = text.del(b.text, b.caret));
-      edit = true;
-    } else if (e.key === "Enter") {
-      ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, "\n"));
-      edit = true;
-    } else if (e.key === "ArrowLeft") {
-      b.caret = text.moveCaret(b.text, b.caret, -1);
-      edit = true;
-    } else if (e.key === "ArrowRight") {
-      b.caret = text.moveCaret(b.text, b.caret, +1);
-      edit = true;
-    } else if (e.key === "ArrowUp") {
-      b.caret = text.moveLine(b.text, b.caret, -1);
-      edit = true;
-    } else if (e.key === "ArrowDown") {
-      b.caret = text.moveLine(b.text, b.caret, +1);
-      edit = true;
-    } else if (e.key === "Home") {
-      b.caret = text.lineStart(b.text, b.caret);
-      edit = true;
-    } else if (e.key === "End") {
-      b.caret = text.lineEnd(b.text, b.caret);
-      edit = true;
-    } else if (e.key.length === 1 && !ctrl && !e.altKey) {
-      ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, e.key));
-      edit = true;
-    } else {
-      used = false;
+      done(true);
+      return;
     }
 
-    if (used) {
-      e.preventDefault();
-      dirty = true;
-      if (edit) followCaret();
-      hud();
-    }
+    // --- modal editing keys ---
+    const { action, pending } = keys.mode === "insert"
+      ? keymap.insertKey(e.key, { ctrl, alt: e.altKey })
+      : keymap.normalKey(e.key, keys.pending);
+    keys.pending = pending;
+    if (!action) return; // not ours; let the browser have it
+    e.preventDefault();
+    done(applyAction(action));
   });
+
+  // carry out one keymap action on the active block. Returns whether the caret
+  // moved (so the camera should follow it).
+  function applyAction(a) {
+    const b = bk();
+    if (a.mode) {
+      keys.mode = a.mode;
+      keys.pending = "";
+      // some mode switches move first: a -> right, I -> line start, A -> line
+      // end, o / O -> open a line. Run that here, then we are in insert.
+      return a.cmd ? applyCommand(a.cmd) : false;
+    }
+    if (a.insert !== undefined) {
+      ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, a.insert));
+      return true;
+    }
+    return applyCommand(a.cmd);
+  }
+
+  // run a named command on the active block; returns whether the caret moved
+  function applyCommand(cmd) {
+    const b = bk();
+    switch (cmd) {
+      case keymap.CMD.left: b.caret = text.moveCaret(b.text, b.caret, -1); break;
+      case keymap.CMD.right: b.caret = text.moveCaret(b.text, b.caret, +1); break;
+      case keymap.CMD.up: b.caret = text.moveLine(b.text, b.caret, -1); break;
+      case keymap.CMD.down: b.caret = text.moveLine(b.text, b.caret, +1); break;
+      case keymap.CMD.wordBack: b.caret = text.wordBack(b.text, b.caret); break;
+      case keymap.CMD.wordForward: b.caret = text.wordForward(b.text, b.caret); break;
+      case keymap.CMD.wordEnd: b.caret = text.wordEnd(b.text, b.caret); break;
+      case keymap.CMD.lineStart: b.caret = text.lineStart(b.text, b.caret); break;
+      case keymap.CMD.lineEnd: b.caret = text.lineEnd(b.text, b.caret); break;
+      case keymap.CMD.firstLine: b.caret = 0; break;
+      case keymap.CMD.lastLine: b.caret = b.text.length; break;
+      case keymap.CMD.deleteChar: ({ text: b.text, caret: b.caret } = text.del(b.text, b.caret)); break;
+      case keymap.CMD.backspaceChar: ({ text: b.text, caret: b.caret } = text.backspace(b.text, b.caret)); break;
+      case keymap.CMD.openLineBelow:
+        ({ text: b.text, caret: b.caret } = text.insert(b.text, text.lineEnd(b.text, b.caret), "\n"));
+        break;
+      case keymap.CMD.openLineAbove: {
+        const at = text.lineStart(b.text, b.caret);
+        ({ text: b.text, caret: b.caret } = text.insert(b.text, at, "\n"));
+        b.caret = at; // sit on the new empty line
+        break;
+      }
+      case keymap.CMD.yank: copyBlock(); return false;
+      case keymap.CMD.paste: paste().then((did) => done(did)); return false;
+      case keymap.CMD.undo:
+      case keymap.CMD.redo:
+        return false; // not wired yet
+      default: return false;
+    }
+    return true;
+  }
+
+  // mark the frame dirty and follow the caret if it moved; refresh the hud
+  function done(moved) {
+    dirty = true;
+    if (moved) followCaret();
+    hud();
+  }
 
   window.addEventListener(
     "wheel",
@@ -221,6 +350,80 @@ export async function run(canvas) {
     canvas.releasePointerCapture(e.pointerId);
   });
 
+  // --- save / load ---------------------------------------------------------
+  // Save writes the whole document (every block) to a JSON file; load reads one
+  // back. The format is in serialize.js. Both are also on ctrl+s / ctrl+o.
+  function save() {
+    const blob = new Blob([serialize.toJSON(bufs)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "green.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    flash("saved");
+  }
+
+  function loadFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      bufs = serialize.fromJSON(String(reader.result));
+      dirty = true;
+      followCaret();
+      flash("loaded");
+    };
+    reader.readAsText(file);
+  }
+
+  picker?.addEventListener("change", () => {
+    const file = picker.files?.[0];
+    if (file) loadFile(file);
+    picker.value = ""; // so the same file can be picked again
+  });
+
+  // --- clipboard -----------------------------------------------------------
+  // The system clipboard, so text moves to and from other apps. There is no
+  // selection yet, so copy takes the whole active block. Paste inserts at the
+  // caret and is async (the browser only reveals the clipboard on request).
+  function copyBlock() {
+    clip.text = bk().text; // show it as the polar cap too
+    navigator.clipboard?.writeText(bk().text).then(() => flash("copied"), () => flash("copy blocked"));
+  }
+
+  function cutBlock() {
+    const b = bk();
+    navigator.clipboard?.writeText(b.text).then(() => {
+      b.text = "";
+      b.caret = 0;
+      dirty = true;
+      followCaret();
+      hud();
+      flash("cut");
+    }, () => flash("cut blocked"));
+  }
+
+  async function paste() {
+    let s = "";
+    try {
+      s = await navigator.clipboard.readText();
+    } catch {
+      flash("paste blocked");
+      return false;
+    }
+    if (!s) return false;
+    const b = bk();
+    ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, s));
+    flash("pasted");
+    return true;
+  }
+
+  function flash(msg) {
+    const el = document.querySelector("#hud");
+    if (!el) return;
+    el.dataset.flash = msg;
+    setTimeout(() => delete el.dataset.flash, 900);
+  }
+
   // Keep the insertion point in view: aim the camera at the caret. Called after
   // every edit and caret move, so a long unwrapped line scrolls under a fixed
   // point instead of walking off the far side of the balloon.
@@ -239,8 +442,12 @@ export async function run(canvas) {
     const mm = metricsFor(b);
     const c = text.caretLonLat(b.text, b.caret, mm, b.origin);
     globalThis.greenState = {
+      doc: serialize.toDoc(bufs), // exactly what save would write
       text: b.text, // the active block's text (the common case)
       caret: b.caret,
+      mode: keys.mode, // "insert" or "normal"
+      clip: { shown: clip.shown, scale: clip.scale, text: clip.text, glyphs: clip.shown && clip.text ? polarClip.layout(clip.text, { scale: clip.scale, poleLon: cam.lon0 }).glyphs.length : 0 },
+      pending: keys.pending,
       active: bufs.active,
       blocks: bufs.blocks.map((k) => ({
         text: k.text,
@@ -275,6 +482,19 @@ export async function run(canvas) {
   let carryKey = "";
   let blockBufs = []; // one vertex buffer per block
   let lastT = performance.now();
+
+  // build the vertex buffer for the clipboard cap: each polar glyph becomes a
+  // quad through the same glyphQuad path as ordinary text, so it lives on the
+  // real sphere and is hidden round the back like everything else.
+  function polarBuffer(text, scale) {
+    const { glyphs } = polarClip.layout(text, { scale, poleLon: cam.lon0 });
+    const quad = [];
+    for (const g of glyphs) {
+      const cell = atlas.cellFor(g.ch) || atlas.white;
+      quad.push(...geometry.glyphQuad(g.lon, g.lat, capAdvance, capAdvance * atlas.lineRatio, cell));
+    }
+    return new Float32Array(quad);
+  }
 
   function draw(buf, { colour, solid, fade }) {
     gl.uniform1f(U.Solid, solid);
@@ -326,6 +546,16 @@ export async function run(canvas) {
     bufs.blocks.forEach((b, i) => {
       draw(blockBufs[i], { colour: i === bufs.active ? COLOR_TEXT : COLOR_TEXT_DIM, solid: 0, fade: 1 });
     });
+
+    // the clipboard cap, if shown: the yanked text wound around the north pole
+    if (clip.shown && clip.text) {
+      const capKey = `${clip.text}|${clip.scale}`;
+      if (capKey !== clipKey) {
+        clipBuf = polarBuffer(clip.text, clip.scale);
+        clipKey = capKey;
+      }
+      if (clipBuf.length) draw(clipBuf, { colour: COLOR_CLIP, solid: 0, fade: 1 });
+    }
 
     if (Math.floor(performance.now() / 530) % 2 === 0) {
       const b = bk();

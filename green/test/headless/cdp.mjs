@@ -32,6 +32,37 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
     ws.onerror = rej;
   });
 
+  // Some commands (Browser.grantPermissions and friends) only answer on the
+  // browser-level socket, not the page target's. Keep a second connection for
+  // those, opened lazily.
+  let browserWs = null;
+  let browserSend = null;
+  async function connectBrowser() {
+    if (browserSend) return browserSend;
+    const bws = new WebSocket(version.webSocketDebuggerUrl);
+    await new Promise((res, rej) => {
+      bws.onopen = res;
+      bws.onerror = rej;
+    });
+    let bid = 0;
+    const bpending = new Map();
+    bws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id && bpending.has(m.id)) {
+        bpending.get(m.id)(m);
+        bpending.delete(m.id);
+      }
+    };
+    browserSend = (method, params) =>
+      new Promise((res, rej) => {
+        const i = ++bid;
+        bpending.set(i, (m) => (m.error ? rej(new Error(m.error.message)) : res(m.result)));
+        bws.send(JSON.stringify({ id: i, method, params }));
+      });
+    browserWs = bws;
+    return browserSend;
+  }
+
   let id = 0;
   const pending = new Map();
   const events = new Map();
@@ -66,6 +97,41 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
       const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
       if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.text);
       return r.result?.result?.value;
+    },
+    // Ask the browser to grant the page clipboard access, as a user would.
+    // Grant on the browser-level socket and emulate focus. (Headless chromium
+    // still refuses the real clipboard API -- a known limitation -- so the
+    // tests install a controllable stand-in with stubClipboard(); this call is
+    // here so a real, non-headless run needs no special casing.)
+    async grantClipboard(origin) {
+      const bs = await connectBrowser();
+      await bs("Browser.grantPermissions", {
+        origin,
+        permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+      });
+      await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    },
+    // Replace navigator.clipboard with a controllable in-page store, so the
+    // copy/paste code paths can be driven in headless chromium. The app calls
+    // the same API either way; only the backing store differs.
+    async stubClipboard(initial = "") {
+      await send("Runtime.evaluate", {
+        expression: `(() => {
+          const store = { value: ${JSON.stringify(initial)} };
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {
+              writeText: (t) => { store.value = String(t); return Promise.resolve(); },
+              readText: () => Promise.resolve(store.value),
+            },
+          });
+          window.__clipboard = store;
+        })()`,
+      });
+    },
+    // what the stubbed clipboard currently holds
+    clipboardText() {
+      return this.eval("window.__clipboard ? window.__clipboard.value : null");
     },
     async setViewport(width, height, dpr = 1) {
       await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: dpr, mobile: false });
@@ -155,6 +221,7 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
     async close() {
       try {
         ws.close();
+        browserWs?.close();
       } catch {}
       proc.kill();
     },

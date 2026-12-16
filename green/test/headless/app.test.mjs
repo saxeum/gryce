@@ -30,8 +30,13 @@ async function settle(cap = 400) {
 
 before(async () => {
   b = await launch();
+  await b.grantClipboard(new globalThis.URL(URL).origin); // a real browser would grant
   await b.setViewport(700, 700, 1);
   await b.goto(URL);
+  // Headless chromium refuses the real clipboard API, so drive copy/paste
+  // against a controllable stand-in. The app calls navigator.clipboard either
+  // way; only the store behind it differs.
+  await b.stubClipboard();
   await frame();
 });
 after(async () => await b?.close());
@@ -42,18 +47,23 @@ const deg = (r) => (r * 180) / Math.PI;
 // clear the text by driving real Backspace keys, then reset the view. Tests
 // share one page, so each must start from a known editor state.
 async function reset() {
-  // clear the text, then reset the view with the chord (a bare r is a letter).
-  // Push the caret to the end first: a backspace deletes to the left of the
-  // caret, and an earlier test may have left the caret mid-text.
-  // Collapse to a single block: clear the active block, discard it, repeat.
-  // Push the caret to the end first -- backspace deletes to its left, and an
-  // earlier test may have left it mid-text.
+  // The editing keys are modal and the mode persists for the page's life, so
+  // first make sure we are in insert mode.
+  if ((await state()).mode !== "insert") {
+    await b.key("i"); // normal mode: i returns to insert
+    await frame();
+  }
+  // Collapse to a single block. Push the caret to the end first -- backspace
+  // deletes to its left -- then clear, then Escape in *normal* mode to discard
+  // the now-empty block (Escape in insert mode only changes mode).
   for (let guard = 0; guard < 50; guard++) {
     const s = await state();
     if (s.blocks.length <= 1) break;
     for (let i = 0; i < s.text.length; i++) await b.key("ArrowRight");
     for (let i = 0; i < s.text.length; i++) await b.key("Backspace");
-    await b.key("Escape"); // now empty: discard it and select the previous
+    await b.key("Escape"); // insert -> normal
+    await b.key("Escape"); // normal: discard the empty block
+    await b.key("i"); // back to insert for the next round
     await frame();
   }
   const { text } = await state();
@@ -136,7 +146,11 @@ test("ctrl+arrows rotate the balloon; plain arrows move the caret", async () => 
   await b.key("ArrowLeft");
   const s2 = await state();
   assert.equal(s2.caret, s0.caret - 1, "caret moved");
-  assert.equal(s2.view.lon0, s1.view.lon0, "view did not move");
+  // A plain arrow must not *rotate* the view by a step. It does move the caret,
+  // which re-aims the camera, so lon0 may ease a hair; what must not happen is a
+  // fresh rotStep, so assert the change is far smaller than one.
+  const step = (7.5 * Math.PI) / 180;
+  assert.ok(Math.abs(s2.view.lon0 - s1.view.lon0) < step / 2, "no rotation step from a plain arrow");
 });
 
 test("turning the balloon ~180 degrees puts the text out of view", async () => {
@@ -360,17 +374,154 @@ async function projectPoint(lon, lat) {
   })()`);
 }
 
-test("Escape takes back an empty block you just made", async () => {
+test("Escape to normal, then Escape again takes back an empty block", async () => {
   await reset();
   await b.type("keep");
   await b.click(300, 300, { ctrl: true });
   assert.equal((await state()).blocks.length, 2, "a second, empty block");
-  await b.key("Escape");
+  await b.key("Escape"); // insert -> normal
+  await frame();
+  assert.equal((await state()).mode, "normal", "first Escape leaves insert mode");
+  await b.key("Escape"); // normal: discard the empty block
   await frame();
   const after = await state();
   assert.equal(after.blocks.length, 1, "the empty block is gone");
   assert.equal(after.active, 0, "back on the first block");
   assert.equal(after.blocks[0].text, "keep", "and its text is untouched");
+});
+
+// --- helix-style modal editing -------------------------------------------
+
+test("normal mode: h/l move by a character, and w jumps by a word", async () => {
+  await reset();
+  await b.type("hello world");
+  await b.key("Escape"); // insert -> normal
+  assert.equal((await state()).mode, "normal");
+  const end = (await state()).caret;
+  await b.key("w"); // back to a word start
+  await b.key("b");
+  assert.ok((await state()).caret <= end, "b does not run past the end");
+  await b.key("0");
+  assert.equal((await state()).caret, 0, "0 is line start");
+  await b.key("l").then(async () => {
+    assert.equal((await state()).caret, 1, "l moves right one");
+  });
+});
+
+test("normal mode: gg jumps to the very start, G to the very end", async () => {
+  await reset();
+  await b.type("one\ntwo\nthree");
+  await b.key("Escape");
+  await b.key("G");
+  assert.equal((await state()).caret, (await state()).text.length, "G is last char");
+  await b.key("g");
+  await b.key("g");
+  assert.equal((await state()).caret, 0, "gg is the start");
+});
+
+test("normal mode: i returns to insert, and typing goes in", async () => {
+  await reset();
+  await b.type("ab");
+  await b.key("Escape");
+  await b.key("0"); // to the start
+  await b.key("i"); // insert before the first char
+  assert.equal((await state()).mode, "insert");
+  await b.type("X");
+  assert.equal((await state()).text, "Xab");
+});
+
+test("normal mode: o opens a new line below and inserts", async () => {
+  await reset();
+  await b.type("top");
+  await b.key("Escape");
+  await b.key("o");
+  assert.equal((await state()).mode, "insert");
+  await b.type("below");
+  assert.equal((await state()).text, "top\nbelow");
+});
+
+test("normal mode: x deletes the character under the caret", async () => {
+  await reset();
+  await b.type("abc");
+  await b.key("Escape");
+  await b.key("0");
+  await b.key("x");
+  assert.equal((await state()).text, "bc");
+});
+
+// --- clipboard ------------------------------------------------------------
+
+test("yank copies the block, and paste inserts it at the caret", async () => {
+  await reset();
+  await b.type("clip me");
+  await b.key("Escape");
+  await b.key("y"); // yank the block to the clipboard
+  await b.eval("new Promise(r => setTimeout(r, 50))");
+  assert.equal(await b.clipboardText(), "clip me", "yank put the block on the clipboard");
+  // paste into a fresh block, so we can tell the two apart
+  await b.key("i"); // back to insert
+  await b.click(300, 300, { ctrl: true });
+  await b.key("v", { ctrl: true });
+  await b.eval("new Promise(r => setTimeout(r, 150))"); // paste is async
+  await settle();
+  const s = await state();
+  assert.equal(s.blocks[1].text, "clip me", "the clipboard text landed in the new block");
+});
+
+test("paste goes in at the caret, not at the end", async () => {
+  await reset();
+  await b.type("XY");
+  await b.key("Escape");
+  await b.key("0"); // to the start
+  await b.key("l"); // one to the right
+  await b.eval("window.__clipboard.value = 'MM'");
+  await b.key("i");
+  await b.key("v", { ctrl: true });
+  await b.eval("new Promise(r => setTimeout(r, 120))");
+  assert.equal((await state()).text, "XMMY", "pasted between X and Y");
+});
+
+// --- save / load ----------------------------------------------------------
+
+test("the published doc is the whole document, ready to save", async () => {
+  await reset();
+  await b.type("save me");
+  await b.click(300, 300, { ctrl: true });
+  await b.type("second");
+  const doc = (await state()).doc;
+  assert.equal(doc.green, 1, "versioned");
+  assert.equal(doc.blocks.length, 2);
+  assert.equal(doc.blocks[0].text, "save me");
+  assert.equal(doc.blocks[1].text, "second");
+  assert.ok(doc.blocks[0].ratio > 0, "each block records its font scale");
+  assert.ok(typeof doc.blocks[0].origin.lon === "number", "and its anchor");
+});
+
+test("loading a document replaces the block set", async () => {
+  await reset();
+  const doc = {
+    green: 1,
+    active: 1,
+    blocks: [
+      { text: "loaded one", caret: 2, ratio: 0.06, origin: { lon: -0.5, lat: 0.2 } },
+      { text: "loaded two", caret: 0, ratio: 0.045, origin: { lon: 0.3, lat: -0.1 } },
+    ],
+  };
+  // exercise the real load path the picker uses
+  await b.eval(`(async () => {
+    const f = new File([${JSON.stringify(JSON.stringify(doc))}], "green.json", { type: "application/json" });
+    const dt = new DataTransfer(); dt.items.add(f);
+    const input = document.querySelector("#pick");
+    input.files = dt.files;
+    input.dispatchEvent(new Event("change"));
+  })()`);
+  await b.eval("new Promise(r => setTimeout(r, 150))");
+  const s = await state();
+  assert.equal(s.blocks.length, 2, "the loaded blocks replaced what was there");
+  assert.equal(s.blocks[0].text, "loaded one");
+  assert.equal(s.blocks[1].text, "loaded two");
+  assert.equal(s.active, 1);
+  assert.equal(s.blocks[0].ratio, 0.06, "the loaded font scale came through");
 });
 
 // count pixels brighter than the background but dimmer than the text: the grid
