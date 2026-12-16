@@ -16,10 +16,11 @@ const PX_MAX = 512;
 const GROW_MS = 2000;
 
 export async function run(canvas) {
-  // NOTE: no preserveDrawingBuffer here. An animation redraws the whole frame
-  // every tick, so we *want* the previous frame gone -- we clear it ourselves
-  // below. preserveDrawingBuffer is only for accumulating across frames.
-  const gl = canvas.getContext("webgl2");
+  // The square only grows and stays centred, so a bigger frame paints over the
+  // smaller one below it -- growing needs no clear. The one exception is the
+  // loop wrap (see frame()), where a clear erases the largest square. Keep the
+  // buffer between frames so the background is not redrawn every tick.
+  const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
   if (!gl) throw new Error("no WebGL2 context");
 
   // load shaders -- the whole reason the GLSL lives in its own files
@@ -38,19 +39,24 @@ export async function run(canvas) {
   const uPositionLoc = gl.getUniformLocation(program, "uPosition");
   const uPointSizeLoc = gl.getUniformLocation(program, "uPointSize");
 
-  gl.clearColor(0, 0, 0, 1); // the panel behind the square: black
+  gl.clearColor(0, 0, 0, 1); // panel behind the square: black
   gl.uniform2f(uPositionLoc, 0, 0); // centre of the screen
 
   let t0 = performance.now();
+  let phase = 0;
 
   function frame(now) {
-    // one clear per frame: black out whatever the last frame drew
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    // A bigger square paints over the smaller one before it, so growing needs
+    // no clear: the last draw is covered by this one. The only thing that does
+    // need erasing is the loop wrap, where the size snaps back to PX_MIN -- a
+    // 1px square cannot paint over the 512px one still on the buffer. Clear
+    // just on the wrap, not every frame.
+    const next = ((now - t0) % GROW_MS) / GROW_MS;
+    if (next < phase) gl.clear(gl.COLOR_BUFFER_BIT);
+    phase = next;
 
-    // square side grows over GROW_MS, then loops. gl_PointSize is in pixels
-    // and is clamped by the driver to ALIASED_POINT_SIZE_RANGE (often 63-255,
-    // 1023 here); beyond that a point stops growing.
-    const phase = ((now - t0) % GROW_MS) / GROW_MS;
+    // gl_PointSize is in pixels and is clamped by the driver to
+    // ALIASED_POINT_SIZE_RANGE (often 63-255, 1023 here).
     gl.uniform1f(uPointSizeLoc, PX_MIN + (PX_MAX - PX_MIN) * phase);
 
     gl.drawArrays(gl.POINTS, 0, 1); // one point, one square
