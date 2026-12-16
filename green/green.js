@@ -1,56 +1,45 @@
-/* green - a WebGL text box, wrapped onto a slightly curved sheet.
+/* green - a text box painted on a balloon.
  *
- *   index.html  the page and the canvas
- *   green.vert  vertex shader   (bend the page onto a sphere, project it)
- *   green.frag  fragment shader (sample the atlas, tint it)
- *   green.js    this file: build a glyph atlas, lay text out into page-space
- *               quads, and let the shader wrap them onto a sphere
+ *   green.html  the page and the canvas
+ *   green.vert  vertex shader   (a lon/lat point, projected orthographically)
+ *   green.frag  fragment shader (sample the atlas, tint it, hide the far side)
+ *   green.js    this file: the glyph atlas, the text layout in lon/lat, the
+ *               graticule, and the controls
  *
- * There is no DOM text field. The text lives in a string here, keys are read
- * off the window, and every glyph is a textured quad. The quads are laid out
- * in flat "page space" (pixels, centred, unzoomed); the vertex shader bends
- * that page onto a huge sphere and projects it, so the text sits on a gently
- * curved surface. Three knobs drive it:
+ * The surface is a sphere -- a balloon -- and text is written *on* it in
+ * (longitude, latitude). The whole globe is drawn, viewed orthographically
+ * down the axis through (lon0, lat0): the visible surface is the front
+ * hemisphere and the silhouette is a circle. The far hemisphere is discarded
+ * in the fragment shader, so nothing wraps around or shows through.
  *
- *   zoom   - text scale; the page is 1:1 with pixels at zoom 1
- *   curve  - how strongly the page is bent (0 = flat)
- *   The camera distance is derived from curve so that zoom and curve stay
- *   independent of zoom, which scales both text and radius together.
+ * Press ` to toggle a faint graticule (every 15 deg), which makes the curl of
+ * the surface visible and shows where you are on the balloon.
  *
- * Font is Monofur Nerd Font at 20px, rasterised once into an atlas.
+ * Controls:
+ *   click      put the caret at that point on the surface
+ *   letters    type; Enter starts a new line
+ *   drag       turn the balloon
+ *   wheel      zoom
+ *   arrows     turn the balloon (shift+arrow: half a screen)
+ *   = / -      zoom
+ *   r          reset view
+ *   `          toggle the graticule
+ *
+ * Font is Monofur Nerd Font, rasterised once into an atlas.
  */
 
-const FONT_PX = 20; // the font size, in CSS pixels
-const LINE = 1.45; // line height, as a multiple of the font size
-const PAD = 16; // margin around the text, in CSS pixels
-const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0]; // pale green
-const COLOR_CARET = [0.43, 0.88, 0.43, 1.0]; // accent green
+const FONT_PX = 20; // font size, CSS pixels
+const LINE = 1.5; // line height, as a multiple of the font size
+const BASE_FRACTION = 0.42; // balloon radius as a fraction of the short side
+const STEP = (15 * Math.PI) / 180; // graticule spacing
+const SPAN = Math.PI / 2; // text wraps after 90 deg of longitude
+const LAT_TOP = 0.4; // latitude of the first line, radians (~23 deg)
+
+const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
+const COLOR_CARET = [0.43, 0.88, 0.43, 1.0];
+const COLOR_GRID = [0.16, 0.26, 0.18, 1.0];
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
-// Curvature is the sphere radius in CSS pixels: big = flat, small = strongly
-// curved. The camera is a long lens (focal ~2x the window), so the visible
-// patch is nearly orthographic and only the curvature bends the text.
-// Curvature is a sphere radius in *unzoomed* page pixels, so it is relative to
-// the text: zooming scales text and radius together and the shape is preserved.
-const CURVE_DEFAULT = 1400; // a gentle but clearly visible bow
-// Tightest bend allowed. The window edge sits at angle (width/2)/radius from the
-// pole; past 90 deg the sphere folds over and the text inverts. 1.6 keeps the
-// edge under ~62 deg on a wide monitor. See curveMinFor().
-const CURVE_MIN = 350;
-const CURVE_MAX = 1e6; // effectively flat
-const CURVE_FACTOR = 1.3; // per keypress
-const PAN_STEP = 40; // page px per arrow keypress
-
-// focal length in pixels: a long lens keeps the centre 1:1 and distortion low
-const focalFor = (widthPx) => 2 * widthPx;
-
-// Smallest radius, in device pixels, that keeps the window's edge well short of
-// the sphere's pole. Past 90 deg the far side of the sheet swings into view,
-// which reads as inverted text; 1.5 rad (~86 deg) is a comfortable margin.
-// This grows with the window, so a wide monitor cannot fold over.
-const curveMinFor = (widthDevicePx) => Math.max(CURVE_MIN, widthDevicePx / 1.5);
-
-// printable ASCII, the range an atlas needs to cover for a text box
 const CHARS = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
 
 export async function run(canvas) {
@@ -58,48 +47,53 @@ export async function run(canvas) {
   if (!gl) throw new Error("no WebGL2 context");
 
   const dpr = Math.min(devicePixelRatio || 1, 2);
-
-  // the font has to be ready before measureText / fillText mean anything
   await document.fonts.load(`${FONT_PX}px "Monofur Nerd Font"`);
 
   const atlas = buildAtlas(gl, dpr);
   const prog = link(gl, ...(await shaders()));
 
+  // one interleaved format for everything: (lon, lat, u, v)
   const vbo = gl.createBuffer();
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
   gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
   gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0); // aPos
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0); // lonlat
   gl.enableVertexAttribArray(1);
-  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8); // aUV
+  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8); // uv
   gl.bindVertexArray(null);
 
   gl.useProgram(prog);
   gl.uniform1i(gl.getUniformLocation(prog, "uAtlas"), 0);
-
-  // glyphs are white-on-transparent, so their alpha must blend -- without this
-  // every quad paints solid and the text merges into one block
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-  const U = {
-    zoom: gl.getUniformLocation(prog, "uZoom"),
-    pan: gl.getUniformLocation(prog, "uPan"),
-    radius: gl.getUniformLocation(prog, "uRadius"),
-    camZ: gl.getUniformLocation(prog, "uCamZ"),
-    focal: gl.getUniformLocation(prog, "uFocal"),
-    res: gl.getUniformLocation(prog, "uRes"),
-    colour: gl.getUniformLocation(prog, "uColor"),
-  };
+  const U = {};
+  for (const n of ["Lon0", "Lat0", "Radius", "Zoom", "Res", "Color", "Solid", "Fade"]) {
+    U[n] = gl.getUniformLocation(prog, "u" + n);
+  }
 
-  // --- the state -----------------------------------------------------------
+  // the balloon's screen radius (CSS px) at zoom 1, and the px-per-radian that
+  // implies; both depend on the window, so they are recomputed each resize
+  // uRadius is the balloon radius in px, so `scale` is that radius at zoom 1.
+  // advRad = advance/scale keeps the glyphs a fixed size in px whatever the
+  // balloon radius is.
+  let scale = 1; // balloon radius, CSS px, at zoom 1
+  const resize = () => {
+    scale = BASE_FRACTION * Math.min(innerWidth, innerHeight);
+  };
+  resize();
+
+  // --- state ---------------------------------------------------------------
   let text = "";
   let caret = 0;
+  let lon0 = 0;
+  let lat0 = 0;
   let zoom = 1;
-  let curve = CURVE_DEFAULT; // sphere radius in unzoomed page px
-  let pan = { x: 0, y: 0 }; // page-space pan, unzoomed px
+  let grid = true;
   let dirty = true;
+
+  const gridBuf = buildGraticule(atlas);
 
   window.addEventListener("keydown", (e) => {
     let used = true;
@@ -107,29 +101,25 @@ export async function run(canvas) {
       if (caret > 0) text = text.slice(0, --caret) + text.slice(caret + 1);
     } else if (e.key === "Delete") {
       text = text.slice(0, caret) + text.slice(caret + 1);
-    } else if (e.key.startsWith("Arrow") && e.shiftKey) {
-      panBy(e.key, PAN_STEP); // shift+arrows pan the view
-    } else if (e.key === "ArrowLeft") {
-      caret = Math.max(0, caret - 1);
-    } else if (e.key === "ArrowRight") {
-      caret = Math.min(text.length, caret + 1);
-    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-      caret = caret; // no line navigation yet; swallow so it does not scroll
-    } else if (e.key === "0" || e.key === "r") {
-      resetView(); // zoom/curve/pan back to defaults
-      caret = 0;
-    } else if (e.key === "End") {
-      caret = text.length;
     } else if (e.key === "Enter") {
       text = text.slice(0, caret) + "\n" + text.slice(++caret);
+    } else if (e.key === "ArrowLeft") {
+      turn(-1, 0, e.shiftKey);
+    } else if (e.key === "ArrowRight") {
+      turn(1, 0, e.shiftKey);
+    } else if (e.key === "ArrowUp") {
+      turn(0, 1, e.shiftKey);
+    } else if (e.key === "ArrowDown") {
+      turn(0, -1, e.shiftKey);
     } else if (e.key === "=" || e.key === "+") {
-      zoom = Math.min(8, zoom * 1.12); // zoom in
+      zoom = Math.min(16, zoom * 1.15);
     } else if (e.key === "-" || e.key === "_") {
-      zoom = Math.max(0.15, zoom / 1.12); // zoom out
-    } else if (e.key === "[") {
-      setCurve(curve / CURVE_FACTOR); // smaller radius: more curve
-    } else if (e.key === "]") {
-      setCurve(curve * CURVE_FACTOR); // bigger radius: flatter
+      zoom = Math.max(0.4, zoom / 1.15);
+    } else if (e.key === "r") {
+      lon0 = lat0 = 0;
+      zoom = 1;
+    } else if (e.key === "`") {
+      grid = !grid;
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       text = text.slice(0, caret) + e.key + text.slice(++caret);
     } else {
@@ -138,76 +128,93 @@ export async function run(canvas) {
     if (used) {
       e.preventDefault();
       dirty = true;
-      updateHud();
+      hud();
     }
   });
 
-  // pinch to zoom; two-finger trackpad gestures arrive as wheel + ctrlKey
   window.addEventListener(
     "wheel",
     (e) => {
       e.preventDefault();
-      if (e.ctrlKey) {
-        zoom = Math.min(8, Math.max(0.15, zoom * Math.exp(-e.deltaY * 0.01)));
-      } else {
-        // up (deltaY<0) = more curve = smaller radius
-        curve = Math.min(CURVE_MAX, Math.max(CURVE_MIN, curve * Math.exp(e.deltaY * 0.001)));
-      }
+      zoom = Math.min(16, Math.max(0.4, zoom * Math.exp(-e.deltaY * 0.0012)));
       dirty = true;
-      updateHud();
+      hud();
     },
     { passive: false },
   );
 
-  // drag the canvas to pan; the delta is screen px, converted to page px by
-  // dividing out the zoom (the projection is ~1:1 near the centre)
-  let dragging = null;
+  // turn the balloon by a screen step; a "step" is a fraction of the radius
+  function turn(sx, sy, big) {
+    const radPerStep = (big ? 0.35 : 0.06) / zoom;
+    lon0 += sx * radPerStep;
+    lat0 = Math.max(-1.5, Math.min(1.5, lat0 + sy * radPerStep));
+  }
+
+  // --- drag: turn the balloon; a click without movement places the caret ----
+  let drag = null;
   canvas.addEventListener("pointerdown", (e) => {
-    dragging = { x: e.clientX, y: e.clientY };
+    drag = { x: e.clientX, y: e.clientY, moved: false };
     canvas.setPointerCapture(e.pointerId);
-    canvas.style.cursor = "grabbing";
   });
   canvas.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    pan.x += (e.clientX - dragging.x) / zoom;
-    pan.y += (e.clientY - dragging.y) / zoom;
-    dragging = { x: e.clientX, y: e.clientY };
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
+    const radPerPx = 1 / (scale * zoom); // undo the projection zoom
+    lon0 -= dx * radPerPx; // content follows the pointer
+    lat0 = Math.max(-1.5, Math.min(1.5, lat0 + dy * radPerPx));
+    drag.x = e.clientX;
+    drag.y = e.clientY;
     dirty = true;
-    updateHud();
+    hud();
   });
   canvas.addEventListener("pointerup", (e) => {
-    dragging = null;
+    if (drag && !drag.moved) placeCaret(e.offsetX * dpr, e.offsetY * dpr);
+    drag = null;
     canvas.releasePointerCapture(e.pointerId);
-    canvas.style.cursor = "text";
   });
 
-  function setCurve(v) {
-    curve = Math.min(CURVE_MAX, Math.max(CURVE_MIN, v));
+  // map a click on the disc back to (lon, lat), then to the nearest caret slot
+  function placeCaret(px, py) {
+    const w = canvas.width;
+    const h = canvas.height;
+    const R = scale * dpr * zoom;
+    const sx = (px - w / 2) / R; // view-space x on the unit sphere
+    const sy = (h / 2 - py) / R;
+    const r2 = sx * sx + sy * sy;
+    if (r2 > 1) return; // outside the balloon
+    const sz = Math.sqrt(1 - r2);
+    // rotate view-space back to lat/lon
+    const cl0 = Math.cos(lat0);
+    const f = [cl0 * Math.sin(lon0), Math.sin(lat0), cl0 * Math.cos(lon0)];
+    const rr = [Math.cos(lon0), 0, -Math.sin(lon0)];
+    const up = [
+      f[1] * rr[2] - f[2] * rr[1],
+      f[2] * rr[0] - f[0] * rr[2],
+      f[0] * rr[1] - f[1] * rr[0],
+    ];
+    const n = [
+      sx * rr[0] + sy * up[0] + sz * f[0],
+      sx * rr[1] + sy * up[1] + sz * f[1],
+      sx * rr[2] + sy * up[2] + sz * f[2],
+    ];
+    const lon = Math.atan2(n[0], n[2]);
+    const lat = Math.asin(Math.max(-1, Math.min(1, n[1])));
+    caret = nearestCaret(text, lon, lat, atlas, dpr, scale, zoom);
+    dirty = true;
+    hud();
   }
 
-  // pan the view one step; arrows move the content the way you would expect
-  function panBy(key, step) {
-    if (key === "ArrowLeft") pan.x -= step;
-    else if (key === "ArrowRight") pan.x += step;
-    else if (key === "ArrowUp") pan.y -= step;
-    else if (key === "ArrowDown") pan.y += step;
-  }
-
-  function resetView() {
-    zoom = 1;
-    curve = CURVE_DEFAULT;
-    pan = { x: 0, y: 0 };
-  }
-
-  function updateHud() {
-    const hud = document.querySelector("#hud");
-    if (hud) {
-      hud.textContent = `${text.length} chars · zoom ${zoom.toFixed(2)}x · radius ${Math.round(curve)}px · pan ${Math.round(pan.x)},${Math.round(pan.y)}`;
+  function hud() {
+    const el = document.querySelector("#hud");
+    if (el) {
+      el.textContent = `${text.length} chars · ${Math.round((lon0 * 180) / Math.PI)}°, ${Math.round((lat0 * 180) / Math.PI)}° · zoom ${zoom.toFixed(2)}x · ${grid ? "grid on" : "grid off"}`;
     }
   }
 
-  // --- render loop ---------------------------------------------------------
-  let carry = new Float32Array(0);
+  // --- render --------------------------------------------------------------
+  let textBuf = new Float32Array(0);
   let carryKey = "";
 
   function render() {
@@ -224,37 +231,43 @@ export async function run(canvas) {
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
 
-    // page-space quads (centred, unzoomed); rebuilt when the text changes
-    const key = text + "|" + w;
+    gl.uniform1f(U.Lon0, lon0);
+    gl.uniform1f(U.Lat0, lat0);
+    gl.uniform1f(U.Radius, scale * dpr);
+    gl.uniform1f(U.Zoom, zoom);
+    gl.uniform2f(U.Res, w, h);
+
+    // faint graticule, under the text
+    if (grid) {
+      gl.uniform1f(U.Solid, 1); // ignore the atlas: draw opaque lines
+      gl.uniform1f(U.Fade, 1); // fade towards the limb
+      gl.uniform4fv(U.Color, COLOR_GRID);
+      gl.bufferData(gl.ARRAY_BUFFER, gridBuf, gl.STATIC_DRAW);
+      gl.drawArrays(gl.TRIANGLES, 0, gridBuf.length / 4);
+    }
+
+    const advRad = atlas.advance / dpr / (scale * zoom || 1); // glyph advance
+    const lineRad = atlas.lineH / dpr / (scale * zoom || 1); // line height
+    const key = text + "|" + w + "|" + h + "|" + advRad.toFixed(9);
     if (dirty || key !== carryKey) {
-      carry = layout(text, w, h, atlas);
+      textBuf = layout(text, atlas, advRad, lineRad, dpr);
       carryKey = key;
       dirty = false;
     }
 
-    // all of these are in device pixels. The sphere radius scales with zoom so
-    // the text keeps its shape as it grows; the camera sits one focal length
-    // above the (zoomed) surface, which is what keeps the centre 1:1.
-    const focalDev = focalFor(w);
-    // clamp the radius so the window edge never reaches the pole -- done here,
-    // on the live size, so it holds however the window is resized
-    const radiusDev = Math.max(curve * dpr * zoom, curveMinFor(w));
-    gl.uniform1f(U.zoom, zoom);
-    gl.uniform2f(U.pan, pan.x * dpr, pan.y * dpr); // pan is in CSS px
-    gl.uniform1f(U.radius, radiusDev);
-    gl.uniform1f(U.camZ, radiusDev + focalDev);
-    gl.uniform1f(U.focal, focalDev);
-    gl.uniform2f(U.res, w, h);
+    gl.uniform1f(U.Solid, 0);
+    gl.uniform1f(U.Fade, 1);
+    gl.uniform4fv(U.Color, COLOR_TEXT);
+    gl.bufferData(gl.ARRAY_BUFFER, textBuf, gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.TRIANGLES, 0, textBuf.length / 4);
 
-    gl.uniform4fv(U.colour, COLOR_TEXT);
-    gl.bufferData(gl.ARRAY_BUFFER, carry, gl.DYNAMIC_DRAW);
-    gl.drawArrays(gl.TRIANGLES, 0, carry.length / 4);
-
-    // caret: a thin block at the current position, blinking at ~2 Hz
+    // caret: a small solid block, blinking
     if (Math.floor(performance.now() / 530) % 2 === 0) {
-      const p = caretPos(text, caret, w, h, atlas);
-      const q = quad(p.x, p.y, atlas.caretW, atlas.fontPx, atlas.white);
-      gl.uniform4fv(U.colour, COLOR_CARET);
+      const c = caretLonLat(text, caret, atlas, dpr, advRad, lineRad);
+      const q = quad(c.lon, c.lat, advRad, lineRad, atlas.white);
+      gl.uniform1f(U.Solid, 1);
+      gl.uniform1f(U.Fade, 1);
+      gl.uniform4fv(U.Color, COLOR_CARET);
       gl.bufferData(gl.ARRAY_BUFFER, q, gl.DYNAMIC_DRAW);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
@@ -263,9 +276,158 @@ export async function run(canvas) {
     requestAnimationFrame(render);
   }
 
-  addEventListener("resize", () => (dirty = true));
-  updateHud();
+  addEventListener("resize", () => {
+    resize();
+    dirty = true;
+  });
+  hud();
   requestAnimationFrame(render);
+}
+
+// --- text layout in lon/lat ------------------------------------------------
+// Walk the string, wrapping at a longitude band, and emit a quad per glyph.
+function layout(text, atlas, advRad, lineRad, dpr) {
+  const quads = [];
+  const span = SPAN;
+  let lon = -span / 2;
+  let lat = LAT_TOP;
+  for (const ch of text) {
+    if (ch === "\n") {
+      lon = -span / 2;
+      lat -= lineRad;
+      continue;
+    }
+    if (lon + advRad > span / 2) {
+      lon = -span / 2;
+      lat -= lineRad;
+    }
+    quads.push(quad(lon, lat, advRad, lineRad, atlas.cells.get(ch) || atlas.cells.get("?")));
+    lon += advRad;
+  }
+  return concat(quads);
+}
+
+// the (lon, lat) of a caret position: the top-left of slot `caret`
+function caretLonLat(text, caret, atlas, dpr, advRad, lineRad) {
+  const span = SPAN;
+  let lon = -span / 2;
+  let lat = LAT_TOP;
+  let i = 0;
+  for (const ch of text) {
+    if (i === caret) break;
+    if (ch === "\n") {
+      lon = -span / 2;
+      lat -= lineRad;
+    } else {
+      if (lon + advRad > span / 2) {
+        lon = -span / 2;
+        lat -= lineRad;
+      }
+      lon += advRad;
+    }
+    i++;
+  }
+  return { lon, lat };
+}
+
+// nearest caret index to a clicked (lon, lat)
+function nearestCaret(text, lon, lat, atlas, dpr, scale, zoom) {
+  const span = SPAN;
+  const adv = atlas.advance / dpr / (scale * zoom);
+  const lh = atlas.lineH / dpr / (scale * zoom);
+  let best = 0;
+  let bestD = Infinity;
+  let x = -span / 2;
+  let y = LAT_TOP;
+  for (let i = 0; i <= text.length; i++) {
+    const d = (x - lon) ** 2 + (y - lat) ** 2;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+    if (i < text.length) {
+      if (text[i] === "\n") {
+        x = -span / 2;
+        y -= lh;
+      } else {
+        if (x + adv > span / 2) {
+          x = -span / 2;
+          y -= lh;
+        }
+        x += adv;
+      }
+    }
+  }
+  return best;
+}
+
+// --- graticule -------------------------------------------------------------
+// Latitude circles and meridians every STEP, as thin quad strips in lon/lat.
+function buildGraticule(atlas) {
+  const half = STEP * 0.04; // half-thickness of a line, in radians
+  const seg = 160;
+  const strips = [];
+  // latitude circles
+  for (let latD = -75; latD <= 75; latD += 15) {
+    const lat = (latD * Math.PI) / 180;
+    for (let i = 0; i < seg; i++) {
+      const a = -Math.PI + (2 * Math.PI * i) / seg;
+      const b = -Math.PI + (2 * Math.PI * (i + 1)) / seg;
+      strips.push(rung(a, lat, b, lat, half));
+    }
+  }
+  // meridians
+  for (let lonD = -180; lonD < 180; lonD += 15) {
+    const lon = (lonD * Math.PI) / 180;
+    for (let i = 0; i < seg; i++) {
+      const a = -Math.PI / 2 + (Math.PI * i) / seg;
+      const b = -Math.PI / 2 + (Math.PI * (i + 1)) / seg;
+      strips.push(rung(lon, a, lon, b, half));
+    }
+  }
+  return concat(strips);
+}
+
+// a thin quad between two lon/lat points, using the atlas' solid white cell
+function rung(lonA, latA, lonB, latB, half) {
+  const dx = lonB - lonA;
+  const dy = latB - latA;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = (-dy / len) * half; // perpendicular offset, so the line has width
+  const ny = (dx / len) * half;
+  return quad2(lonA - nx, latA - ny, lonA + nx, latA + ny, lonB - nx, latB - ny, lonB + nx, latB + ny);
+}
+
+// --- geometry --------------------------------------------------------------
+// One glyph quad (6 verts of lon,lat,u,v). Screen-top maps to v0: texImage2D
+// already puts the image's top row at v=0.
+function quad(lon, lat, w, h, cell) {
+  const { u0, v0, u1, v1 } = cell;
+  // lat decreases downwards on screen, so the cell's top edge is at `lat`
+  const a = [lon, lat, u0, v0];
+  const b = [lon + w, lat, u1, v0];
+  const c = [lon, lat - h, u0, v1];
+  const d = [lon + w, lat - h, u1, v1];
+  return new Float32Array([...a, ...c, ...b, ...b, ...c, ...d]);
+}
+
+function quad2(x0, y0, x1, y1, x2, y2, x3, y3) {
+  const cell = { u0: 0, v0: 0, u1: 1, v1: 1 };
+  const a = [x0, y0, cell.u0, cell.v0];
+  const b = [x1, y1, cell.u1, cell.v0];
+  const c = [x2, y2, cell.u0, cell.v1];
+  const d = [x3, y3, cell.u1, cell.v1];
+  return new Float32Array([...a, ...c, ...b, ...b, ...c, ...d]);
+}
+
+function concat(quads) {
+  const out = new Float32Array(quads.length * 24);
+  let o = 0;
+  for (const q of quads) {
+    out.set(q, o);
+    o += q.length;
+  }
+  return out;
 }
 
 // --- atlas ----------------------------------------------------------------
@@ -278,7 +440,7 @@ function buildAtlas(gl, dpr) {
   const cellH = Math.ceil(size * LINE) + 2;
 
   const cols = 16;
-  const rows = Math.ceil((CHARS.length + 1) / cols); // +1: a solid white cell
+  const rows = Math.ceil((CHARS.length + 1) / cols);
   const atlas = document.createElement("canvas");
   atlas.width = cols * cellW;
   atlas.height = rows * cellH;
@@ -288,7 +450,7 @@ function buildAtlas(gl, dpr) {
   ctx.fillStyle = "#fff";
 
   const cells = new Map();
-  const topGap = Math.round(size * 0.12);
+  const topGap = Math.round(size * 0.14);
   CHARS.forEach((ch, i) => {
     const cx = (i % cols) * cellW;
     const cy = Math.floor(i / cols) * cellH;
@@ -301,7 +463,6 @@ function buildAtlas(gl, dpr) {
     });
   });
 
-  // the last cell: a solid white block, for the caret
   const wi = CHARS.length;
   const wx = (wi % cols) * cellW;
   const wy = Math.floor(wi / cols) * cellH;
@@ -330,83 +491,7 @@ function buildAtlas(gl, dpr) {
   };
 }
 
-// one quad (6 verts of x,y,u,v). Screen-top maps to v0; texImage2D already has
-// the image's top row at v=0, so no flip.
-function quad(x, y, w, h, cell) {
-  const { u0, v0, u1, v1 } = cell;
-  const TL = [x, y, u0, v0];
-  const TR = [x + w, y, u1, v0];
-  const BL = [x, y + h, u0, v1];
-  const BR = [x + w, y + h, u1, v1];
-  return new Float32Array([...TL, ...BL, ...TR, ...TR, ...BL, ...BR]);
-}
-
-// Lay the text out in *page space*: pixels measured from the page's top-left,
-// which the shader re-centres before bending. Wraps at the canvas width.
-function layout(text, widthPx, heightPx, atlas) {
-  const pad = PAD * dprOf(widthPx);
-  const { advance, lineH, cells } = atlas;
-  const quads = [];
-  // lay out from the page top-left, then re-centre on the canvas so the shader
-  // gets coordinates measured from the middle of the page
-  const cx = widthPx / 2;
-  const cy = heightPx / 2;
-  let x = pad;
-  let y = pad;
-  for (const ch of text) {
-    if (ch === "\n") {
-      x = pad;
-      y += lineH;
-      continue;
-    }
-    if (x + advance > widthPx - pad) {
-      x = pad;
-      y += lineH;
-    }
-    quads.push(quad(x - cx, y - cy, advance, lineH, cells.get(ch) || cells.get("?")));
-    x += advance;
-  }
-  return concat(quads);
-}
-
-function caretPos(text, caret, widthPx, heightPx, atlas) {
-  const pad = PAD * dprOf(widthPx);
-  const { advance, lineH } = atlas;
-  let x = pad;
-  let y = pad;
-  let i = 0;
-  for (const ch of text) {
-    if (i === caret) break;
-    if (ch === "\n") {
-      x = pad;
-      y += lineH;
-    } else {
-      if (x + advance > widthPx - pad) {
-        x = pad;
-        y += lineH;
-      }
-      x += advance;
-    }
-    i++;
-  }
-  return { x: x - widthPx / 2, y: y - heightPx / 2 };
-}
-
-// the layout works in device pixels; recover the dpr it was built at
-function dprOf(widthPx) {
-  return Math.min(devicePixelRatio || 1, 2);
-}
-
-function concat(quads) {
-  const out = new Float32Array(quads.length * 24);
-  let o = 0;
-  for (const q of quads) {
-    out.set(q, o);
-    o += q.length;
-  }
-  return out;
-}
-
+// --- gl plumbing ----------------------------------------------------------
 async function shaders() {
   const [v, f] = await Promise.all([fetchText("green.vert"), fetchText("green.frag")]);
   return [v, f];
