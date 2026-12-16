@@ -98,9 +98,10 @@ of the way.
 | `:q!` | the same, discarding it |
 
 A path is the rest of the line verbatim, so it may contain spaces. A trailing
-`!` means "do it anyway". There is no `:qall`/`:wqall` yet: gryce has blocks, not
-named buffers, and `:q` clears the one you are on rather than removing it, so
-there is always a block to type into. An empty block is never "unsaved": it is
+`!` means "do it anyway". `:wqall` is accepted as a spelling of `:wq` (there is
+one buffer at a time, so an "all" has nowhere else to go), but there is no
+`:qall`: gryce has blocks, not named buffers, and `:q` clears the one you are on
+rather than removing it, so there is always a block to type into. An empty block is never "unsaved": it is
 disposable already (`Escape` takes it back), so `:e` and `:q` do not make you
 bang `!` for it.
 

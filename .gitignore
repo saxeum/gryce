@@ -1,2 +1,7 @@
 node_modules/
 *.log
+
+# review.md is working notes (temp); the rendered PDF is the committed artifact
+review.md
+*.pdf
+!review-*.pdf

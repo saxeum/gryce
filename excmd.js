@@ -1,19 +1,22 @@
 /* excmd.js - the command line, as vim and helix have it: you press ":" in
  * normal mode, type a command, and it runs on Enter. Pure: a line of text in,
  * a parsed command out. No file access -- the app does the reading and writing
- * (the browser has no filesystem by name; see gryce.js).
+ * (see gryce.js).
  *
  * The grammar is deliberately small. A line is
  *
  *   :<name> [path] [!]
  *
- * where the name is one of e / edit, w / write, wq, q / quit, the path is the
- * rest of the line verbatim (so it may contain spaces), and a trailing "!"
- * means "do it anyway" -- clobber a buffer with unsaved changes, or overwrite
- * without asking. Unknown commands are an error, not a silent no-op.
+ * where the name is one of e / edit, w / write, wq (or wqall), q / quit, the
+ * path is the rest of the line verbatim (so it may contain spaces), and a
+ * trailing "!" means "do it anyway" -- clobber a buffer with unsaved changes,
+ * or overwrite without asking. Unknown commands are an error, not a silent
+ * no-op.
  */
 
 // the command names we know, and the canonical form of each
+// `wqall` is accepted as a spelling of `wq`: gryce has one buffer at a time, so
+// there is nothing for an "all" to reach that the active block does not already.
 const NAMES = {
   e: "edit",
   edit: "edit",
