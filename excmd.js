@@ -1,7 +1,7 @@
 /* excmd.js - the command line, as vim and helix have it: you press ":" in
  * normal mode, type a command, and it runs on Enter. Pure: a line of text in,
  * a parsed command out. No file access -- the app does the reading and writing
- * (the browser has no filesystem by name; see green.js).
+ * (the browser has no filesystem by name; see gryce.js).
  *
  * The grammar is deliberately small. A line is
  *

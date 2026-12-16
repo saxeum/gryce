@@ -4,7 +4,7 @@
  *
  * The format is deliberately small and versioned:
  *
- *   { "green": 1, "active": 0, "blocks": [
+ *   { "gryce": 1, "active": 0, "blocks": [
  *       { "text": "...", "caret": 3, "ratio": 0.045, "origin": { "lon": .., "lat": .. } },
  *       ...
  *   ] }
@@ -24,7 +24,7 @@ const num = (v, fallback) => (typeof v === "number" && Number.isFinite(v) ? v : 
 
 export function toDoc(bufs) {
   return {
-    green: FORMAT,
+    gryce: FORMAT,
     active: bufs.active,
     blocks: bufs.blocks.map((b) => ({
       text: typeof b.text === "string" ? b.text : "",

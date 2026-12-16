@@ -1,12 +1,11 @@
-/* runner.mjs - run the whole integration suite against the real Electron app.
+/* runner.mjs - run the integration suite against the real Electron app.
  *
- *   node test/electron/runner.mjs
+ *   npm run test:electron
  *
- * This is the test that matters for ":e" / ":w": it launches the actual app
- * (main.js), which reads and writes real files through the preload bridge, and
- * points the ":" file root at a scratch temp dir so the tests never touch the
- * repo. The suite itself is the same app.test.mjs the browser runner uses --
- * only the launch differs.
+ * It launches the actual app (main.js), which reads and writes real files
+ * through the preload bridge, with the ":" file root pointed at a scratch temp
+ * dir so the tests never touch the repo, waits for its debug port, then runs
+ * app.test.mjs against it.
  */
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -15,25 +14,24 @@ import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const GREEN = resolve(here, "../.."); // the green/ directory
-const REPO = resolve(GREEN, "..");
+const ROOT = resolve(here, "../.."); // the repo root: main.js, gryce.js, ...
 const PORT = 9333;
 
 // the electron binary, from the repo's own install (npm install)
-const ELECTRON = resolve(REPO, "node_modules/.bin/electron");
+const ELECTRON = resolve(ROOT, "node_modules/.bin/electron");
 
 async function main() {
   if (!existsSync(ELECTRON)) {
-    console.error(`electron not installed: run "npm install" in ${REPO}`);
+    console.error(`electron not installed: run "npm install" in ${ROOT}`);
     process.exit(1);
   }
-  const sandbox = mkdtempSync(resolve(tmpdir(), "green-electron-"));
+  const sandbox = mkdtempSync(resolve(tmpdir(), "gryce-electron-"));
   // The geometry tests read the live devicePixelRatio when they project a click,
   // so they hold on a HiDPI window as well as a 1x one -- no scale flag needed.
   const app = spawn(ELECTRON, [".", `--remote-debugging-port=${PORT}`, "--no-sandbox"], {
-    cwd: REPO,
+    cwd: ROOT,
     stdio: ["ignore", "ignore", "pipe"],
-    env: { ...process.env, GREEN_ROOT: sandbox, GREEN_WINDOW: "700x700" },
+    env: { ...process.env, GRYCE_ROOT: sandbox, GRYCE_WINDOW: "700x700" },
   });
   app.stderr.on("data", () => {}); // electron is chatty on stderr; ignore
 
@@ -45,10 +43,10 @@ async function main() {
     throw e;
   }
 
-  const test = spawn(process.execPath, ["--test", "test/headless/app.test.mjs"], {
-    cwd: GREEN,
+  const test = spawn(process.execPath, ["--test", "test/electron/app.test.mjs"], {
+    cwd: ROOT,
     stdio: "inherit",
-    env: { ...process.env, GREEN_ATTACH: "1", GREEN_CDP_PORT: String(PORT), GREEN_SANDBOX: sandbox },
+    env: { ...process.env, GRYCE_CDP_PORT: String(PORT), GRYCE_SANDBOX: sandbox },
   });
   const code = await new Promise((r) => test.on("exit", r));
 

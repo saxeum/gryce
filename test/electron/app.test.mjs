@@ -1,24 +1,24 @@
-/* Headless integration tests: drive the real app in a real browser over CDP
- * and assert on its live state and the pixels it draws.
+/* Integration tests: drive the real Electron app over CDP and assert on its
+ * live state and the pixels it draws.
  *
- *   node test/headless/app.test.mjs        (needs a static server: see runner)
+ *   node test/electron/runner.mjs     (launches the app, then runs this file)
  *
- * The app publishes globalThis.greenState each frame, so the tests read the
- * same numbers the renderer used, not a re-derived guess.
+ * The app publishes globalThis.gryceState each frame, so the tests read the
+ * same numbers the renderer used, not a re-derived guess -- and its ":" file
+ * commands go to the real filesystem through the preload bridge, so the file
+ * tests read and write real files on disk.
  */
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { launch } from "./cdp.mjs";
 
-const URL = process.env.GREEN_URL || "http://127.0.0.1:8199/green/green.html";
-
 let b;
-// the app publishes greenState synchronously on every input, so a plain read is
+// the app publishes gryceState synchronously on every input, so a plain read is
 // current; `frame` is only needed before sampling pixels.
 const frame = () => b.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
-const state = () => b.eval("greenState");
+const state = () => b.eval("gryceState");
 // wait for the camera ease to settle, so a later assertion sees a still view.
-// Headless rAF fires rapidly with a small dt, so this polls rather than
+// rAF fires rapidly with a small dt, so this polls rather than
 // counting frames.
 async function settle(cap = 400) {
   for (let i = 0; i < cap; i++) {
@@ -29,30 +29,12 @@ async function settle(cap = 400) {
 }
 
 before(async () => {
-  // Two worlds, one suite. Normally we spawn a headless chromium and load the
-  // page over HTTP. Under Electron (GREEN_ATTACH set by test/electron/runner.mjs)
-  // the app is already running and already loaded -- we attach to it, and its
-  // ":" commands reach the real filesystem through the preload bridge.
-  const attach = !!process.env.GREEN_ATTACH;
-  b = await launch(attach ? { attach: true, port: Number(process.env.GREEN_CDP_PORT || 9333) } : {});
-  try {
-    await b.grantClipboard(new globalThis.URL(URL).origin); // a real browser would grant
-  } catch {
-    // app:// is not an origin the browser will grant; the stub below stands in
-  }
-  // The browser run needs the viewport set (headless chromium opens at a default
-  // size) and the page loaded. Under Electron the runner already sized the real
-  // window and the app is already loaded -- and CDP device-metrics emulation
-  // does not fully apply to it -- so neither is done.
-  // Headless chromium opens at a default size, so pin it. Under Electron the
-  // runner already sized the real window; CDP emulation does not apply cleanly
-  // to it, so leave the window as it is -- the click projections read the live
-  // devicePixelRatio and work either way.
-  if (!attach) await b.setViewport(700, 700, 1);
-  if (!attach) await b.goto(URL);
+  // The runner has already launched the app (with the ":" file root pointed at
+  // a scratch dir) and opened its debug port; we only attach to it.
+  b = await launch({ port: Number(process.env.GRYCE_CDP_PORT || 9333) });
   await frame();
-  // Headless chromium refuses the real clipboard API, so drive copy/paste
-  // against a controllable stand-in. The app calls navigator.clipboard either
+  // Drive copy/paste against a controllable stand-in, so the tests do not
+  // touch the OS clipboard. The app calls navigator.clipboard the same either
   // way; only the store behind it differs.
   await b.stubClipboard();
   await frame();
@@ -105,7 +87,7 @@ async function reset() {
 
 test("the app boots and publishes state", async () => {
   const s = await state();
-  assert.ok(s, "greenState exists");
+  assert.ok(s, "gryceState exists");
   assert.equal(typeof s.w, "number");
   assert.ok(s.metrics.advance > 0);
 });
@@ -226,7 +208,7 @@ test("clicking on the surface moves the caret there", async () => {
   // click near where the 2nd glyph is: project its lon/lat to the screen
   const target = s0.glyphs[2];
   const { x, y } = await b.eval(`(() => {
-    const s = greenState;
+    const s = gryceState;
     const f = [Math.cos(s.view.lat0)*Math.sin(s.view.lon0), Math.sin(s.view.lat0), Math.cos(s.view.lat0)*Math.cos(s.view.lon0)];
     const right=[Math.cos(s.view.lon0),0,-Math.sin(s.view.lon0)];
     const up=[f[1]*right[2]-f[2]*right[1], f[2]*right[0]-f[0]*right[2], f[0]*right[1]-f[1]*right[0]];
@@ -343,7 +325,7 @@ test("clicking places the caret and the view stays on the block's field", async 
 // project a {lon, lat} to screen px using the app's live view
 async function projectToScreen(p) {
   return b.eval(`(() => {
-    const s = greenState, v = s.view;
+    const s = gryceState, v = s.view;
     const cl0 = Math.cos(v.lat0);
     const f = [cl0*Math.sin(v.lon0), Math.sin(v.lat0), cl0*Math.cos(v.lon0)];
     const right = [Math.cos(v.lon0), 0, -Math.sin(v.lon0)];
@@ -541,14 +523,14 @@ test("only the active block carries the caret; all blocks are drawn", async () =
 // further off-screen the more the camera is zoomed in.
 async function projectFraction(fx, fy) {
   return b.eval(`(() => {
-    const s = greenState, v = s.view;
+    const s = gryceState, v = s.view;
     return { x: (s.w / 2 + (${fx}) * s.w) / devicePixelRatio, y: (s.h / 2 + (${fy}) * s.h) / devicePixelRatio };
   })()`);
 }
 
 async function projectPoint(lon, lat) {
   return b.eval(`(() => {
-    const s = greenState, v = s.view;
+    const s = gryceState, v = s.view;
     const cl0 = Math.cos(v.lat0);
     const f = [cl0*Math.sin(v.lon0), Math.sin(v.lat0), cl0*Math.cos(v.lon0)];
     const right = [Math.cos(v.lon0), 0, -Math.sin(v.lon0)];
@@ -676,7 +658,7 @@ test("the published doc is the whole document, ready to save", async () => {
   await b.click(300, 300, { ctrl: true });
   await b.type("second");
   const doc = (await state()).doc;
-  assert.equal(doc.green, 1, "versioned");
+  assert.equal(doc.gryce, 1, "versioned");
   assert.equal(doc.blocks.length, 2);
   assert.equal(doc.blocks[0].text, "save me");
   assert.equal(doc.blocks[1].text, "second");
@@ -698,7 +680,7 @@ test("ctrl+s writes the document to a file, with a visible toast", async () => {
   await b.type("saved via chord");
   await b.key("s", { ctrl: true });
   await b.eval("new Promise(r => setTimeout(r, 80))");
-  assert.equal(await b.eval("window.__dl"), "green.json", "the chord downloads the document");
+  assert.equal(await b.eval("window.__dl"), "gryce.json", "the chord downloads the document");
   assert.equal(await b.eval("document.querySelector('#toast').textContent"), "saved", "and says so");
   assert.ok(await b.eval("document.querySelector('#toast').hasAttribute('data-show')"), "the toast is shown");
 });
@@ -706,7 +688,7 @@ test("ctrl+s writes the document to a file, with a visible toast", async () => {
 test("loading a document replaces the block set", async () => {
   await reset();
   const doc = {
-    green: 1,
+    gryce: 1,
     active: 1,
     blocks: [
       { text: "loaded one", caret: 2, ratio: 0.06, origin: { lon: -0.5, lat: 0.2 } },
@@ -715,7 +697,7 @@ test("loading a document replaces the block set", async () => {
   };
   // exercise the real load path the picker uses
   await b.eval(`(async () => {
-    const f = new File([${JSON.stringify(JSON.stringify(doc))}], "green.json", { type: "application/json" });
+    const f = new File([${JSON.stringify(JSON.stringify(doc))}], "gryce.json", { type: "application/json" });
     const dt = new DataTransfer(); dt.items.add(f);
     const input = document.querySelector("#pick");
     input.files = dt.files;
@@ -749,7 +731,7 @@ async function ex(line) {
 }
 
 // the sandbox dir the file API is rooted at, for reading back what ":w" wrote
-const SANDBOX = process.env.GREEN_SANDBOX || "";
+const SANDBOX = process.env.GRYCE_SANDBOX || "";
 
 test("':' in normal mode opens the command line, and Escape closes it", async () => {
   await reset();
@@ -800,7 +782,7 @@ test(":e reads a file by name into the active block", async () => {
 
 test(":w writes the buffer to a file by name", async () => {
   await reset();
-  const name = "written-by-green.txt";
+  const name = "written-by-gryce.txt";
   await b.type("written on the balloon");
   await b.key("Escape"); // to normal, so ":" works
   await b.key(":");

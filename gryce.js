@@ -1,8 +1,8 @@
-/* green - a text box painted on a balloon. This file is the glue: it wires the
+/* gryce - a text box painted on a balloon. This file is the glue: it wires the
  * pure modules (sphere, text, view, geometry, atlas) to a WebGL2 context, the
  * keyboard and the pointer. All the interesting logic lives in those modules,
- * which are unit-tested without a browser; this file is what the headless
- * driver drives.
+ * which are unit-tested without a display; this file is what the integration
+ * suite drives through the real app.
  *
  * The surface is a sphere. Text is written in (longitude, latitude); the view
  * is orthographic down the axis through (lon0, lat0), so the visible surface is
@@ -78,11 +78,10 @@ const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 export async function run(canvas, ui = {}) {
   const { picker, toastEl, cmdEl } = ui;
-  // Under Electron the preload exposes a sandboxed filesystem bridge; use it, so
-  // ":e" / ":w" name real files. In a plain browser there is no bridge and the
-  // fetch backend (installed lazily by files.js) is used instead. This is the
-  // only place the app knows which world it is in.
-  if (globalThis.greenFiles) files.useBackend(globalThis.greenFiles);
+  // The preload exposes a sandboxed filesystem bridge; install it as the file
+  // backend, so ":e" / ":w" name real files. This is the one line where the app
+  // touches its host -- everything downstream sees only files.js's read/write.
+  if (globalThis.gryceFiles) files.useBackend(globalThis.gryceFiles);
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
   if (!gl) throw new Error("no WebGL2 context");
 
@@ -423,7 +422,7 @@ export async function run(canvas, ui = {}) {
         done(false);
         return;
       }
-      files.write(path, b.text, { download: downloadText }).then((r) => {
+      files.write(path, b.text).then((r) => {
         if (!r.ok) {
           flash(r.error);
           done(false);
@@ -432,7 +431,7 @@ export async function run(canvas, ui = {}) {
         b.path = path;
         b.dirty = false;
         cmdline.error = "";
-        flash(r.downloaded ? `downloaded ${files.basename(path)}` : `wrote ${files.basename(path)}`);
+        flash(`wrote ${files.basename(path)}`);
         if (c.name === "writeQuit") quitBuffer(c.force);
         else done(false);
       });
@@ -470,18 +469,6 @@ export async function run(canvas, ui = {}) {
     dirty = true;
     settleView(true);
     done(false);
-  }
-
-  // the browser's last-resort write: hand the user a download, since a page
-  // cannot write a file by name on its own
-  function downloadText(name, contents) {
-    const blob = new Blob([contents], { type: "text/plain; charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = files.basename(name);
-    a.click();
-    URL.revokeObjectURL(url);
   }
 
   // mark the frame dirty and re-settle the view if the field moved; refresh the hud
@@ -567,7 +554,7 @@ export async function run(canvas, ui = {}) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "green.json";
+    a.download = "gryce.json";
     a.click();
     URL.revokeObjectURL(url);
     flash("saved");
@@ -649,7 +636,7 @@ export async function run(canvas, ui = {}) {
     (now ? view.snapAim : view.aimAt)(cam, a.lon, a.lat);
   }
 
-  // Publish the live state so a headless driver (and any debugging) can read
+  // Publish the live state so the integration suite (and any debugging) can read
   // it. Called on every input and every frame, so it never lags behind the
   // model. Cheap: a handful of small objects.
   function publish() {
@@ -657,7 +644,7 @@ export async function run(canvas, ui = {}) {
     const b = bk();
     const mm = metricsFor(b);
     const c = text.caretLonLat(b.text, b.caret, mm, b.origin);
-    globalThis.greenState = {
+    globalThis.gryceState = {
       doc: serialize.toDoc(bufs), // exactly what save would write
       text: b.text, // the active block's text (the common case)
       caret: b.caret,
@@ -827,12 +814,12 @@ export async function run(canvas, ui = {}) {
   if (!globalThis.__GREEN_NO_LOOP__) requestAnimationFrame(render);
   else render(); // one frame, for deterministic tests
   hud();
-  return { get state() { return globalThis.greenState; } };
+  return { get state() { return globalThis.gryceState; } };
 }
 
 // --- gl plumbing ----------------------------------------------------------
 async function shaders() {
-  const [v, f] = await Promise.all([fetchText("green.vert"), fetchText("green.frag")]);
+  const [v, f] = await Promise.all([fetchText("gryce.vert"), fetchText("gryce.frag")]);
   return [v, f];
 }
 
@@ -852,8 +839,8 @@ function compile(gl, type, source, name) {
 
 function link(gl, vertSrc, fragSrc) {
   const program = gl.createProgram();
-  gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, vertSrc, "green.vert"));
-  gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, fragSrc, "green.frag"));
+  gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, vertSrc, "gryce.vert"));
+  gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, fragSrc, "gryce.frag"));
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`link: ${gl.getProgramInfoLog(program)}`);
   return program;

@@ -18,7 +18,7 @@ function sample() {
 test("toDoc carries the active index, and each block's text, caret, ratio, origin", () => {
   const bufs = sample();
   const doc = s.toDoc(bufs);
-  assert.equal(doc.green, s.FORMAT);
+  assert.equal(doc.gryce, s.FORMAT);
   assert.equal(doc.active, 1);
   assert.equal(doc.blocks.length, 2);
   assert.equal(doc.blocks[0].text, "hello\nworld");
@@ -94,7 +94,7 @@ test("a bad field does not leak into the model", () => {
 });
 
 test("fromDoc keeps the origin object distinct from ORIGIN (no aliasing)", () => {
-  const doc = { green: 1, active: 0, blocks: [{ text: "x", caret: 0, ratio: RATIO.default }] };
+  const doc = { gryce: 1, active: 0, blocks: [{ text: "x", caret: 0, ratio: RATIO.default }] };
   const bufs = s.fromDoc(doc);
   bufs.blocks[0].origin.lon = 42;
   assert.equal(ORIGIN.lon, -0.85, "the shared default was not mutated");

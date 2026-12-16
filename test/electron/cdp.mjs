@@ -1,35 +1,14 @@
 /* cdp.mjs - a tiny Chrome DevTools Protocol client over Node's built-in
- * WebSocket, so tests can drive the real app in a real browser with no
- * dependencies (no puppeteer, no playwright).
+ * WebSocket, so tests can drive the real app with no dependencies (no puppeteer,
+ * no playwright).
+ *
+ * gryce is an Electron app, and Electron speaks the same protocol chromium does,
+ * so this attaches to a running app (started by runner.mjs with a debug port)
+ * and drives it exactly as a person would: real keys, real pointer events, and
+ * reads of the live state the renderer publishes.
  */
-import { spawn } from "node:child_process";
-
-export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), chromium = "chromium", attach = false } = {}) {
-  // attach: connect to a browser already listening on `port` (an Electron app
-  // launched by the caller) instead of spawning one. The same client drives both;
-  // only the "page" below differs -- a headless chromium is about:blank, the
-  // Electron app is app://green/green.html.
-  let proc = null;
-  if (!attach) {
-    proc = spawn(
-      chromium,
-      [
-        "--headless=new",
-        "--no-sandbox",
-        "--disable-gpu",
-        "--enable-unsafe-swiftshader",
-        "--hide-scrollbars",
-        "--mute-audio",
-        `--remote-debugging-port=${port}`,
-        "--remote-allow-origins=*",
-        "about:blank",
-      ],
-      { stdio: ["ignore", "ignore", "pipe"] },
-    );
-  }
-
+export async function launch({ port = 9333 } = {}) {
   const base = `http://127.0.0.1:${port}`;
-  const version = await retry(() => fetch(`${base}/json/version`).then((r) => r.json()));
   const pages = await retry(() => fetch(`${base}/json/list`).then((r) => r.json()));
   const page = pages.find((t) => t.type === "page");
 
@@ -38,37 +17,6 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
     ws.onopen = res;
     ws.onerror = rej;
   });
-
-  // Some commands (Browser.grantPermissions and friends) only answer on the
-  // browser-level socket, not the page target's. Keep a second connection for
-  // those, opened lazily.
-  let browserWs = null;
-  let browserSend = null;
-  async function connectBrowser() {
-    if (browserSend) return browserSend;
-    const bws = new WebSocket(version.webSocketDebuggerUrl);
-    await new Promise((res, rej) => {
-      bws.onopen = res;
-      bws.onerror = rej;
-    });
-    let bid = 0;
-    const bpending = new Map();
-    bws.onmessage = (e) => {
-      const m = JSON.parse(e.data);
-      if (m.id && bpending.has(m.id)) {
-        bpending.get(m.id)(m);
-        bpending.delete(m.id);
-      }
-    };
-    browserSend = (method, params) =>
-      new Promise((res, rej) => {
-        const i = ++bid;
-        bpending.set(i, (m) => (m.error ? rej(new Error(m.error.message)) : res(m.result)));
-        bws.send(JSON.stringify({ id: i, method, params }));
-      });
-    browserWs = bws;
-    return browserSend;
-  }
 
   let id = 0;
   const pending = new Map();
@@ -91,7 +39,6 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
   const on = (method, fn) => events.set(method, fn);
 
   const cdp = {
-    proc,
     on,
     send,
     async goto(url) {
@@ -105,22 +52,9 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
       if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.text);
       return r.result?.result?.value;
     },
-    // Ask the browser to grant the page clipboard access, as a user would.
-    // Grant on the browser-level socket and emulate focus. (Headless chromium
-    // still refuses the real clipboard API -- a known limitation -- so the
-    // tests install a controllable stand-in with stubClipboard(); this call is
-    // here so a real, non-headless run needs no special casing.)
-    async grantClipboard(origin) {
-      const bs = await connectBrowser();
-      await bs("Browser.grantPermissions", {
-        origin,
-        permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
-      });
-      await send("Emulation.setFocusEmulationEnabled", { enabled: true });
-    },
     // Replace navigator.clipboard with a controllable in-page store, so the
-    // copy/paste code paths can be driven in headless chromium. The app calls
-    // the same API either way; only the backing store differs.
+    // copy/paste code paths can be driven without the OS clipboard. The app
+    // calls the same API either way; only the backing store differs.
     async stubClipboard(initial = "") {
       await send("Runtime.evaluate", {
         expression: `(() => {
@@ -237,9 +171,8 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
     async close() {
       try {
         ws.close();
-        browserWs?.close();
       } catch {}
-      proc?.kill(); // nothing to kill when we attached to the caller's app
+      // the app is the caller's to stop; we only drop our connection
     },
   };
   return cdp;
