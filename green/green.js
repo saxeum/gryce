@@ -1,18 +1,23 @@
-/* green - a WebGL text box.
+/* green - a WebGL text box, wrapped onto a slightly curved sheet.
  *
  *   index.html  the page and the canvas
- *   green.vert  vertex shader   (a glyph quad, in pixels)
+ *   green.vert  vertex shader   (bend the page onto a sphere, project it)
  *   green.frag  fragment shader (sample the atlas, tint it)
- *   green.js    this file: build a glyph atlas, then draw the text the user
- *               types onto a WebGL2 canvas
+ *   green.js    this file: build a glyph atlas, lay text out into page-space
+ *               quads, and let the shader wrap them onto a sphere
  *
  * There is no DOM text field. The text lives in a string here, keys are read
- * off the window, and every glyph is a textured quad drawn by the shaders.
- * The font is Monofur Nerd Font at 20px: an offscreen 2D canvas rasterises
- * each glyph once into an atlas texture, which the fragment shader samples.
+ * off the window, and every glyph is a textured quad. The quads are laid out
+ * in flat "page space" (pixels, centred, unzoomed); the vertex shader bends
+ * that page onto a huge sphere and projects it, so the text sits on a gently
+ * curved surface. Three knobs drive it:
  *
- * The shaders are text files, fetched at startup, so the page has to be served
- * over HTTP (fetch() of a local file is blocked by same-origin rules).
+ *   zoom   - text scale; the page is 1:1 with pixels at zoom 1
+ *   curve  - how strongly the page is bent (0 = flat)
+ *   The camera distance is derived from curve so that zoom and curve stay
+ *   independent (see camZFor()).
+ *
+ * Font is Monofur Nerd Font at 20px, rasterised once into an atlas.
  */
 
 const FONT_PX = 20; // the font size, in CSS pixels
@@ -22,8 +27,27 @@ const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0]; // pale green
 const COLOR_CARET = [0.43, 0.88, 0.43, 1.0]; // accent green
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
+// camera field of view: a normal lens, so the curvature reads as gentle depth
+const FOCAL = Math.tan((55 * Math.PI) / 180 / 2);
+
+// curvature presets, in 1/px: 1/radius. 0 is flat; 0.0008 bows a line ~25px.
+const CURVE_MIN = 0;
+const CURVE_MAX = 0.0025;
+const CURVE_STEP = 0.0001;
+
 // printable ASCII, the range an atlas needs to cover for a text box
 const CHARS = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
+
+// curvature is clamped off zero: the sphere parametrisation is singular at
+// kappa=0 (all vertices collapse to the pole). 1e-5 renders as flat to the eye.
+const KAPPA_FLOOR = 1e-5;
+
+// camera distance (in sphere radii) that makes the page centre 1:1 with screen
+// pixels, for a given curvature. Independent of zoom, so zoom is a clean
+// multiplier on top.
+function camZFor(kappa, widthCss, aspect) {
+  return 1 + (Math.max(kappa, KAPPA_FLOOR) * widthCss) / (2 * FOCAL * aspect);
+}
 
 export async function run(canvas) {
   const gl = canvas.getContext("webgl2", { alpha: false });
@@ -37,7 +61,6 @@ export async function run(canvas) {
   const atlas = buildAtlas(gl, dpr);
   const prog = link(gl, ...(await shaders()));
 
-  // one dynamic vertex buffer of quads: (x, y, u, v) per corner
   const vbo = gl.createBuffer();
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
@@ -50,22 +73,27 @@ export async function run(canvas) {
 
   gl.useProgram(prog);
   gl.uniform1i(gl.getUniformLocation(prog, "uAtlas"), 0);
-  const uResLoc = gl.getUniformLocation(prog, "uRes");
-  const uColorLoc = gl.getUniformLocation(prog, "uColor");
+  const U = {
+    zoom: gl.getUniformLocation(prog, "uZoom"),
+    kappa: gl.getUniformLocation(prog, "uKappa"),
+    camZ: gl.getUniformLocation(prog, "uCamZ"),
+    focal: gl.getUniformLocation(prog, "uFocal"),
+    aspect: gl.getUniformLocation(prog, "uAspect"),
+    colour: gl.getUniformLocation(prog, "uColor"),
+  };
 
-  gl.enable(gl.BLEND);
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-
-  // --- the text box's state ------------------------------------------------
+  // --- the state -----------------------------------------------------------
   let text = "";
   let caret = 0;
+  let zoom = 1;
+  let curve = 0.0008; // a small, noticeable default
+  let scroll = 0; // first visible page row (for long text)
+  let dirty = true;
 
   window.addEventListener("keydown", (e) => {
+    let used = true;
     if (e.key === "Backspace") {
-      if (caret > 0) {
-        text = text.slice(0, caret - 1) + text.slice(caret);
-        caret--;
-      }
+      if (caret > 0) text = text.slice(0, --caret) + text.slice(caret + 1);
     } else if (e.key === "Delete") {
       text = text.slice(0, caret) + text.slice(caret + 1);
     } else if (e.key === "ArrowLeft") {
@@ -77,24 +105,57 @@ export async function run(canvas) {
     } else if (e.key === "End") {
       caret = text.length;
     } else if (e.key === "Enter") {
-      text = text.slice(0, caret) + "\n" + text.slice(caret);
-      caret++;
+      text = text.slice(0, caret) + "\n" + text.slice(++caret);
+    } else if (e.key === "=" || e.key === "+") {
+      zoom = Math.min(8, zoom * 1.12); // zoom in
+    } else if (e.key === "-" || e.key === "_") {
+      zoom = Math.max(0.15, zoom / 1.12); // zoom out
+    } else if (e.key === "[") {
+      setCurve(curve - CURVE_STEP);
+    } else if (e.key === "]") {
+      setCurve(curve + CURVE_STEP);
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      text = text.slice(0, caret) + e.key + text.slice(caret);
-      caret++;
+      text = text.slice(0, caret) + e.key + text.slice(++caret);
     } else {
-      return; // not a key we consume
+      used = false;
     }
-    e.preventDefault();
-    dirty = true; // the render loop will pick up the new text
+    if (used) {
+      e.preventDefault();
+      dirty = true;
+      updateHud();
+    }
   });
 
-  // One render loop redraws everything each frame: clearing, the text, and the
-  // caret when its blink is on. Drawing the whole frame every tick means we
-  // never depend on what the last frame left on the buffer (and the clear is
-  // implicit -- the browser clears because preserveDrawingBuffer is off).
-  let carry = new Float32Array(0); // the text quads, rebuilt only when text changes
-  let dirty = true;
+  // pinch to zoom; two-finger trackpad gestures arrive as wheel + ctrlKey
+  window.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      if (e.ctrlKey) {
+        zoom = Math.min(8, Math.max(0.15, zoom * Math.exp(-e.deltaY * 0.01)));
+      } else {
+        curve = Math.min(CURVE_MAX, Math.max(CURVE_MIN, curve + e.deltaY * 1e-6));
+      }
+      dirty = true;
+      updateHud();
+    },
+    { passive: false },
+  );
+
+  function setCurve(v) {
+    curve = Math.min(CURVE_MAX, Math.max(CURVE_MIN, +v.toFixed(6)));
+  }
+
+  function updateHud() {
+    const hud = document.querySelector("#hud");
+    if (hud) {
+      hud.textContent = `${text.length} chars · zoom ${zoom.toFixed(2)}x · curve ${(curve * 1000).toFixed(2)}`;
+    }
+  }
+
+  // --- render loop ---------------------------------------------------------
+  let carry = new Float32Array(0);
+  let carryKey = "";
 
   function render() {
     const w = Math.floor(innerWidth * dpr);
@@ -108,22 +169,31 @@ export async function run(canvas) {
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(prog);
     gl.bindVertexArray(vao);
-    gl.uniform2f(uResLoc, w, h);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
 
-    if (dirty) {
-      carry = layout(text, w, atlas);
+    // page-space quads (centred, unzoomed); rebuilt when the text changes
+    const key = text + "|" + w;
+    if (dirty || key !== carryKey) {
+      carry = layout(text, w, h, atlas);
+      carryKey = key;
       dirty = false;
     }
-    gl.uniform4fv(uColorLoc, COLOR_TEXT);
+
+    gl.uniform1f(U.zoom, zoom);
+    gl.uniform1f(U.kappa, Math.max(curve, KAPPA_FLOOR));
+    gl.uniform1f(U.camZ, camZFor(curve, w, w / h));
+    gl.uniform1f(U.focal, FOCAL);
+    gl.uniform1f(U.aspect, w / h);
+
+    gl.uniform4fv(U.colour, COLOR_TEXT);
     gl.bufferData(gl.ARRAY_BUFFER, carry, gl.DYNAMIC_DRAW);
     gl.drawArrays(gl.TRIANGLES, 0, carry.length / 4);
 
-    // caret: a solid block, blinking at ~2 Hz
+    // caret: a thin block at the current position, blinking at ~2 Hz
     if (Math.floor(performance.now() / 530) % 2 === 0) {
-      const p = caretPos(text, caret, w, atlas);
-      const q = quad(p.x, p.y + atlas.caretInset, atlas.caretW, atlas.fontPx, atlas.white);
-      gl.uniform4fv(uColorLoc, COLOR_CARET);
+      const p = caretPos(text, caret, w, h, atlas);
+      const q = quad(p.x, p.y, atlas.caretW, atlas.fontPx, atlas.white);
+      gl.uniform4fv(U.colour, COLOR_CARET);
       gl.bufferData(gl.ARRAY_BUFFER, q, gl.DYNAMIC_DRAW);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
@@ -133,17 +203,16 @@ export async function run(canvas) {
   }
 
   addEventListener("resize", () => (dirty = true));
+  updateHud();
   requestAnimationFrame(render);
 }
 
 // --- atlas ----------------------------------------------------------------
-// Rasterise every glyph once into one texture, and remember each cell's UV.
 function buildAtlas(gl, dpr) {
   const size = FONT_PX * dpr;
   const c = document.createElement("canvas").getContext("2d");
   c.font = `${size}px "Monofur Nerd Font"`;
-  const m = c.measureText("M");
-  const advance = Math.ceil(m.width) + 2; // monofur is monospaced
+  const advance = Math.ceil(c.measureText("M").width) + 2;
   const cellW = advance;
   const cellH = Math.ceil(size * LINE) + 2;
 
@@ -158,7 +227,7 @@ function buildAtlas(gl, dpr) {
   ctx.fillStyle = "#fff";
 
   const cells = new Map();
-  const topGap = Math.round(size * 0.12); // a little air above the glyph
+  const topGap = Math.round(size * 0.12);
   CHARS.forEach((ch, i) => {
     const cx = (i % cols) * cellW;
     const cy = Math.floor(i / cols) * cellH;
@@ -168,12 +237,10 @@ function buildAtlas(gl, dpr) {
       v0: cy / atlas.height,
       u1: (cx + cellW) / atlas.width,
       v1: (cy + cellH) / atlas.height,
-      w: cellW,
-      h: cellH,
     });
   });
 
-  // the last cell: a solid white block, used for the caret and any fill
+  // the last cell: a solid white block, for the caret
   const wi = CHARS.length;
   const wx = (wi % cols) * cellW;
   const wy = Math.floor(wi / cols) * cellH;
@@ -191,7 +258,6 @@ function buildAtlas(gl, dpr) {
     cells,
     fontPx: size,
     caretW: Math.max(1, Math.round(2 * dpr)),
-    caretInset: Math.round(size * 0.16),
     advance: cellW,
     lineH: cellH,
     white: {
@@ -199,18 +265,14 @@ function buildAtlas(gl, dpr) {
       v0: wy / atlas.height,
       u1: (wx + cellW) / atlas.width,
       v1: (wy + cellH) / atlas.height,
-      w: cellW,
-      h: cellH,
     },
   };
 }
 
-// one quad (6 verts of x,y,u,v) for a glyph cell placed at pen (x, y)
+// one quad (6 verts of x,y,u,v). Screen-top maps to v0; texImage2D already has
+// the image's top row at v=0, so no flip.
 function quad(x, y, w, h, cell) {
   const { u0, v0, u1, v1 } = cell;
-  // texImage2D already puts the image's top row at v=0, so screen-top maps to
-  // v0 (the cell's top) -- no extra flip. Adding one turned the glyphs upside
-  // down.
   const TL = [x, y, u0, v0];
   const TR = [x + w, y, u1, v0];
   const BL = [x, y + h, u0, v1];
@@ -218,11 +280,16 @@ function quad(x, y, w, h, cell) {
   return new Float32Array([...TL, ...BL, ...TR, ...TR, ...BL, ...BR]);
 }
 
-// lay the text out into a flat quad buffer; also tells us where the caret is
-function layout(text, widthPx, atlas) {
-  const pad = PAD * (widthPx / innerWidth); // PAD is in CSS px
+// Lay the text out in *page space*: pixels measured from the page's top-left,
+// which the shader re-centres before bending. Wraps at the canvas width.
+function layout(text, widthPx, heightPx, atlas) {
+  const pad = PAD * dprOf(widthPx);
   const { advance, lineH, cells } = atlas;
-  const out = [];
+  const quads = [];
+  // lay out from the page top-left, then re-centre on the canvas so the shader
+  // gets coordinates measured from the middle of the page
+  const cx = widthPx / 2;
+  const cy = heightPx / 2;
   let x = pad;
   let y = pad;
   for (const ch of text) {
@@ -232,19 +299,17 @@ function layout(text, widthPx, atlas) {
       continue;
     }
     if (x + advance > widthPx - pad) {
-      x = pad; // wrap
+      x = pad;
       y += lineH;
     }
-    const cell = cells.get(ch) || cells.get("?");
-    out.push(quad(x, y, advance, lineH, cell));
+    quads.push(quad(x - cx, y - cy, advance, lineH, cells.get(ch) || cells.get("?")));
     x += advance;
   }
-  return concat(out);
+  return concat(quads);
 }
 
-// the pixel position of the caret after `caret` characters
-function caretPos(text, caret, widthPx, atlas) {
-  const pad = PAD * (widthPx / innerWidth);
+function caretPos(text, caret, widthPx, heightPx, atlas) {
+  const pad = PAD * dprOf(widthPx);
   const { advance, lineH } = atlas;
   let x = pad;
   let y = pad;
@@ -263,7 +328,12 @@ function caretPos(text, caret, widthPx, atlas) {
     }
     i++;
   }
-  return { x, y };
+  return { x: x - widthPx / 2, y: y - heightPx / 2 };
+}
+
+// the layout works in device pixels; recover the dpr it was built at
+function dprOf(widthPx) {
+  return Math.min(devicePixelRatio || 1, 2);
 }
 
 function concat(quads) {
