@@ -1,0 +1,66 @@
+/* serialize.js - turn the set of text blocks into a plain object and back, so a
+ * document can be saved to a file and loaded again. Pure: no GL, no DOM, no
+ * file access -- the caller does the reading and writing.
+ *
+ * The format is deliberately small and versioned:
+ *
+ *   { "green": 1, "active": 0, "blocks": [
+ *       { "text": "...", "caret": 3, "ratio": 0.045, "origin": { "lon": .., "lat": .. } },
+ *       ...
+ *   ] }
+ *
+ * Load is forgiving: anything missing falls back to a default, and anything
+ * unrecognised is ignored, so a hand-edited or older file still opens.
+ */
+
+import { ORIGIN, RATIO, clampRatio, clampCaret } from "./text.js";
+import { createBuffers, createBlock } from "./buffers.js";
+
+export const FORMAT = 1;
+
+// booleans/finite numbers only; a NaN or a string where a number belongs must
+// not reach the geometry.
+const num = (v, fallback) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+
+export function toDoc(bufs) {
+  return {
+    green: FORMAT,
+    active: bufs.active,
+    blocks: bufs.blocks.map((b) => ({
+      text: typeof b.text === "string" ? b.text : "",
+      caret: b.caret,
+      ratio: b.ratio,
+      origin: { lon: b.origin.lon, lat: b.origin.lat },
+    })),
+  };
+}
+
+// rebuild a block set from a parsed object. Never throws on bad input; a file
+// that is not ours at all yields a single empty block.
+export function fromDoc(doc) {
+  if (!doc || typeof doc !== "object" || !Array.isArray(doc.blocks) || doc.blocks.length === 0) {
+    return createBuffers();
+  }
+  const bufs = createBuffers();
+  bufs.blocks = doc.blocks.map((raw) => {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const text = typeof r.text === "string" ? r.text : "";
+    const origin = r.origin && typeof r.origin === "object" ? r.origin : {};
+    const b = createBlock({ lon: num(origin.lon, ORIGIN.lon), lat: num(origin.lat, ORIGIN.lat) }, text);
+    b.ratio = clampRatio(num(r.ratio, RATIO.default));
+    b.caret = clampCaret(text, Math.round(num(r.caret, 0)));
+    return b;
+  });
+  bufs.active = Math.max(0, Math.min(Math.round(num(doc.active, 0)), bufs.blocks.length - 1));
+  return bufs;
+}
+
+// a round-trip through JSON, exactly as the file would store it
+export const toJSON = (bufs, space = 2) => JSON.stringify(toDoc(bufs), null, space);
+export const fromJSON = (text) => {
+  try {
+    return fromDoc(JSON.parse(text));
+  } catch {
+    return createBuffers(); // not JSON at all: start clean rather than throw
+  }
+};
