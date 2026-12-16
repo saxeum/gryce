@@ -166,9 +166,9 @@ test("turning the balloon ~180 degrees puts the text out of view", async () => {
 test("the far hemisphere really is not drawn: no text pixels after a half turn", async () => {
   await reset();
   await b.type("HELLO");
-  // hide the overlay chrome (hud, toolbar, toast): it is DOM text, not the
-  // balloon, and its bright pixels would be mistaken for drawn glyphs
-  await b.eval("for (const id of ['hud','bar','toast']) document.querySelector('#'+id).style.display='none'");
+  // hide the overlay chrome (hud, toast): it is DOM text, not the balloon,
+  // and its bright pixels would be mistaken for drawn glyphs
+  await b.eval("for (const id of ['hud','toast']) document.querySelector('#'+id).style.display='none'");
   const front = await brightPixels();
   assert.ok(front > 0, "text is drawn when facing us");
   for (let i = 0; i < 24; i++) await b.key("ArrowRight", { ctrl: true });
@@ -308,6 +308,8 @@ test("ctrl+click starts a new text block, and typing goes into it", async () => 
   assert.equal(after.active, 1, "and it is the active one");
   assert.equal(after.blocks[1].text, "", "starting empty");
   assert.ok(after.blocks[1].caret === 0, "caret at its start");
+  // a fresh block starts small: 0.5 degrees per glyph, as the hud reports
+  assert.ok(Math.abs((after.blocks[1].ratio * 180) / Math.PI - 0.5) < 1e-9, "starts at 0.5 deg/glyph");
 
   await b.type("second");
   const typed = await state();
@@ -350,12 +352,37 @@ test("a plain click selects the nearest block to edit", async () => {
   assert.equal(typed.blocks[1].text, "right", "second untouched");
 });
 
+test("double click zooms to the block and centres it", async () => {
+  await reset();
+  await settle();
+  // make a small block, then aim the camera away so the zoom change is real
+  const home = (await state()).blocks[0].origin;
+  await b.type("label");
+  await settle();
+  const before = await state();
+  const at = await projectPoint(home.lon + 3 * before.blocks[0].ratio, home.lat - before.blocks[0].ratio);
+  await b.dblclick(Math.round(at.x), Math.round(at.y));
+  await settle();
+  const after = await state();
+  assert.ok(after.view.camZoom > before.view.camZoom, "zoomed in on the block");
+  assert.equal(after.active, 0, "and selected the block it framed");
+  // centred on the block's middle, not its top-left origin: "label" is five
+  // glyphs wide and one line, so the middle sits half its width right of the origin
+  const b0 = after.blocks[0];
+  const midLon = b0.origin.lon + (5 * b0.ratio) / 2;
+  assert.ok(Math.abs(after.view.lon0 - midLon) < 1e-3, "camera settled on the block's middle");
+  assert.equal(after.view.following, false, "the ease finished, so nothing is still moving");
+});
+
 test("only the active block carries the caret; all blocks are drawn", async () => {
   await reset();
   await b.type("AAA");
   const one = await brightPixels();
   await b.click(300, 300, { ctrl: true });
   await b.type("BBBB");
+  // a fresh block starts small (0.5 deg/glyph), so grow it before counting ink;
+  // the point is that the *other* block is drawn too, not its size
+  for (let i = 0; i < 12; i++) await b.key("+", { ctrl: true });
   await frame();
   const two = await brightPixels();
   assert.ok(two > one, "more ink on the balloon with a second block");
@@ -500,7 +527,7 @@ test("the published doc is the whole document, ready to save", async () => {
   assert.ok(typeof doc.blocks[0].origin.lon === "number", "and its anchor");
 });
 
-test("the toolbar's save button writes the document, with a visible toast", async () => {
+test("ctrl+s writes the document to a file, with a visible toast", async () => {
   await reset();
   await b.eval(`(() => {
     window.__dl = null;
@@ -511,30 +538,12 @@ test("the toolbar's save button writes the document, with a visible toast", asyn
       return el;
     };
   })()`);
-  await b.type("toolbar save");
-  await b.eval("document.querySelector('#save').click()");
+  await b.type("saved via chord");
+  await b.key("s", { ctrl: true });
   await b.eval("new Promise(r => setTimeout(r, 80))");
-  assert.equal(await b.eval("window.__dl"), "green.json", "the button downloads the document");
+  assert.equal(await b.eval("window.__dl"), "green.json", "the chord downloads the document");
   assert.equal(await b.eval("document.querySelector('#toast').textContent"), "saved", "and says so");
   assert.ok(await b.eval("document.querySelector('#toast').hasAttribute('data-show')"), "the toast is shown");
-});
-
-test("the toolbar's open button drives the picker, and a chosen file loads", async () => {
-  await reset();
-  // the button only calls picker.click(), which a headless run cannot answer, so
-  // check the click reaches the picker and then feed the input directly.
-  await b.eval("window.__pickerClicks = 0; const p = document.querySelector('#pick'); const o = p.click.bind(p); p.click = () => { window.__pickerClicks++; };");
-  await b.eval("document.querySelector('#open').click()");
-  assert.equal(await b.eval("window.__pickerClicks"), 1, "the open button asks for a file");
-  const doc = { green: 1, active: 0, blocks: [{ text: "via toolbar", caret: 0, ratio: 0.03, origin: { lon: -0.4, lat: 0.1 } }] };
-  await b.eval(`(() => {
-    const f = new File([${JSON.stringify(JSON.stringify(doc))}], "green.json", { type: "application/json" });
-    const dt = new DataTransfer(); dt.items.add(f);
-    const input = document.querySelector("#pick"); input.files = dt.files;
-    input.dispatchEvent(new Event("change"));
-  })()`);
-  await b.eval("new Promise(r => setTimeout(r, 150))");
-  assert.equal((await state()).text, "via toolbar", "the picked file loaded");
 });
 
 test("loading a document replaces the block set", async () => {
@@ -577,9 +586,9 @@ async function gridPixels() {
 
 // count pixels bright enough to be text
 async function brightPixels() {
-  // The overlay chrome (hud, toolbar, toast) is DOM text, not the balloon; its
-  // bright pixels would be counted as drawn glyphs, so hide it first.
-  await b.eval("for (const id of ['hud','bar','toast']) { const el=document.querySelector('#'+id); if (el) el.style.display='none'; }");
+  // The overlay chrome (hud, toast) is DOM text, not the balloon; its bright
+  // pixels would be counted as drawn glyphs, so hide it first.
+  await b.eval("for (const id of ['hud','toast']) { const el=document.querySelector('#'+id); if (el) el.style.display='none'; }");
   const p = await b.pixels();
   let n = 0;
   for (let i = 0; i < p.data.length; i += 4) if (p.data[i + 1] > 140) n++;

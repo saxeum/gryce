@@ -28,7 +28,8 @@
  *   ctrl+shift+[ ]  scale that polar cap
  *   wheel / drag    turn the balloon
  *   click           edit the nearest text block, caret where you clicked
- *   ctrl+click      start a new text block anchored there
+ *   ctrl+click      start a new text block anchored there (starts small)
+ *   double click    zoom to the block under the pointer, centred
  *   Tab / shift+Tab cycle the text blocks
  *   ctrl+shift+r    reset the view      `   toggle the graticule
  *
@@ -56,7 +57,7 @@ import * as buffers from "./buffers.js";
 import * as serialize from "./serialize.js";
 import * as keymap from "./keymap.js";
 import * as polarClip from "./polarClip.js";
-import { screenToLonLat, isVisible } from "./sphere.js";
+import { screenToLonLat, isVisible, formatAngle } from "./sphere.js";
 
 const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
 const COLOR_CARET = [0.43, 0.88, 0.43, 1.0];
@@ -66,7 +67,7 @@ const COLOR_CLIP = [0.55, 0.75, 0.9, 1.0]; // the clipboard cap, so it reads as 
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 export async function run(canvas, ui = {}) {
-  const { picker, saveBtn, openBtn, toastEl } = ui;
+  const { picker, toastEl } = ui;
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
   if (!gl) throw new Error("no WebGL2 context");
 
@@ -367,6 +368,24 @@ export async function run(canvas, ui = {}) {
     canvas.releasePointerCapture(e.pointerId);
   });
 
+  // double click frames a block: aim at its middle and zoom so it fills a
+  // comfortable part of the view. The span framed is the larger of the block's
+  // width and height, so a tall block and a wide one both frame sensibly.
+  canvas.addEventListener("dblclick", (e) => {
+    const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
+    if (!ll) return;
+    const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
+    buffers.select(bufs, n.block, n.caret);
+    const b = bk();
+    const m = metricsFor(b);
+    const e2 = text.extent(b.text, m);
+    const c = text.center(b.text, m, b.origin);
+    view.aimAt(cam, c.lon, c.lat); // ease to the middle, not the caret
+    view.frameSpan(cam, Math.max(e2.width, e2.height));
+    dirty = true;
+    hud();
+  });
+
   // --- save / load ---------------------------------------------------------
   // Save writes the whole document (every block) to a JSON file; load reads one
   // back. The format is in serialize.js. Both are also on ctrl+s / ctrl+o.
@@ -391,12 +410,6 @@ export async function run(canvas, ui = {}) {
     };
     reader.readAsText(file);
   }
-
-  // The buttons call exactly what the chords call. ctrl+s / ctrl+o are the
-  // browser's own accelerators and a page cannot reliably cancel them, so the
-  // toolbar is how you save and open for real.
-  saveBtn?.addEventListener("click", () => save());
-  openBtn?.addEventListener("click", () => picker?.click());
 
   picker?.addEventListener("change", () => {
     const file = picker.files?.[0];
@@ -498,7 +511,7 @@ export async function run(canvas, ui = {}) {
     if (el) {
       el.textContent =
         `${bk().text.length} chars · ${buffers.count(bufs)} block${buffers.count(bufs) > 1 ? "s" : ""}` +
-        ` · ${Math.round((cam.lon0 * 180) / Math.PI)}°, ${Math.round((cam.lat0 * 180) / Math.PI)}°` +
+        ` · ${formatAngle(cam.lat0, "lat")} ${formatAngle(cam.lon0, "lon")}` +
         ` · cam ${cam.camZoom.toFixed(2)}x · ratio ${((bk().ratio * 180) / Math.PI).toFixed(2)}°/glyph · ${cam.grid ? "grid" : "no grid"}`;
     }
   }
