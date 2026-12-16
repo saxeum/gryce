@@ -1,8 +1,8 @@
 /* Unit tests for the set of text blocks. Pure: no GL, no DOM. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as b from "../buffers.js";
-import { metrics, ORIGIN, RATIO, GLYPH_DEG } from "../text.js";
+import * as b from "../src/renderer/buffers.js";
+import { metrics, ORIGIN, RATIO, GLYPH_DEG } from "../src/renderer/text.js";
 
 const m = metrics(0.05, 1.5);
 const metricsFor = () => m; // all blocks share one ratio in these tests

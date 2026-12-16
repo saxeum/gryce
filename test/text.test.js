@@ -2,7 +2,7 @@
  * the lon/lat each glyph lands on. Run: node --test test/ */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as t from "../text.js";
+import * as t from "../src/renderer/text.js";
 
 const m = t.metrics(0.05, 1.5); // advance 0.05 rad, line height 0.075 rad
 

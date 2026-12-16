@@ -1,6 +1,6 @@
 /* main.js - the Electron shell for gryce. It owns the window, the filesystem,
- * and the app:// scheme; the renderer it loads (gryce.html + gryce.js in this
- * same directory) is a plain WebGL2 app with no Electron in it.
+ * and the app:// scheme; the renderer it loads (src/renderer/index.html +
+ * gryce.js) is a plain WebGL2 app with no Electron in it.
  *
  * Two jobs, both things a sandboxed renderer cannot do itself:
  *
@@ -11,9 +11,9 @@
  *
  *   2. serving the app. The shaders are fetched by relative URL, and a bare
  *      file:// page cannot fetch its neighbours under Chromium's rules, so a
- *      custom "app://" scheme serves this directory from disk. Ordinary
- *      protocol work, not a security hole: no Node in the renderer, no remote
- *      content, one local directory.
+ *      custom "app://" scheme serves src/renderer/ from disk. Ordinary protocol
+ *      work, not a security hole: no Node in the renderer, no remote content,
+ *      one local directory.
  */
 import { app, BrowserWindow, ipcMain, protocol, net } from "electron";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
@@ -21,7 +21,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { safePath } from "./servePath.js";
 
-const HERE = dirname(fileURLToPath(import.meta.url)); // the app directory (the repo root)
+// This file's directory: src/main/. The renderer it serves lives in a sibling,
+// src/renderer/.
+const HERE = dirname(fileURLToPath(import.meta.url));
+const RENDERER = resolve(HERE, "../renderer");
 // The ":" file commands resolve inside this directory. Default: the working
 // directory the app was launched from.
 const FILE_ROOT = resolve(process.env.GRYCE_ROOT || process.cwd());
@@ -35,12 +38,12 @@ protocol.registerSchemesAsPrivileged([
 function registerAppProtocol() {
   protocol.handle("app", (req) => {
     const url = new URL(req.url);
-    // app://gryce/gryce.html -> HERE/gryce.html. The scheme's first component
+    // app://gryce/ -> src/renderer/index.html. The scheme's first component
     // ("gryce") lands in the host and is just a scheme label, not a directory,
-    // so only the path names the file; guarded so it cannot climb out of HERE
-    // (the same safePath rule as the file API).
+    // so only the path names the file; guarded so it cannot climb out of the
+    // renderer directory (the same safePath rule as the file API).
     const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
-    const full = safePath(rel || "gryce.html", HERE);
+    const full = safePath(rel || "index.html", RENDERER);
     if (!full) return new Response("forbidden", { status: 403 });
     return net.fetch(pathToFileURL(full).toString());
   });
@@ -83,13 +86,13 @@ function createWindow() {
     backgroundColor: "#050805",
     title: "gryce",
     webPreferences: {
-      preload: join(HERE, "preload.cjs"),
+      preload: join(HERE, "../preload/preload.cjs"),
       sandbox: true, // no Node in the renderer; the bridge is the only door
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
-  win.loadURL("app://gryce/gryce.html");
+  win.loadURL("app://gryce/");
   return win;
 }
 

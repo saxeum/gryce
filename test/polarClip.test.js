@@ -1,7 +1,7 @@
 /* Unit tests for the polar-clipboard layout. Pure geometry: no GL, no DOM. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as p from "../polarClip.js";
+import * as p from "../src/renderer/polarClip.js";
 
 // true angular distance between two lon/lat points, in radians
 const angDist = (a, b) =>

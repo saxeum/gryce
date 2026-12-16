@@ -1,9 +1,9 @@
 /* Unit tests for save/load. Pure: no files, no DOM. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as s from "../serialize.js";
-import * as b from "../buffers.js";
-import { ORIGIN, RATIO } from "../text.js";
+import * as s from "../src/renderer/serialize.js";
+import * as b from "../src/renderer/buffers.js";
+import { ORIGIN, RATIO } from "../src/renderer/text.js";
 
 function sample() {
   const bufs = b.createBuffers();

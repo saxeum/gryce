@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "description": "gryce editor - a text box painted on a balloon",
-  "main": "main.js",
+  "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test \"test/*.test.js\"",

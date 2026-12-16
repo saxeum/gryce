@@ -2,7 +2,7 @@
  * mirrors, so a sign error in either is caught here. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as s from "../sphere.js";
+import * as s from "../src/renderer/sphere.js";
 
 const near = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 const vnear = (a, b, eps = 1e-9) => a.every((v, i) => Math.abs(v - b[i]) < eps);

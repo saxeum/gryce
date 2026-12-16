@@ -1,7 +1,7 @@
 /* Unit tests for the modal keymap. Pure: mode + key in, action out. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as k from "../keymap.js";
+import * as k from "../src/renderer/keymap.js";
 
 test("insert mode: a printable key inserts itself", () => {
   assert.deepEqual(k.insertKey("a", {}).action, { insert: "a" });
