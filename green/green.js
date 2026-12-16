@@ -12,32 +12,55 @@
  * hemisphere and the silhouette is a circle. The far hemisphere is discarded
  * in the fragment shader, so nothing wraps around or shows through.
  *
- * Press ` to toggle a faint graticule (every 15 deg), which makes the curl of
- * the surface visible and shows where you are on the balloon.
+ * Two sizes matter and are deliberately independent:
+ *   ratio    - the glyph's angular size: font size relative to the balloon's
+ *              radius, in radians per glyph advance. ctrl +/- changes it.
+ *   camZoom  - how big the balloon is on screen. ctrl+wheel changes it; the
+ *              font:radius ratio is untouched, so text and balloon scale
+ *              together and the text does not change shape on the surface.
  *
  * Controls:
- *   click      put the caret at that point on the surface
- *   letters    type; Enter starts a new line
- *   drag       turn the balloon
- *   wheel      zoom
- *   arrows     turn the balloon (shift+arrow: half a screen)
- *   = / -      zoom
- *   r          reset view
- *   `          toggle the graticule
+ *   type        insert at the caret; Enter starts a new line
+ *   arrows      move the caret
+ *   ctrl+arrows rotate the balloon
+ *   ctrl+wheel  camera zoom (font:radius ratio held fixed)
+ *   ctrl +/-    font size relative to the balloon radius
+ *   click       put the caret at that point on the surface
+ *   drag        rotate the balloon
+ *   r           reset view
+ *   `           toggle the graticule
+ *
+ * No automatic word wrapping: a line runs as far as you type (rotate the
+ * balloon to follow it) and only Enter starts a new one.
  *
  * Font is Monofur Nerd Font, rasterised once into an atlas.
  */
 
-const FONT_PX = 20; // font size, CSS pixels
-const LINE = 1.5; // line height, as a multiple of the font size
+const FONT_PX = 20; // rasterisation size, CSS pixels
+const LINE = 1.5; // line height, as a multiple of the font advance
 const BASE_FRACTION = 0.42; // balloon radius as a fraction of the short side
 const STEP = (15 * Math.PI) / 180; // graticule spacing
-const SPAN = Math.PI / 2; // text wraps after 90 deg of longitude
-const LAT_TOP = 0.4; // latitude of the first line, radians (~23 deg)
+
+// the glyph's angular size, radians per advance. This *is* font:radius.
+const RATIO_DEFAULT = 0.045;
+const RATIO_MIN = 0.006;
+const RATIO_MAX = 0.35;
+const RATIO_FACTOR = 1.15; // per ctrl +/-
+
+// camera zoom: how large the balloon is drawn, ratio untouched
+const CAM_MIN = 0.3;
+const CAM_MAX = 20;
+const CAM_FACTOR = 1.15; // per ctrl+wheel notch
+
+const ROT_STEP = (7.5 * Math.PI) / 180; // per ctrl+arrow
+const LAT_LIMIT = (85 * Math.PI) / 180;
+
+const LAT_TOP = 0.35; // latitude of the first line, radians
+const LON_LEFT = -0.85; // longitude a line starts at, radians
 
 const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
 const COLOR_CARET = [0.43, 0.88, 0.43, 1.0];
-const COLOR_GRID = [0.16, 0.26, 0.18, 1.0];
+const COLOR_GRID = [0.14, 0.24, 0.16, 1.0];
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 const CHARS = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
@@ -52,7 +75,6 @@ export async function run(canvas) {
   const atlas = buildAtlas(gl, dpr);
   const prog = link(gl, ...(await shaders()));
 
-  // one interleaved format for everything: (lon, lat, u, v)
   const vbo = gl.createBuffer();
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
@@ -73,54 +95,55 @@ export async function run(canvas) {
     U[n] = gl.getUniformLocation(prog, "u" + n);
   }
 
-  // the balloon's screen radius (CSS px) at zoom 1, and the px-per-radian that
-  // implies; both depend on the window, so they are recomputed each resize
-  // uRadius is the balloon radius in px, so `scale` is that radius at zoom 1.
-  // advRad = advance/scale keeps the glyphs a fixed size in px whatever the
-  // balloon radius is.
-  let scale = 1; // balloon radius, CSS px, at zoom 1
-  const resize = () => {
-    scale = BASE_FRACTION * Math.min(innerWidth, innerHeight);
-  };
-  resize();
+  const gridBuf = buildGraticule();
 
   // --- state ---------------------------------------------------------------
   let text = "";
   let caret = 0;
   let lon0 = 0;
   let lat0 = 0;
-  let zoom = 1;
+  let ratio = RATIO_DEFAULT; // radians per glyph advance
+  let camZoom = 1;
   let grid = true;
   let dirty = true;
 
-  const gridBuf = buildGraticule(atlas);
+  // line height in radians, from the atlas proportions
+  const lineRad = () => ratio * (atlas.lineH / atlas.advance);
 
+  // --- keyboard ------------------------------------------------------------
   window.addEventListener("keydown", (e) => {
     let used = true;
-    if (e.key === "Backspace") {
+    if (e.ctrlKey && e.key.startsWith("Arrow")) {
+      rotateBy(e.key, ROT_STEP); // ctrl+arrows rotate the balloon
+    } else if (e.ctrlKey && (e.key === "=" || e.key === "+")) {
+      ratio = Math.min(RATIO_MAX, ratio * RATIO_FACTOR);
+    } else if (e.ctrlKey && (e.key === "-" || e.key === "_")) {
+      ratio = Math.max(RATIO_MIN, ratio / RATIO_FACTOR);
+    } else if (e.key === "Backspace") {
       if (caret > 0) text = text.slice(0, --caret) + text.slice(caret + 1);
     } else if (e.key === "Delete") {
       text = text.slice(0, caret) + text.slice(caret + 1);
     } else if (e.key === "Enter") {
       text = text.slice(0, caret) + "\n" + text.slice(++caret);
     } else if (e.key === "ArrowLeft") {
-      turn(-1, 0, e.shiftKey);
+      caret = Math.max(0, caret - 1);
     } else if (e.key === "ArrowRight") {
-      turn(1, 0, e.shiftKey);
+      caret = Math.min(text.length, caret + 1);
     } else if (e.key === "ArrowUp") {
-      turn(0, 1, e.shiftKey);
+      caret = moveLine(text, caret, -1);
     } else if (e.key === "ArrowDown") {
-      turn(0, -1, e.shiftKey);
-    } else if (e.key === "=" || e.key === "+") {
-      zoom = Math.min(16, zoom * 1.15);
-    } else if (e.key === "-" || e.key === "_") {
-      zoom = Math.max(0.4, zoom / 1.15);
+      caret = moveLine(text, caret, 1);
+    } else if (e.key === "Home") {
+      caret = lineStart(text, caret);
+    } else if (e.key === "End") {
+      caret = lineEnd(text, caret);
     } else if (e.key === "r") {
       lon0 = lat0 = 0;
-      zoom = 1;
+      camZoom = 1;
+      ratio = RATIO_DEFAULT;
     } else if (e.key === "`") {
       grid = !grid;
-    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    } else if (e.key.length === 1 && !e.metaKey && !e.altKey) {
       text = text.slice(0, caret) + e.key + text.slice(++caret);
     } else {
       used = false;
@@ -132,25 +155,24 @@ export async function run(canvas) {
     }
   });
 
+  // --- mouse ---------------------------------------------------------------
   window.addEventListener(
     "wheel",
     (e) => {
       e.preventDefault();
-      zoom = Math.min(16, Math.max(0.4, zoom * Math.exp(-e.deltaY * 0.0012)));
+      if (e.ctrlKey) {
+        // camera zoom: the ratio is untouched, so the whole balloon scales
+        camZoom = Math.min(CAM_MAX, Math.max(CAM_MIN, camZoom * Math.exp(-e.deltaY * 0.0015)));
+      } else {
+        // plain wheel turns the balloon, like scrolling a globe
+        lat0 = Math.max(-LAT_LIMIT, Math.min(LAT_LIMIT, lat0 + e.deltaY * 0.0008));
+      }
       dirty = true;
       hud();
     },
     { passive: false },
   );
 
-  // turn the balloon by a screen step; a "step" is a fraction of the radius
-  function turn(sx, sy, big) {
-    const radPerStep = (big ? 0.35 : 0.06) / zoom;
-    lon0 += sx * radPerStep;
-    lat0 = Math.max(-1.5, Math.min(1.5, lat0 + sy * radPerStep));
-  }
-
-  // --- drag: turn the balloon; a click without movement places the caret ----
   let drag = null;
   canvas.addEventListener("pointerdown", (e) => {
     drag = { x: e.clientX, y: e.clientY, moved: false };
@@ -161,9 +183,9 @@ export async function run(canvas) {
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
-    const radPerPx = 1 / (scale * zoom); // undo the projection zoom
+    const radPerPx = 1 / balloonRadiusPx();
     lon0 -= dx * radPerPx; // content follows the pointer
-    lat0 = Math.max(-1.5, Math.min(1.5, lat0 + dy * radPerPx));
+    lat0 = Math.max(-LAT_LIMIT, Math.min(LAT_LIMIT, lat0 + dy * radPerPx));
     drag.x = e.clientX;
     drag.y = e.clientY;
     dirty = true;
@@ -175,17 +197,27 @@ export async function run(canvas) {
     canvas.releasePointerCapture(e.pointerId);
   });
 
-  // map a click on the disc back to (lon, lat), then to the nearest caret slot
+  function rotateBy(key, step) {
+    if (key === "ArrowLeft") lon0 -= step;
+    else if (key === "ArrowRight") lon0 += step;
+    else if (key === "ArrowUp") lat0 = Math.min(LAT_LIMIT, lat0 + step);
+    else if (key === "ArrowDown") lat0 = Math.max(-LAT_LIMIT, lat0 - step);
+  }
+
+  // the balloon's radius on screen, device px
+  function balloonRadiusPx() {
+    return BASE_FRACTION * Math.min(canvas.width, canvas.height) * camZoom;
+  }
+
+  // map a click on the disc back to (lon, lat) and snap to the nearest caret
   function placeCaret(px, py) {
     const w = canvas.width;
     const h = canvas.height;
-    const R = scale * dpr * zoom;
-    const sx = (px - w / 2) / R; // view-space x on the unit sphere
+    const R = balloonRadiusPx();
+    const sx = (px - w / 2) / R;
     const sy = (h / 2 - py) / R;
-    const r2 = sx * sx + sy * sy;
-    if (r2 > 1) return; // outside the balloon
-    const sz = Math.sqrt(1 - r2);
-    // rotate view-space back to lat/lon
+    if (sx * sx + sy * sy > 1) return; // outside the balloon
+    const sz = Math.sqrt(1 - sx * sx - sy * sy);
     const cl0 = Math.cos(lat0);
     const f = [cl0 * Math.sin(lon0), Math.sin(lat0), cl0 * Math.cos(lon0)];
     const rr = [Math.cos(lon0), 0, -Math.sin(lon0)];
@@ -201,7 +233,7 @@ export async function run(canvas) {
     ];
     const lon = Math.atan2(n[0], n[2]);
     const lat = Math.asin(Math.max(-1, Math.min(1, n[1])));
-    caret = nearestCaret(text, lon, lat, atlas, dpr, scale, zoom);
+    caret = nearestCaret(text, lon, lat, ratio, lineRad());
     dirty = true;
     hud();
   }
@@ -209,7 +241,9 @@ export async function run(canvas) {
   function hud() {
     const el = document.querySelector("#hud");
     if (el) {
-      el.textContent = `${text.length} chars · ${Math.round((lon0 * 180) / Math.PI)}°, ${Math.round((lat0 * 180) / Math.PI)}° · zoom ${zoom.toFixed(2)}x · ${grid ? "grid on" : "grid off"}`;
+      el.textContent =
+        `${text.length} chars · ${Math.round((lon0 * 180) / Math.PI)}°, ${Math.round((lat0 * 180) / Math.PI)}°` +
+        ` · cam ${camZoom.toFixed(2)}x · ratio ${(ratio * 180 / Math.PI).toFixed(2)}°/glyph · ${grid ? "grid" : "no grid"}`;
     }
   }
 
@@ -231,26 +265,24 @@ export async function run(canvas) {
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
 
+    const lr = lineRad();
     gl.uniform1f(U.Lon0, lon0);
     gl.uniform1f(U.Lat0, lat0);
-    gl.uniform1f(U.Radius, scale * dpr);
-    gl.uniform1f(U.Zoom, zoom);
+    gl.uniform1f(U.Radius, BASE_FRACTION * Math.min(w, h));
+    gl.uniform1f(U.Zoom, camZoom);
     gl.uniform2f(U.Res, w, h);
 
-    // faint graticule, under the text
     if (grid) {
-      gl.uniform1f(U.Solid, 1); // ignore the atlas: draw opaque lines
-      gl.uniform1f(U.Fade, 1); // fade towards the limb
+      gl.uniform1f(U.Solid, 1);
+      gl.uniform1f(U.Fade, 1);
       gl.uniform4fv(U.Color, COLOR_GRID);
       gl.bufferData(gl.ARRAY_BUFFER, gridBuf, gl.STATIC_DRAW);
       gl.drawArrays(gl.TRIANGLES, 0, gridBuf.length / 4);
     }
 
-    const advRad = atlas.advance / dpr / (scale * zoom || 1); // glyph advance
-    const lineRad = atlas.lineH / dpr / (scale * zoom || 1); // line height
-    const key = text + "|" + w + "|" + h + "|" + advRad.toFixed(9);
+    const key = `${text}|${ratio}`;
     if (dirty || key !== carryKey) {
-      textBuf = layout(text, atlas, advRad, lineRad, dpr);
+      textBuf = layout(text, atlas, ratio, lr);
       carryKey = key;
       dirty = false;
     }
@@ -261,10 +293,9 @@ export async function run(canvas) {
     gl.bufferData(gl.ARRAY_BUFFER, textBuf, gl.DYNAMIC_DRAW);
     gl.drawArrays(gl.TRIANGLES, 0, textBuf.length / 4);
 
-    // caret: a small solid block, blinking
     if (Math.floor(performance.now() / 530) % 2 === 0) {
-      const c = caretLonLat(text, caret, atlas, dpr, advRad, lineRad);
-      const q = quad(c.lon, c.lat, advRad, lineRad, atlas.white);
+      const c = caretLonLat(text, caret, ratio, lr);
+      const q = quad(c.lon, c.lat, ratio * 0.12, lr * 0.85, atlas.white);
       gl.uniform1f(U.Solid, 1);
       gl.uniform1f(U.Fade, 1);
       gl.uniform4fv(U.Color, COLOR_CARET);
@@ -276,98 +307,94 @@ export async function run(canvas) {
     requestAnimationFrame(render);
   }
 
-  addEventListener("resize", () => {
-    resize();
-    dirty = true;
-  });
+  addEventListener("resize", () => (dirty = true));
   hud();
   requestAnimationFrame(render);
 }
 
-// --- text layout in lon/lat ------------------------------------------------
-// Walk the string, wrapping at a longitude band, and emit a quad per glyph.
-function layout(text, atlas, advRad, lineRad, dpr) {
-  const quads = [];
-  const span = SPAN;
-  let lon = -span / 2;
-  let lat = LAT_TOP;
-  for (const ch of text) {
-    if (ch === "\n") {
-      lon = -span / 2;
-      lat -= lineRad;
-      continue;
-    }
-    if (lon + advRad > span / 2) {
-      lon = -span / 2;
-      lat -= lineRad;
-    }
-    quads.push(quad(lon, lat, advRad, lineRad, atlas.cells.get(ch) || atlas.cells.get("?")));
-    lon += advRad;
+// --- caret helpers --------------------------------------------------------
+// caret index -> line and column (lines are split on '\n'; no wrapping)
+function lineCol(text, caret) {
+  let line = 0;
+  let col = 0;
+  for (let i = 0; i < caret && i < text.length; i++) {
+    if (text[i] === "\n") {
+      line++;
+      col = 0;
+    } else col++;
   }
-  return concat(quads);
+  return { line, col };
 }
 
-// the (lon, lat) of a caret position: the top-left of slot `caret`
-function caretLonLat(text, caret, atlas, dpr, advRad, lineRad) {
-  const span = SPAN;
-  let lon = -span / 2;
-  let lat = LAT_TOP;
-  let i = 0;
-  for (const ch of text) {
-    if (i === caret) break;
-    if (ch === "\n") {
-      lon = -span / 2;
-      lat -= lineRad;
-    } else {
-      if (lon + advRad > span / 2) {
-        lon = -span / 2;
-        lat -= lineRad;
-      }
-      lon += advRad;
-    }
-    i++;
+function lineBounds(text) {
+  const bounds = [{ start: 0, len: 0 }];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\n") bounds.push({ start: i + 1, len: 0 });
+    else bounds[bounds.length - 1].len++;
   }
-  return { lon, lat };
+  return bounds;
 }
 
-// nearest caret index to a clicked (lon, lat)
-function nearestCaret(text, lon, lat, atlas, dpr, scale, zoom) {
-  const span = SPAN;
-  const adv = atlas.advance / dpr / (scale * zoom);
-  const lh = atlas.lineH / dpr / (scale * zoom);
+function moveLine(text, caret, dir) {
+  const { line, col } = lineCol(text, caret);
+  const bounds = lineBounds(text);
+  const target = line + dir;
+  if (target < 0 || target >= bounds.length) return caret;
+  return bounds[target].start + Math.min(col, bounds[target].len);
+}
+
+const lineStart = (text, caret) => lineBounds(text)[lineCol(text, caret).line].start;
+const lineEnd = (text, caret) => {
+  const b = lineBounds(text)[lineCol(text, caret).line];
+  return b.start + b.len;
+};
+
+// caret index -> (lon, lat) on the balloon
+function caretLonLat(text, caret, ratio, lr) {
+  const { line, col } = lineCol(text, caret);
+  return { lon: LON_LEFT + col * ratio, lat: LAT_TOP - line * lr };
+}
+
+// nearest caret index to a clicked (lon, lat); longitude scaled by cos(lat)
+function nearestCaret(text, lon, lat, ratio, lr) {
   let best = 0;
   let bestD = Infinity;
-  let x = -span / 2;
-  let y = LAT_TOP;
   for (let i = 0; i <= text.length; i++) {
-    const d = (x - lon) ** 2 + (y - lat) ** 2;
+    const p = caretLonLat(text, i, ratio, lr);
+    const dl = (p.lon - lon) * Math.cos(lat);
+    const db = p.lat - lat;
+    const d = dl * dl + db * db;
     if (d < bestD) {
       bestD = d;
       best = i;
-    }
-    if (i < text.length) {
-      if (text[i] === "\n") {
-        x = -span / 2;
-        y -= lh;
-      } else {
-        if (x + adv > span / 2) {
-          x = -span / 2;
-          y -= lh;
-        }
-        x += adv;
-      }
     }
   }
   return best;
 }
 
+// --- text layout in lon/lat ------------------------------------------------
+// No wrapping: a line runs on in longitude until a '\n', which drops one line.
+function layout(text, atlas, ratio, lr) {
+  const quads = [];
+  let lon = LON_LEFT;
+  let lat = LAT_TOP;
+  for (const ch of text) {
+    if (ch === "\n") {
+      lon = LON_LEFT;
+      lat -= lr;
+      continue;
+    }
+    quads.push(quad(lon, lat, ratio, lr, atlas.cells.get(ch) || atlas.cells.get("?")));
+    lon += ratio;
+  }
+  return concat(quads);
+}
+
 // --- graticule -------------------------------------------------------------
-// Latitude circles and meridians every STEP, as thin quad strips in lon/lat.
-function buildGraticule(atlas) {
-  const half = STEP * 0.04; // half-thickness of a line, in radians
+function buildGraticule() {
+  const half = STEP * 0.03; // half-thickness, radians
   const seg = 160;
   const strips = [];
-  // latitude circles
   for (let latD = -75; latD <= 75; latD += 15) {
     const lat = (latD * Math.PI) / 180;
     for (let i = 0; i < seg; i++) {
@@ -376,7 +403,6 @@ function buildGraticule(atlas) {
       strips.push(rung(a, lat, b, lat, half));
     }
   }
-  // meridians
   for (let lonD = -180; lonD < 180; lonD += 15) {
     const lon = (lonD * Math.PI) / 180;
     for (let i = 0; i < seg; i++) {
@@ -388,22 +414,18 @@ function buildGraticule(atlas) {
   return concat(strips);
 }
 
-// a thin quad between two lon/lat points, using the atlas' solid white cell
 function rung(lonA, latA, lonB, latB, half) {
   const dx = lonB - lonA;
   const dy = latB - latA;
   const len = Math.hypot(dx, dy) || 1;
-  const nx = (-dy / len) * half; // perpendicular offset, so the line has width
+  const nx = (-dy / len) * half;
   const ny = (dx / len) * half;
   return quad2(lonA - nx, latA - ny, lonA + nx, latA + ny, lonB - nx, latB - ny, lonB + nx, latB + ny);
 }
 
 // --- geometry --------------------------------------------------------------
-// One glyph quad (6 verts of lon,lat,u,v). Screen-top maps to v0: texImage2D
-// already puts the image's top row at v=0.
 function quad(lon, lat, w, h, cell) {
   const { u0, v0, u1, v1 } = cell;
-  // lat decreases downwards on screen, so the cell's top edge is at `lat`
   const a = [lon, lat, u0, v0];
   const b = [lon + w, lat, u1, v0];
   const c = [lon, lat - h, u0, v1];
@@ -412,11 +434,10 @@ function quad(lon, lat, w, h, cell) {
 }
 
 function quad2(x0, y0, x1, y1, x2, y2, x3, y3) {
-  const cell = { u0: 0, v0: 0, u1: 1, v1: 1 };
-  const a = [x0, y0, cell.u0, cell.v0];
-  const b = [x1, y1, cell.u1, cell.v0];
-  const c = [x2, y2, cell.u0, cell.v1];
-  const d = [x3, y3, cell.u1, cell.v1];
+  const a = [x0, y0, 0, 0];
+  const b = [x1, y1, 1, 0];
+  const c = [x2, y2, 0, 1];
+  const d = [x3, y3, 1, 1];
   return new Float32Array([...a, ...c, ...b, ...b, ...c, ...d]);
 }
 
@@ -479,7 +500,6 @@ function buildAtlas(gl, dpr) {
   return {
     cells,
     fontPx: size,
-    caretW: Math.max(1, Math.round(2 * dpr)),
     advance: cellW,
     lineH: cellH,
     white: {
