@@ -9,24 +9,40 @@
  * the front hemisphere and the silhouette is a circle. The far hemisphere is
  * discarded in the fragment shader.
  *
- * Two sizes are independent: `ratio` is the glyph's angular size (font size /
- * balloon radius, changed with ctrl +/-), and `camZoom` is how large the
- * balloon is drawn (ctrl+wheel). Camera zoom leaves `ratio` alone, so the text
- * keeps its proportions on the surface.
+ * Two sizes are independent: each block's `ratio` is its glyphs' angular size
+ * (font size / balloon radius, changed with ctrl +/- for the active block
+ * only), and `camZoom` is how large the balloon is drawn (ctrl+wheel). Camera
+ * zoom leaves `ratio` alone, so the text keeps its proportions on the surface.
  *
- * Controls:
- *   type            insert at the caret; Enter starts a new line
- *   arrows          move the caret
+ * The editing keys are modal, helix-style. We start in *insert* so the canvas
+ * types as you go; Escape drops to *normal* for the motions. The keymap is in
+ * keymap.js; this file only runs the actions it names.
+ *
+ * Controls (both modes):
+ *   ctrl+s / ctrl+o save / open a document (JSON file)
+ *   ctrl+c / ctrl+x / ctrl+v   copy / cut / paste via the system clipboard
  *   ctrl+arrows     rotate the balloon
  *   ctrl+wheel      camera zoom (font:radius held fixed)
  *   ctrl +/-        font scale of the active block (per block, not global)
- *   wheel           turn the balloon
- *   drag            rotate the balloon
+ *   ctrl+shift+p    show the clipboard wound around the north pole
+ *   ctrl+shift+[ ]  scale that polar cap
+ *   wheel / drag    turn the balloon
  *   click           edit the nearest text block, caret where you clicked
  *   ctrl+click      start a new text block anchored there
  *   Tab / shift+Tab cycle the text blocks
- *   Escape          take back an empty block, or move to the previous one
  *   ctrl+shift+r    reset the view      `   toggle the graticule
+ *
+ * Insert mode:
+ *   type            insert at the caret; Enter starts a new line
+ *   arrows / Home / End   move the caret
+ *   Escape          go to normal mode
+ *
+ * Normal mode (helix):
+ *   h j k l         move     w / b / e   word motions
+ *   0 $ gg G        line / text starts and ends
+ *   i a I A         insert   o / O       open a line below / above
+ *   x X             delete   y / p       yank / paste
+ *   Escape          take back an empty block, or move to the previous one
  *
  * There can be more than one block of text on the balloon. The one being edited
  * is bright and carries the caret; the others are dimmed.

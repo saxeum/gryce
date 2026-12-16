@@ -21,26 +21,63 @@ make dev        # from the repo root, or any static server over this directory
 
 ## Controls
 
+The editing keys are **modal**, as helix's are. The canvas opens in *insert*
+mode, so you type straight away; `Escape` drops to *normal* mode, where the
+motions and operators live. `i` (and friends) return to insert.
+
+### Insert mode
+
 | input | action |
 | --- | --- |
-| type | insert at the caret; Enter starts a new line |
-| arrows | move the caret (up/down by line) |
+| type | insert at the caret |
+| Enter | start a new line |
+| arrows / Home / End | move the caret (up/down by line) |
+| Escape | go to normal mode |
+| ctrl + `s` / `o` | save / open a document |
+| ctrl + `c` / `x` / `v` | copy / cut / paste |
+
+### Normal mode (helix)
+
+| input | action |
+| --- | --- |
+| `h` `j` `k` `l` | move left / down / up / right |
+| `w` `b` `e` | next word / previous word / end of word |
+| `0` `$` | line start / line end |
+| `gg` `G` | start / end of the whole text |
+| `i` `a` `I` `A` | insert before / after the caret, at line start / end |
+| `o` `O` | open a line below / above and insert |
+| `x` `X` | delete the character under / before the caret |
+| `y` `p` | yank the block to the clipboard / paste at the caret |
+| Escape | take back an empty block, or move to the previous one |
+
+### Both modes
+
+| input | action |
+| --- | --- |
 | ctrl + arrows | rotate the balloon |
 | drag | rotate the balloon |
 | wheel | turn the balloon |
 | ctrl + wheel | camera zoom |
-| ctrl + `+` / `-` | font size relative to the balloon radius |
+| ctrl + `+` / `-` | font scale of the active block |
+| ctrl + shift + `p` | show the clipboard around the north pole |
+| ctrl + shift + `[` / `]` | scale that polar cap |
+| ctrl + `s` / `o` | save / open a document |
 | click | edit the nearest text block, caret where you clicked |
 | ctrl + click | start a new text block anchored there |
 | Tab / shift+Tab | cycle text blocks |
-| Escape | take back an empty block, or move to the previous |
-| ctrl + shift + `r` | reset the view |
+| ctrl + shift + `r` | reset the view (and every block's font scale) |
 | `` ` `` | toggle the graticule |
+
+A document saves as JSON: every block's text, caret, font scale and anchor,
+plus which block is active. `ctrl+s` downloads it, `ctrl+o` opens one back;
+the format is in `serialize.js` and load is forgiving, so a hand-edited file
+still opens.
 
 Two sizes are independent. `ratio` is the glyph's angular size -- font size
 relative to the balloon radius, in radians per advance -- and `camZoom` is how
 large the balloon is drawn. Camera zoom leaves `ratio` alone, so the text keeps
-its proportions on the surface as you zoom; only ctrl +/- changes the ratio.
+its proportions on the surface as you zoom; only ctrl +/- changes the ratio, and
+it changes it for the active block only: each block carries its own font scale.
 
 There is no word wrapping by design: a line runs on in longitude. The camera
 follows the insertion point -- typing past the edge of the view eases the
@@ -51,15 +88,25 @@ camera never fights your hand; the next edit resumes it.
 There can be more than one text block on the balloon. ctrl+click drops a new
 one anchored wherever you clicked; a plain click edits the block nearest the
 point, with the caret placed there. The block being edited is bright and carries
-the caret; the rest are dimmed. Tab cycles them, and Escape takes back an empty
-block you just made.
+the caret; the rest are dimmed. Tab cycles them, and Escape (in normal mode)
+takes back an empty block you just made. Each block keeps its own font scale.
+
+`ctrl+shift+p` shows the clipboard wound around the north pole, scaled down:
+each line of the yanked text becomes a parallel of latitude, and the cap shrinks
+toward the pole so a long clipboard stays a small patch. It is laid out in
+`polarClip.js` and drawn through the same glyph path as text, so it is hidden
+round the back of the balloon like everything else. `ctrl+shift+[` / `]` change
+its scale.
 
 ## Layout
 
 | file | what it is |
 | --- | --- |
 | `sphere.js` | lon/lat <-> screen geometry. Pure. The shader mirrors `project`. |
-| `text.js` | a block's string, its caret, and where each glyph lands. Pure. |
+| `text.js` | a block's string, its caret, word motions, and where each glyph lands. Pure. |
+| `keymap.js` | the modal keymap: mode + key -> action. Pure. |
+| `serialize.js` | the save/load format: the block set <-> a plain object. Pure. |
+| `polarClip.js` | the clipboard laid out around the north pole. Pure. |
 | `buffers.js` | the set of text blocks: which is active, which is nearest. Pure. |
 | `view.js` | the camera and every control, as pure state transitions. |
 | `geometry.js` | model -> vertex buffers (glyph quads, graticule). Pure. |
@@ -69,8 +116,8 @@ block you just made.
 ## Tests
 
 ```
-npm test              # 61 unit tests of the pure modules; no browser
-npm run test:headless # 22 integration tests driving the real app in chromium
+npm test              # 100 unit tests of the pure modules; no browser
+npm run test:headless # 31 integration tests driving the real app in chromium
 npm run test:all
 ```
 
@@ -80,4 +127,6 @@ the DevTools protocol, using only Node built-ins (no puppeteer/playwright), via
 runs them. The app publishes `globalThis.greenState` on every input, so the
 tests read the same numbers the renderer used, and they sample the real
 composited pixels (`Page.captureScreenshot`) to check what actually reaches the
-screen.
+screen. Headless chromium refuses the real clipboard API, so copy/paste are
+driven through the same `navigator.clipboard` calls with a controllable
+stand-in behind them (`stubClipboard`); a real browser needs no such trick.
