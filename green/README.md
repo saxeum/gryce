@@ -89,10 +89,12 @@ text is the same apparent size it would be at any other ratio, not tiny. A
 ctrl+click block starts at the same standard scale, so a fresh block and a fresh
 session look alike.
 
-The ratio floor is deliberately low (0.086 deg/glyph): on-screen size is
+The ratio floor is deliberately low (0.029 deg/glyph): on-screen size is
 `ratio * radiusPx`, and `radiusPx` grows with `camZoom`, so a ratio too small to
 read at zoom 1 is legible once you zoom in. What the floor really caps is how
-many glyphs fit round the balloon -- about 4200.
+many glyphs fit round the balloon -- about 12,500 -- and the physical limit is
+smearing, when the on-screen advance falls below a pixel; the floor sits well
+above it, still drawing a few px per glyph at max zoom.
 
 There is no word wrapping by design: a line runs on in longitude. The camera
 follows the insertion point -- typing past the edge of the view eases the

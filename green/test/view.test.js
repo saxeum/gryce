@@ -161,9 +161,14 @@ test("the ratio floor lets the font go much smaller than the default", () => {
   // camera in, and many small glyphs is the point (text wrapped round the
   // planet). Guard against it creeping back up to a coarse floor.
   assert.ok(RATIO.min < RATIO.default, "the floor is below the default");
-  assert.ok(RATIO.min <= 0.002, "and below 0.002 rad, so the font can get properly tiny");
+  assert.ok(RATIO.min <= 0.0005, "and below 0.0005 rad (0.029 deg/glyph), properly tiny");
   // the number of glyphs round a full ring, which is what the floor really caps
-  assert.ok(2 * Math.PI / RATIO.min > 3000, "thousands of glyphs fit round the balloon");
+  assert.ok(2 * Math.PI / RATIO.min > 12000, "over twelve thousand glyphs fit round the balloon");
+  // and it must still resolve: at max zoom in a small window the floor draws
+  // several px per glyph, not a smear of sub-pixel advance
+  const smallestWindow = 400;
+  const advancePx = RATIO.min * v.BASE_FRACTION * smallestWindow * v.LIMITS.camMax;
+  assert.ok(advancePx > 3, `the floor still draws ${advancePx.toFixed(1)} px/glyph at max zoom`);
 });
 
 test("stepping down from the default reaches the floor and stops there", () => {

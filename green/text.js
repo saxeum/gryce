@@ -26,10 +26,12 @@ export const GLYPH_DEG = 0.5;
 // radiusPx grows with the camera zoom (up to LIMITS.camMax), so a ratio too
 // small to read at zoom 1 is perfectly legible once you zoom in. What the floor
 // really limits is how many glyphs fit round the balloon: 2*pi/ratio, so the
-// default fills ~720 and the floor fills ~4190 -- a whole long text wrapped
-// around the planet. At max zoom the floor still draws ~9 px glyphs.
+// default fills ~720 and the floor fills ~12566 -- a whole long text wrapped
+// around the planet. The physical limit is smearing, when the on-screen advance
+// falls below a pixel, and at max zoom in a 700px window that is ratio ~0.00009;
+// the floor sits well above it, drawing ~6 px glyphs there.
 export const RATIO = {
-  min: 0.0015,
+  min: 0.0005,
   max: 0.35,
   default: (GLYPH_DEG * Math.PI) / 180,
   factor: 1.15,
