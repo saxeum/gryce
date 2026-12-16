@@ -31,7 +31,7 @@ make dev        # from the repo root, or any static server over this directory
 | ctrl + wheel | camera zoom |
 | ctrl + `+` / `-` | font size relative to the balloon radius |
 | click | put the caret at that point on the surface |
-| `r` | reset the view |
+| ctrl + shift + `r` | reset the view |
 | `` ` `` | toggle the graticule |
 
 Two sizes are independent. `ratio` is the glyph's angular size -- font size
@@ -39,8 +39,11 @@ relative to the balloon radius, in radians per advance -- and `camZoom` is how
 large the balloon is drawn. Camera zoom leaves `ratio` alone, so the text keeps
 its proportions on the surface as you zoom; only ctrl +/- changes the ratio.
 
-There is no word wrapping by design: a line runs on in longitude and you rotate
-the balloon to follow it.
+There is no word wrapping by design: a line runs on in longitude. The camera
+follows the insertion point -- typing past the edge of the view eases the
+balloon round so the caret stays in view, rather than walking off the far side.
+Any manual rotation (drag, ctrl+arrows, wheel) releases the follow, so the
+camera never fights your hand; the next edit resumes it.
 
 ## Layout
 
@@ -56,8 +59,8 @@ the balloon to follow it.
 ## Tests
 
 ```
-npm test              # 45 unit tests of the pure modules; no browser
-npm run test:headless # 12 integration tests driving the real app in chromium
+npm test              # 51 unit tests of the pure modules; no browser
+npm run test:headless # 17 integration tests driving the real app in chromium
 npm run test:all
 ```
 

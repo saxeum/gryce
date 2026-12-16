@@ -17,6 +17,16 @@ let b;
 // current; `frame` is only needed before sampling pixels.
 const frame = () => b.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
 const state = () => b.eval("greenState");
+// wait for the camera ease to settle, so a later assertion sees a still view.
+// Headless rAF fires rapidly with a small dt, so this polls rather than
+// counting frames.
+async function settle(cap = 400) {
+  for (let i = 0; i < cap; i++) {
+    if (!(await state()).view.following) return;
+    await b.eval("new Promise(r => requestAnimationFrame(r))");
+  }
+  throw new Error("camera never settled");
+}
 
 before(async () => {
   b = await launch();
@@ -32,12 +42,14 @@ const deg = (r) => (r * 180) / Math.PI;
 // clear the text by driving real Backspace keys, then reset the view. Tests
 // share one page, so each must start from a known editor state.
 async function reset() {
-  for (let i = 0; i < 200; i++) {
-    const s = await state();
-    if (!s.text) break;
-    await b.key("Backspace");
-  }
-  await b.key("r");
+  // clear the text, then reset the view with the chord (a bare r is a letter).
+  // Push the caret to the end first: a backspace deletes to the left of the
+  // caret, and an earlier test may have left the caret mid-text.
+  const { text } = await state();
+  for (let i = 0; i < text.length; i++) await b.key("ArrowRight");
+  for (let i = 0; i < text.length; i++) await b.key("Backspace");
+  await b.key("r", { ctrl: true, shift: true });
+  await frame();
 }
 
 test("the app boots and publishes state", async () => {
@@ -154,15 +166,21 @@ test("clicking on the surface moves the caret there", async () => {
   assert.ok(s1.caret > 0 && s1.caret < 8, `caret snapped near the click (got ${s1.caret})`);
 });
 
-test("r resets the view", async () => {
+test("ctrl+shift+r resets the view", async () => {
   await b.type("wow");
   await b.key("ArrowRight", { ctrl: true });
   await b.wheel(-300, { ctrl: true });
   await b.key("+", { ctrl: true });
-  await b.key("r");
+  await b.key("r", { ctrl: true, shift: true });
   const s = await state();
   assert.equal(s.view.camZoom, 1, "camera reset");
   assert.equal(s.view.ratio, 0.045, "ratio reset");
+});
+
+test("a bare r types an r (it is not a reset)", async () => {
+  await reset();
+  await b.key("r");
+  assert.equal((await state()).text, "r", "plain r is just a letter");
 });
 
 test("the graticule is drawn, and toggles off", async () => {
@@ -175,6 +193,75 @@ test("the graticule is drawn, and toggles off", async () => {
   const off = await gridPixels();
   assert.ok(off < on / 5, `graticule mostly gone when off (${off} vs ${on})`);
 });
+
+test("the camera follows the caret: a long line stays in view", async () => {
+  await reset();
+  // type well past a quarter turn, which without following would walk the caret
+  // around to the far side of the balloon
+  await b.type("abcdefghijklmnopqrstuvwxyz0123456789");
+  await settle();
+  const s = await state();
+  assert.ok(s.caretVisible, "the caret is still on the front hemisphere");
+  assert.ok(Math.abs(s.view.lon0 - s.view.aimLon) < 1e-4, "camera landed on its aim");
+});
+
+test("the view eases towards the caret rather than snapping", async () => {
+  await reset();
+  await b.type("abcdefghijklmnopqrstuvwxyz");
+  const mid = await state(); // captured right after typing, mid-ease
+  assert.ok(mid.view.following, "still easing just after the last keystroke");
+  assert.ok(Math.abs(mid.view.lon0 - mid.view.aimLon) > 1e-4, "not there yet");
+  await settle();
+  const settled = await state();
+  assert.ok(!settled.view.following, "settled");
+  assert.ok(Math.abs(settled.view.lon0 - settled.view.aimLon) < 1e-4, "landed on the aim");
+});
+
+test("a manual rotation releases the follow (the camera does not fight the hand)", async () => {
+  await reset();
+  await b.type("some text here");
+  await settle();
+  await b.key("ArrowRight", { ctrl: true }); // turn the balloon by hand
+  await frame();
+  const turned = await state();
+  assert.equal(turned.view.following, false, "follow released");
+  await frame();
+  const later = await state();
+  assert.equal(later.view.lon0, turned.view.lon0, "view stayed where the hand put it");
+});
+
+test("clicking places the caret and the camera follows it there", async () => {
+  await reset();
+  // a line long enough that its two ends are well apart on the balloon
+  await b.type("abcdefghijklmnopqrstuvwxyz0123456789");
+  await settle();
+  const start = await state();
+  // click on the first glyph, near the left, then let the camera follow back
+  const g = start.glyphs[0];
+  const pt = await projectToScreen(g);
+  await b.click(Math.round(pt.x), Math.round(pt.y));
+  const clicked = await state();
+  assert.ok(clicked.caret < 3, `caret snapped to the start (got ${clicked.caret})`);
+  await settle();
+  const settled = await state();
+  assert.ok(Math.abs(settled.view.lon0 - settled.caretAt.lon) < 1e-4, "camera followed to the click");
+});
+
+// project a {lon, lat} to screen px using the app's live view
+async function projectToScreen(p) {
+  return b.eval(`(() => {
+    const s = greenState, v = s.view;
+    const cl0 = Math.cos(v.lat0);
+    const f = [cl0*Math.sin(v.lon0), Math.sin(v.lat0), cl0*Math.cos(v.lon0)];
+    const right = [Math.cos(v.lon0), 0, -Math.sin(v.lon0)];
+    const up = [f[1]*right[2]-f[2]*right[1], f[2]*right[0]-f[0]*right[2], f[0]*right[1]-f[1]*right[0]];
+    const cl = Math.cos(${p.lat});
+    const n = [cl*Math.sin(${p.lon}), Math.sin(${p.lat}), cl*Math.cos(${p.lon})];
+    const px = n[0]*right[0]+n[1]*right[1]+n[2]*right[2];
+    const py = n[0]*up[0]+n[1]*up[1]+n[2]*up[2];
+    return { x: s.w/2 + px*s.radiusPx, y: s.h/2 - py*s.radiusPx };
+  })()`);
+}
 
 // count pixels brighter than the background but dimmer than the text: the grid
 async function gridPixels() {

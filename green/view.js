@@ -4,6 +4,7 @@
  */
 
 import { ORIGIN } from "./text.js";
+import { angleDelta } from "./sphere.js";
 
 export const LIMITS = {
   ratioMin: 0.006,
@@ -27,11 +28,56 @@ export function createView() {
     ratio: LIMITS.ratioDefault,
     camZoom: 1,
     grid: true,
+    // where the camera is easing towards, and whether it still is. The camera
+    // follows the caret so that typing a long line scrolls the text under a
+    // fixed insertion point instead of walking off the far side of the balloon.
+    aimLon: ORIGIN.lon,
+    aimLat: ORIGIN.lat,
+    following: false,
   };
 }
 
 export function reset() {
   return createView();
+}
+
+// Aim the camera at a point on the balloon: it will ease there over the next
+// few frames. Called whenever the caret moves, so the insertion point stays in
+// view. Longitude is eased the short way round, so crossing the +/-180 seam
+// does not whip the balloon all the way about.
+export function aimAt(view, lon, lat) {
+  view.aimLon = lon;
+  view.aimLat = lat;
+  view.following = true;
+  return view;
+}
+
+// Stop following: a manual rotation takes over, and the camera must not fight
+// the hand on the mouse by easing back.
+export function releaseAim(view) {
+  view.aimLon = view.lon0;
+  view.aimLat = view.lat0;
+  view.following = false;
+  return view;
+}
+
+// One step of the ease, `dt` seconds after the last. Returns true while it is
+// still moving, so the caller knows to keep drawing.
+export function stepAim(view, dt, tau = 0.09) {
+  if (!view.following) return false;
+  const h = Math.max(0, Math.min(dt, 0.2)); // clamp so a long frame cannot jerk
+  const k = 1 - Math.exp(-h / tau);
+  view.lon0 += angleDelta(view.aimLon, view.lon0) * k;
+  view.lat0 = clamp(view.lat0 + (view.aimLat - view.lat0) * k, -LIMITS.latLimit, LIMITS.latLimit);
+  const dLon = Math.abs(angleDelta(view.aimLon, view.lon0));
+  const dLat = Math.abs(view.aimLat - view.lat0);
+  if (dLon < 1e-4 && dLat < 1e-4) {
+    view.lon0 = view.aimLon;
+    view.lat0 = clamp(view.aimLat, -LIMITS.latLimit, LIMITS.latLimit);
+    view.following = false;
+    return false;
+  }
+  return true;
 }
 
 // ctrl+arrows rotate the balloon

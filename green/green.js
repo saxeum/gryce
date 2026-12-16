@@ -95,26 +95,57 @@ export async function run(canvas) {
   // --- input ---------------------------------------------------------------
   window.addEventListener("keydown", (e) => {
     let used = true;
+    let edit = false; // did this move the caret? then follow it with the camera
     const ctrl = e.ctrlKey || e.metaKey;
-    if (ctrl && e.key.startsWith("Arrow")) view.rotate(cam, e.key);
-    else if (ctrl && (e.key === "=" || e.key === "+")) view.bumpRatio(cam, +1);
-    else if (ctrl && (e.key === "-" || e.key === "_")) view.bumpRatio(cam, -1);
-    else if (e.key === "Backspace") ({ text: doc, caret } = text.backspace(doc, caret));
-    else if (e.key === "Delete") ({ text: doc, caret } = text.del(doc, caret));
-    else if (e.key === "Enter") ({ text: doc, caret } = text.insert(doc, caret, "\n"));
-    else if (e.key === "ArrowLeft") caret = text.moveCaret(doc, caret, -1);
-    else if (e.key === "ArrowRight") caret = text.moveCaret(doc, caret, +1);
-    else if (e.key === "ArrowUp") caret = text.moveLine(doc, caret, -1);
-    else if (e.key === "ArrowDown") caret = text.moveLine(doc, caret, +1);
-    else if (e.key === "Home") caret = text.lineStart(doc, caret);
-    else if (e.key === "End") caret = text.lineEnd(doc, caret);
-    else if (e.key === "r") Object.assign(cam, view.reset());
-    else if (e.key === "`") view.toggleGrid(cam);
-    else if (e.key.length === 1 && !ctrl && !e.altKey) ({ text: doc, caret } = text.insert(doc, caret, e.key));
-    else used = false;
+
+    if (ctrl && e.shiftKey && e.key.toLowerCase() === "r") {
+      Object.assign(cam, view.reset()); // ctrl+shift+r: reset the view
+    } else if (ctrl && e.key.startsWith("Arrow")) {
+      view.releaseAim(view.rotate(cam, e.key)); // a hand on the balloon stops the follow
+    } else if (ctrl && (e.key === "=" || e.key === "+")) {
+      view.bumpRatio(cam, +1);
+    } else if (ctrl && (e.key === "-" || e.key === "_")) {
+      view.bumpRatio(cam, -1);
+    } else if (e.key === "`") {
+      view.toggleGrid(cam);
+    } else if (e.key === "Backspace") {
+      ({ text: doc, caret } = text.backspace(doc, caret));
+      edit = true;
+    } else if (e.key === "Delete") {
+      ({ text: doc, caret } = text.del(doc, caret));
+      edit = true;
+    } else if (e.key === "Enter") {
+      ({ text: doc, caret } = text.insert(doc, caret, "\n"));
+      edit = true;
+    } else if (e.key === "ArrowLeft") {
+      caret = text.moveCaret(doc, caret, -1);
+      edit = true;
+    } else if (e.key === "ArrowRight") {
+      caret = text.moveCaret(doc, caret, +1);
+      edit = true;
+    } else if (e.key === "ArrowUp") {
+      caret = text.moveLine(doc, caret, -1);
+      edit = true;
+    } else if (e.key === "ArrowDown") {
+      caret = text.moveLine(doc, caret, +1);
+      edit = true;
+    } else if (e.key === "Home") {
+      caret = text.lineStart(doc, caret);
+      edit = true;
+    } else if (e.key === "End") {
+      caret = text.lineEnd(doc, caret);
+      edit = true;
+    } else if (e.key.length === 1 && !ctrl && !e.altKey) {
+      ({ text: doc, caret } = text.insert(doc, caret, e.key));
+      edit = true;
+    } else {
+      used = false;
+    }
+
     if (used) {
       e.preventDefault();
       dirty = true;
+      if (edit) followCaret();
       hud();
     }
   });
@@ -124,7 +155,7 @@ export async function run(canvas) {
     (e) => {
       e.preventDefault();
       if (e.ctrlKey) view.zoomCamera(cam, e.deltaY);
-      else view.turnBalloon(cam, e.deltaY);
+      else view.releaseAim(view.turnBalloon(cam, e.deltaY));
       dirty = true;
       hud();
     },
@@ -141,7 +172,7 @@ export async function run(canvas) {
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
-    view.rotateByPixels(cam, dx, dy, radius());
+    view.releaseAim(view.rotateByPixels(cam, dx, dy, radius()));
     drag.x = e.clientX;
     drag.y = e.clientY;
     dirty = true;
@@ -159,7 +190,16 @@ export async function run(canvas) {
     if (!ll) return; // clicked off the balloon
     caret = text.nearestCaret(doc, ll.lon, ll.lat, m());
     dirty = true;
+    followCaret(); // a click moves the insertion point, so the camera follows it
     hud();
+  }
+
+  // Keep the insertion point in view: aim the camera at the caret. Called after
+  // every edit and caret move, so a long unwrapped line scrolls under a fixed
+  // point instead of walking off the far side of the balloon.
+  function followCaret() {
+    const c = text.caretLonLat(doc, caret, m());
+    view.aimAt(cam, c.lon, c.lat);
   }
 
   // Publish the live state so a headless driver (and any debugging) can read
@@ -196,6 +236,7 @@ export async function run(canvas) {
   // --- render --------------------------------------------------------------
   let carryKey = "";
   let textBuf = new Float32Array(0);
+  let lastT = performance.now();
 
   function draw(buf, { colour, solid, fade }) {
     gl.uniform1f(U.Solid, solid);
@@ -206,6 +247,10 @@ export async function run(canvas) {
   }
 
   function render() {
+    const now = performance.now();
+    const dt = (now - lastT) / 1000;
+    lastT = now;
+    view.stepAim(cam, dt); // ease the camera towards the caret, if following
     const { w, h } = size();
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;

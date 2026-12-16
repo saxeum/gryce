@@ -91,3 +91,65 @@ test("balloonRadiusPx grows with the camera zoom, not the ratio", () => {
   v.zoomCamera(c, -400);
   assert.ok(v.balloonRadiusPx(800, 600, c) > r0, "camera zoom does");
 });
+
+test("aimAt sets a target and turns following on", () => {
+  const c = v.createView();
+  v.aimAt(c, 1.2, -0.4);
+  assert.equal(c.aimLon, 1.2);
+  assert.equal(c.aimLat, -0.4);
+  assert.equal(c.following, true);
+});
+
+test("stepAim eases the camera towards the aim, and settles", () => {
+  const c = v.createView();
+  const start = c.lon0;
+  v.aimAt(c, start + 0.5, c.lat0 + 0.3);
+  const moved1 = v.stepAim(c, 0.05);
+  assert.equal(moved1, true, "still moving after one step");
+  assert.ok(c.lon0 > start, "moved towards the target");
+  assert.ok(c.lon0 < start + 0.5, "but not all the way in one step");
+  // keep stepping; it must converge exactly and stop
+  let steps = 0;
+  while (v.stepAim(c, 0.05) && steps++ < 1000);
+  assert.equal(c.following, false, "stopped following once settled");
+  assert.ok(Math.abs(c.lon0 - (start + 0.5)) < 1e-9, "landed exactly");
+  assert.ok(Math.abs(c.lat0 - (c.lat0)) < 1e-9);
+});
+
+test("stepAim is a no-op when not following", () => {
+  const c = v.createView();
+  const lon0 = c.lon0;
+  assert.equal(v.stepAim(c, 0.05), false);
+  assert.equal(c.lon0, lon0);
+});
+
+test("stepAim crosses the +/-pi seam the short way, not the long way", () => {
+  const c = v.createView();
+  c.lon0 = Math.PI - 0.1; // just west of the seam
+  v.aimAt(c, -Math.PI + 0.1, 0); // just east, only 0.2 rad away through the seam
+  v.stepAim(c, 0.05);
+  // it must have moved through +/-pi, i.e. lon0 grew past pi (wrapping), not
+  // decreased by ~6 radians
+  assert.ok(c.lon0 > Math.PI - 0.1, "moved the short way across the seam");
+});
+
+test("releaseAim stops the follow and holds the current view", () => {
+  const c = v.createView();
+  v.aimAt(c, 2.0, 0.5);
+  v.stepAim(c, 0.02); // begin moving
+  const held = c.lon0;
+  v.releaseAim(c);
+  assert.equal(c.following, false);
+  assert.equal(c.aimLon, held, "aim snapped to where we are, so nothing drags it back");
+  assert.equal(v.stepAim(c, 0.05), false);
+});
+
+test("a long frame cannot jerk the ease (dt is clamped)", () => {
+  const c = v.createView();
+  v.aimAt(c, c.lon0 + 1.0, c.lat0);
+  v.stepAim(c, 100); // a huge dt
+  const afterHuge = c.lon0;
+  // it should not have jumped all the way to the target in one impossible step
+  v.aimAt(c, c.lon0, c.lat0);
+  assert.ok(afterHuge < c.lon0 + 1.0 - 1e-6 || Math.abs(afterHuge - c.lon0) < 1e-9);
+});

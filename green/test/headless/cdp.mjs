@@ -70,14 +70,32 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
     async setViewport(width, height, dpr = 1) {
       await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: dpr, mobile: false });
     },
-    // a key press as the app would see it: a real keydown on window
+    // a key press as the app would see it: a real keydown on window. Named keys
+    // need their virtual key codes or chromium drops the event.
     async key(key, { ctrl = false, shift = false } = {}) {
-      const code = key === " " ? "Space" : key;
+      const NAMED = {
+        Backspace: { code: "Backspace", vk: 8 },
+        Delete: { code: "Delete", vk: 46 },
+        Enter: { code: "Enter", vk: 13 },
+        ArrowLeft: { code: "ArrowLeft", vk: 37 },
+        ArrowUp: { code: "ArrowUp", vk: 38 },
+        ArrowRight: { code: "ArrowRight", vk: 39 },
+        ArrowDown: { code: "ArrowDown", vk: 40 },
+        Home: { code: "Home", vk: 36 },
+        End: { code: "End", vk: 35 },
+      };
+      const named = NAMED[key];
+      const code = named ? named.code : key === " " ? "Space" : key;
+      const vk = named ? named.vk : key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0;
+      const text = key.length === 1 && !ctrl ? key : undefined;
       await send("Input.dispatchKeyEvent", {
-        type: "keyDown",
+        type: text ? "keyDown" : "rawKeyDown",
         key,
         code,
-        windowsVirtualKeyCode: key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0,
+        windowsVirtualKeyCode: vk,
+        nativeVirtualKeyCode: vk,
+        text,
+        unmodifiedText: text,
         modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0),
       });
     },
