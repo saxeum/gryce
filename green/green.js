@@ -78,6 +78,11 @@ const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 export async function run(canvas, ui = {}) {
   const { picker, toastEl, cmdEl } = ui;
+  // Under Electron the preload exposes a sandboxed filesystem bridge; use it, so
+  // ":e" / ":w" name real files. In a plain browser there is no bridge and the
+  // fetch backend (installed lazily by files.js) is used instead. This is the
+  // only place the app knows which world it is in.
+  if (globalThis.greenFiles) files.useBackend(globalThis.greenFiles);
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
   if (!gl) throw new Error("no WebGL2 context");
 

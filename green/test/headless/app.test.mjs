@@ -29,10 +29,28 @@ async function settle(cap = 400) {
 }
 
 before(async () => {
-  b = await launch();
-  await b.grantClipboard(new globalThis.URL(URL).origin); // a real browser would grant
-  await b.setViewport(700, 700, 1);
-  await b.goto(URL);
+  // Two worlds, one suite. Normally we spawn a headless chromium and load the
+  // page over HTTP. Under Electron (GREEN_ATTACH set by test/electron/runner.mjs)
+  // the app is already running and already loaded -- we attach to it, and its
+  // ":" commands reach the real filesystem through the preload bridge.
+  const attach = !!process.env.GREEN_ATTACH;
+  b = await launch(attach ? { attach: true, port: Number(process.env.GREEN_CDP_PORT || 9333) } : {});
+  try {
+    await b.grantClipboard(new globalThis.URL(URL).origin); // a real browser would grant
+  } catch {
+    // app:// is not an origin the browser will grant; the stub below stands in
+  }
+  // The browser run needs the viewport set (headless chromium opens at a default
+  // size) and the page loaded. Under Electron the runner already sized the real
+  // window and the app is already loaded -- and CDP device-metrics emulation
+  // does not fully apply to it -- so neither is done.
+  // Headless chromium opens at a default size, so pin it. Under Electron the
+  // runner already sized the real window; CDP emulation does not apply cleanly
+  // to it, so leave the window as it is -- the click projections read the live
+  // devicePixelRatio and work either way.
+  if (!attach) await b.setViewport(700, 700, 1);
+  if (!attach) await b.goto(URL);
+  await frame();
   // Headless chromium refuses the real clipboard API, so drive copy/paste
   // against a controllable stand-in. The app calls navigator.clipboard either
   // way; only the store behind it differs.
@@ -216,7 +234,7 @@ test("clicking on the surface moves the caret there", async () => {
     const n=[cl*Math.sin(${target.lon}),Math.sin(${target.lat}),cl*Math.cos(${target.lon})];
     const px=n[0]*right[0]+n[1]*right[1]+n[2]*right[2];
     const py=n[0]*up[0]+n[1]*up[1]+n[2]*up[2];
-    return { x: s.w/2 + px*s.radiusPx, y: s.h/2 - py*s.radiusPx };
+    return { x: (s.w/2 + px*s.radiusPx)/devicePixelRatio, y: (s.h/2 - py*s.radiusPx)/devicePixelRatio };
   })()`);
   await b.click(Math.round(x), Math.round(y));
   const s1 = await state();
@@ -334,7 +352,7 @@ async function projectToScreen(p) {
     const n = [cl*Math.sin(${p.lon}), Math.sin(${p.lat}), cl*Math.cos(${p.lon})];
     const px = n[0]*right[0]+n[1]*right[1]+n[2]*right[2];
     const py = n[0]*up[0]+n[1]*up[1]+n[2]*up[2];
-    return { x: s.w/2 + px*s.radiusPx, y: s.h/2 - py*s.radiusPx };
+    return { x: (s.w/2 + px*s.radiusPx)/devicePixelRatio, y: (s.h/2 - py*s.radiusPx)/devicePixelRatio };
   })()`);
 }
 
@@ -524,7 +542,7 @@ test("only the active block carries the caret; all blocks are drawn", async () =
 async function projectFraction(fx, fy) {
   return b.eval(`(() => {
     const s = greenState, v = s.view;
-    return { x: s.w / 2 + (${fx}) * s.w, y: s.h / 2 + (${fy}) * s.h };
+    return { x: (s.w / 2 + (${fx}) * s.w) / devicePixelRatio, y: (s.h / 2 + (${fy}) * s.h) / devicePixelRatio };
   })()`);
 }
 
@@ -539,7 +557,7 @@ async function projectPoint(lon, lat) {
     const n = [cl*Math.sin(${lon}), Math.sin(${lat}), cl*Math.cos(${lon})];
     const px = n[0]*right[0]+n[1]*right[1]+n[2]*right[2];
     const py = n[0]*up[0]+n[1]*up[1]+n[2]*up[2];
-    return { x: s.w/2 + px*s.radiusPx, y: s.h/2 - py*s.radiusPx };
+    return { x: (s.w/2 + px*s.radiusPx)/devicePixelRatio, y: (s.h/2 - py*s.radiusPx)/devicePixelRatio };
   })()`);
 }
 

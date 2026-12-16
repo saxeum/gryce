@@ -6,6 +6,7 @@
   "scripts": {
     "test": "node --test \"test/*.test.js\"",
     "test:headless": "node test/headless/runner.mjs",
-    "test:all": "npm test && npm run test:headless"
+    "test:electron": "node test/electron/runner.mjs",
+    "test:all": "npm test && npm run test:headless && npm run test:electron"
   }
 }

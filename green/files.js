@@ -1,10 +1,13 @@
 /* files.js - reading and writing a file *by name*, which is what ":" commands
  * like ":e hello.c" and ":w hello.c" take for granted.
  *
- * A web page has no filesystem it can name files in: fetch() reads a URL, and
- * the browser writes only by handing the user a download. So this module has a
- * protocol with the server it is served from, and a fallback for when there is
- * no server but a plain static one:
+ * green runs as an Electron app, so a block's file can be the real file on disk:
+ * the renderer has no filesystem, but the main process does, and a preload
+ * bridge exposes just read and write over IPC. That is the backend that matters;
+ * it is installed with useBackend() at startup (see green.js).
+ *
+ * The fetch backend below is the web fallback, kept so the app still runs
+ * straight from a browser tab (and so the pure tests can drive it). There:
  *
  *   1. the file API. A dev server (server.mjs) answers
  *      GET  /_file?path=<p>   -> the file's text
@@ -15,10 +18,21 @@
  *
  * The API is detected by a response header, not by the status code, so a real
  * "file not found" (404) is not mistaken for "this server has no API".
+ *
+ * A backend is just { read(path) -> {ok, text|error}, write(path, text) ->
+ * {ok, downloaded?|error} }. Nothing above this module knows which one is live.
  */
 
 export const API = "/_file";
 const MARKER = "x-green-file";
+
+// the live backend. Set once at startup with useBackend(); until then the fetch
+// backend (below) is used, so importing this module in Node works for tests.
+let backend = null;
+export const useBackend = (b) => {
+  backend = b;
+  return backend;
+};
 
 // did this response come from the file API (rather than a static file/404)?
 const isApi = (res) => res.headers.get(MARKER) === "1";
@@ -35,7 +49,18 @@ async function errorFrom(res, fallback) {
 }
 
 // Read a file by name. Returns { ok: true, text } or { ok: false, error }.
-export async function read(path, { fetchImpl = fetch } = {}) {
+// Goes to the installed backend; the fetch backend takes the options.
+export function read(path, opts = {}) {
+  return (opts.backend || backend || fetchBackend(opts)).read(path, opts);
+}
+
+// Write text to a file by name. Returns { ok: true } or { ok: true, downloaded:
+// true } or { ok: false, error }.
+export function write(path, text, opts = {}) {
+  return (opts.backend || backend || fetchBackend(opts)).write(path, text, opts);
+}
+
+async function fetchRead(path, { fetchImpl = fetch } = {}) {
   const name = String(path);
   try {
     const res = await fetchImpl(`${API}?path=${encodeURIComponent(name)}`);
@@ -58,7 +83,7 @@ export async function read(path, { fetchImpl = fetch } = {}) {
 // Write text to a file by name. Returns { ok: true } (saved to disk) or
 // { ok: true, downloaded: true } (handed to the user, no API), or { ok: false,
 // error }. `download` is the last-resort sink; inject it so this stays pure.
-export async function write(path, text, { fetchImpl = fetch, download = null } = {}) {
+async function fetchWrite(path, text, { fetchImpl = fetch, download = null } = {}) {
   const name = String(path);
   try {
     const res = await fetchImpl(`${API}?path=${encodeURIComponent(name)}`, {
@@ -80,3 +105,13 @@ export async function write(path, text, { fetchImpl = fetch, download = null } =
 
 // The base name of a path, for messages and default download names.
 export const basename = (path) => String(path).split("/").filter(Boolean).pop() || String(path);
+
+// The web fallback: the /_file API if the server has one, the file's own URL if
+// not, and a download for writes with no API. Wrapped as a backend so the app
+// does not care which is live.
+export function fetchBackend(opts = {}) {
+  return {
+    read: (path) => fetchRead(path, opts),
+    write: (path, text) => fetchWrite(path, text, opts),
+  };
+}

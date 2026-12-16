@@ -1,0 +1,18 @@
+{
+  "name": "gryce",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "a text box painted on a balloon",
+  "main": "green/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "cd green && npm test",
+    "test:headless": "cd green && npm run test:headless",
+    "test:electron": "cd green && node test/electron/runner.mjs",
+    "test:all": "npm test && npm run test:headless && npm run test:electron"
+  },
+  "devDependencies": {
+    "electron": "^45.0.0"
+  }
+}

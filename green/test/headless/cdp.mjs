@@ -4,22 +4,29 @@
  */
 import { spawn } from "node:child_process";
 
-export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), chromium = "chromium" } = {}) {
-  const proc = spawn(
-    chromium,
-    [
-      "--headless=new",
-      "--no-sandbox",
-      "--disable-gpu",
-      "--enable-unsafe-swiftshader",
-      "--hide-scrollbars",
-      "--mute-audio",
-      `--remote-debugging-port=${port}`,
-      "--remote-allow-origins=*",
-      "about:blank",
-    ],
-    { stdio: ["ignore", "ignore", "pipe"] },
-  );
+export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), chromium = "chromium", attach = false } = {}) {
+  // attach: connect to a browser already listening on `port` (an Electron app
+  // launched by the caller) instead of spawning one. The same client drives both;
+  // only the "page" below differs -- a headless chromium is about:blank, the
+  // Electron app is app://green/green.html.
+  let proc = null;
+  if (!attach) {
+    proc = spawn(
+      chromium,
+      [
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--enable-unsafe-swiftshader",
+        "--hide-scrollbars",
+        "--mute-audio",
+        `--remote-debugging-port=${port}`,
+        "--remote-allow-origins=*",
+        "about:blank",
+      ],
+      { stdio: ["ignore", "ignore", "pipe"] },
+    );
+  }
 
   const base = `http://127.0.0.1:${port}`;
   const version = await retry(() => fetch(`${base}/json/version`).then((r) => r.json()));
@@ -232,7 +239,7 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 1000), c
         ws.close();
         browserWs?.close();
       } catch {}
-      proc.kill();
+      proc?.kill(); // nothing to kill when we attached to the caller's app
     },
   };
   return cdp;

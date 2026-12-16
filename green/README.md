@@ -12,19 +12,45 @@ faint graticule every 15 degrees makes the curl of the surface legible.
 
 ## Run
 
-`green.html` fetches `green.vert` and `green.frag` at startup, so it has to be
-served over HTTP (`file://` is blocked by the same-origin rules):
+green runs as an Electron app:
 
 ```
-make green      # from the repo root: serves it with the ":" file API
+npm install     # once: fetches electron
+make green      # or: npm start
 ```
 
-`make green` runs the repo's own `server.mjs`, which is a static server plus the
-small file API the `:e` / `:w` commands need (below). A plain static server
-(`make dev`, `python3 -m http.server`) also works, but with no API to write
-through: reading a file by name still works, and writing falls back to a browser
-download. Opening `green.html` directly from disk (`file://`) is blocked by the
-same-origin rules, as it always was.
+The renderer is the same `green.html` + `green.js` you would open in a browser --
+a WebGL2 canvas, nothing Electron-specific in it. What Electron adds is the two
+things a sandboxed page cannot do, both in `main.js`:
+
+- **the filesystem.** `:e hello.c` / `:w hello.c` name real files. The renderer
+  has no Node (on purpose), so it asks over IPC and the main process does the
+  read and write, confined to a root directory (`GREEN_ROOT`, the launch cwd by
+  default; a path that escapes it is refused, by `servePath.js`). The bridge is
+  `preload.cjs` -- exactly two calls, read and write, nothing else crosses.
+- **serving the app.** The shaders are fetched by relative URL, and a `file://`
+  page cannot fetch its neighbours under Chromium's rules, so an `app://` scheme
+  serves `green/` from disk. Ordinary protocol work: no Node in the renderer, no
+  remote content, one local directory.
+
+A browser is still supported, for the parts that do not need the disk: `make
+green-web` runs `server.mjs`, a static server plus a small `/_file` API so
+`:e` / `:w` can reach a file by name too. With no such API (a bare `python3 -m
+http.server`), reading a file by name still works over its own URL, and writing
+falls back to a browser download. Opening `green.html` from disk (`file://`) is
+blocked by the same-origin rules and always was.
+
+### Why Electron and not a native GL shell
+
+The GPU work is one or two `drawArrays` per frame (a text block, plus the
+graticule) -- nowhere near where a JS↔GPU-process boundary costs anything, and
+it runs at vsync under WebGL either way. WebGL2 in Electron *is* OpenGL ES 3.0:
+the same Chromium path, ANGLE translating underneath. A native shell would buy
+microseconds on a frame already waiting on vsync, at the price of a window,
+input loop, clipboard, file dialogs, DPI, and -- the real cost -- a font
+rasteriser, since `atlas.js` leans on the Canvas2D text API for shaping and
+sizing. That trade is not worth it for this renderer; if it ever is, the GPU
+calls are the easy part to move.
 
 ## Controls
 
@@ -83,17 +109,12 @@ there is always a block to type into. An empty block is never "unsaved": it is
 disposable already (`Escape` takes it back), so `:e` and `:q` do not make you
 bang `!` for it.
 
-**Where the files are.** A web page has no filesystem it can name files in:
-`fetch` reads a URL, and a browser writes only by handing you a download. So
-this is a protocol with the server, in `files.js` and `server.mjs`:
-
-- the file API. `server.mjs` answers `GET /_file?path=<p>` with the file and
-  `POST /_file?path=<p>` by writing the body there, both marked with a header so
-  the app can tell the API from a static 404. Paths resolve inside the server's
-  file directory (`--dir`, the served root by default) and a path that escapes
-  it -- `..`, or absolute -- is refused.
-- a plain static server. Reading still works over the file's own URL; writing
-  cannot, so `:w` falls back to a browser download and says so in the toast.
+**Where the files are.** Under Electron these are plain files on disk, read and
+written by the main process (`fs`) through the preload bridge; a path resolves
+inside `GREEN_ROOT` and one that escapes it -- `..`, or absolute -- is refused.
+`files.js` is the one face the app sees, over a backend it does not have to
+know: the Electron bridge if it is present, else the browser fallbacks (the
+`/_file` API, then a download). See **Run** above.
 
 The block's own file name rides in the saved document (`serialize.js`), so a
 block you `:e`'d and later reload opens still knows where `:w` should go.
@@ -191,7 +212,7 @@ its scale.
 | `text.js` | a block's string, its caret, word motions, and where each glyph lands. Pure. |
 | `keymap.js` | the modal keymap: mode + key -> action. Pure. |
 | `excmd.js` | the ":" command line: a line of text -> a parsed command. Pure. |
-| `files.js` | reading and writing a file by name, over the file API or a download. |
+| `files.js` | reading and writing a file by name, over Electron's fs or a browser fallback. |
 | `serialize.js` | the save/load format: the block set <-> a plain object. Pure. |
 | `polarClip.js` | the clipboard laid out around the north pole. Pure. |
 | `buffers.js` | the set of text blocks: which is active, which is nearest. Pure. |
@@ -199,23 +220,34 @@ its scale.
 | `geometry.js` | model -> vertex buffers (glyph quads, graticule). Pure. |
 | `atlas.js` | the glyph atlas; cell uv layout is pure, upload touches GL. |
 | `green.js` | the glue: wires the modules to WebGL2, the keyboard, the pointer. |
-| `server.mjs` | the repo's dev server: static files plus the ":" file API. Node only. |
+| `main.js` | the Electron main process: the window, the file IPC, the app:// scheme. |
+| `preload.cjs` | the renderer's only door to the filesystem: read and write, nothing more. |
+| `server.mjs` | the browser fallback server: static files plus the `/_file` API. |
 | `servePath.js` | resolve a ":" path against a base dir, or refuse it. Pure. |
 
 ## Tests
 
 ```
 npm test              # unit tests of the pure modules; no browser
-npm run test:headless # integration tests driving the real app in chromium
+npm run test:headless # integration tests driving the app in headless chromium
+npm run test:electron # the same suite against the real Electron app (real files)
 npm run test:all
 ```
 
 The unit tests need nothing but Node. The headless tests drive chromium over
 the DevTools protocol, using only Node built-ins (no puppeteer/playwright), via
-`test/headless/cdp.mjs`; `test/headless/runner.mjs` starts `server.mjs` (so the
-file API is present) with the ":"-file directory rooted at a scratch temp dir --
-the file tests truly read and write on disk, and never touch the repo -- then
-runs them. The app publishes `globalThis.greenState` on every input, so the
+`test/headless/cdp.mjs`. There are two runners over the one suite,
+`test/headless/app.test.mjs`, and only the launch differs:
+
+- `test/headless/runner.mjs` starts `server.mjs` (so the `/_file` API is present),
+  with the ":"-file directory rooted at a scratch temp dir.
+- `test/electron/runner.mjs` launches the real Electron app (`main.js`) and
+  attaches to it; its `GREEN_ROOT` is a scratch temp dir, so the file tests read
+  and write real files on disk through the preload bridge and never touch the
+  repo.
+
+The click-geometry tests read `devicePixelRatio` when projecting a point, so they
+hold whether the window is 1x or HiDPI. The app publishes `globalThis.greenState` on every input, so the
 tests read the same numbers the renderer used, and they sample the real
 composited pixels (`Page.captureScreenshot`) to check what actually reaches the
 screen. Headless chromium refuses the real clipboard API, so copy/paste are
