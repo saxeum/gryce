@@ -54,6 +54,36 @@
 // so a wide grid a line does not reach costs nothing.
 const EMPTY_ROW = () => new Map();
 
+// How wide/tall to make the grid so it holds a whole buffer without scrolling.
+// gryce sizes the grid to the buffer (docs/grid-mode.md §3): every cell painted,
+// no wrap, no window scroll, so grid (row,col) is buffer (line-1,col).
+//
+// Two things are not obvious and are pinned by tests:
+//
+//  1. The last grid row is Neovim's MESSAGE / CMDLINE line, not a data row. So a
+//     grid for N buffer lines needs N + 1 rows -- with N rows the last line has
+//     nowhere to go and is simply not drawn (measured).
+//  2. There is a MINIMUM width (12 cols on this Neovim): nvim_ui_try_resize
+//     rounds a request up, so a narrow grid is wider than asked. Harmless, but
+//     it means we never get a one-cell grid.
+export const MAX_COLS = 2000;
+export const MAX_ROWS = 500;
+export const MESSAGE_ROWS = 1; // the cmdline/message line at the bottom
+export const MIN_COLS = 12;
+
+export function fitGrid(lines, { maxCols = MAX_COLS, maxRows = MAX_ROWS } = {}) {
+  let widest = 0;
+  for (const line of lines) {
+    // count display cells, not code units: a tab is at least one cell and we do
+    // not expand it (gryce is a no-wrap surface; Neovim draws the tab itself).
+    const n = Array.from(String(line)).length;
+    if (n > widest) widest = n;
+  }
+  const cols = Math.max(MIN_COLS, Math.min(widest, maxCols));
+  const rows = Math.max(1, Math.min(lines.length + MESSAGE_ROWS, maxRows));
+  return { cols, rows };
+}
+
 export function createGrid() {
   const rows = new Map(); // row -> Map(col -> { ch, hl })
   const hl = new Map(); // hl id -> { fg, bg, bold, italic, ... }

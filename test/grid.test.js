@@ -14,7 +14,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createGrid } from "../src/main/grid.js";
+import { createGrid, fitGrid, MAX_COLS, MIN_COLS } from "../src/main/grid.js";
 
 // The visible rows, trailing blanks trimmed, for a quick compare.
 const trimmed = (g) => g.text().map((s) => s.replace(/\s+$/, ""));
@@ -143,4 +143,27 @@ test("unknown events are ignored, not fatal", () => {
   for (const ev of [["mouse_on", []], ["busy_start", []], ["grid_destroy", [2]], ["something_new", [1, 2, 3]]]) {
     assert.doesNotThrow(() => g.apply(ev));
   }
+});
+
+test("fitGrid sizes to the buffer, plus one row for the message line", () => {
+  // N buffer lines need N+1 rows: the last grid row is the cmdline/message line.
+  assert.deepEqual(fitGrid(["abc", "de"]), { cols: MIN_COLS, rows: 3 });
+  assert.deepEqual(fitGrid(["Z".repeat(40), "short"]), { cols: 40, rows: 3 });
+  // a single short line still gets the message row
+  assert.deepEqual(fitGrid(["x"]), { cols: MIN_COLS, rows: 2 });
+});
+
+test("fitGrid caps a pathological line and a very tall buffer", () => {
+  const wide = fitGrid(["Z".repeat(5000)]);
+  assert.equal(wide.cols, MAX_COLS, "a 5000-char line is capped, not asked for");
+  const tall = fitGrid(Array.from({ length: 900 }, () => "x"));
+  assert.equal(tall.rows, 500, "a 900-line buffer is capped");
+});
+
+test("fitGrid counts display cells, not code units", () => {
+  // an astral char is one display glyph: [...str].length is 4 for these 4 emoji
+  const { cols } = fitGrid(["😀😀😀😀"]);
+  assert.equal(cols, MIN_COLS); // 4 cells -> floor at MIN_COLS
+  const { cols: c2 } = fitGrid(["a".repeat(20)]);
+  assert.equal(c2, 20);
 });
