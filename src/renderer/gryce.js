@@ -495,10 +495,11 @@ export async function run(canvas, ui = {}) {
         if (buffers.count(bufs) > 1) {
           const dir = name === "nextBlock" ? 1 : -1;
           buffers.select(bufs, (bufs.active + dir + buffers.count(bufs)) % buffers.count(bufs));
-          cam.camZoom = view.COMFORT_ZOOM;
+          cam.camZoom = comfortZoom();
           focusActiveBlock();
+          settleView(false, true); // a switch is an explicit re-frame
         }
-        done(true);
+        done(false);
         return;
       }
       case "newBlock": {
@@ -506,7 +507,8 @@ export async function run(canvas, ui = {}) {
         const at = { lon: cam.lon0, lat: cam.lat0 };
         buffers.addBlock(bufs, at);
         focusActiveBlock();
-        done(true);
+        settleView(false, true); // a new block is an explicit re-frame
+        done(false);
         return;
       }
       case "deleteBlock": {
@@ -520,7 +522,8 @@ export async function run(canvas, ui = {}) {
           releaseBuffer(doomed);
         }
         focusActiveBlock();
-        done(true);
+        settleView(false, true); // a delete is an explicit re-frame
+        done(false);
         return;
       }
       case "saveDocument":
@@ -530,8 +533,9 @@ export async function run(canvas, ui = {}) {
         picker?.click();
         return;
       case "comfortZoom":
-        cam.camZoom = view.COMFORT_ZOOM;
-        done(true);
+        cam.camZoom = comfortZoom();
+        settleView(false, true); // C-b = is an explicit re-frame
+        done(false);
         return;
       // One font size for the whole surface: +/- zoom the camera, which is the
       // only way to change how big the text looks. About one wheel notch.
@@ -558,7 +562,7 @@ export async function run(canvas, ui = {}) {
         return;
       case "toggleSheets":
         view.toggleSheets(cam);
-        done(true); // the lattice cache keys on nothing here; reselect so it redraws
+        done(false); // a redraw, not a move: nothing to settle
         return;
       case "curveFlatter":
       case "curveRounder":
@@ -624,6 +628,11 @@ export async function run(canvas, ui = {}) {
     queue(async () => {
       const r = await nv.input(seq);
       if (r && r.ok) applyNvimState(r);
+      // done(true): a keystroke can move the caret to a new line, and the field
+      // follows the line (text.fieldAim). This is safe after the manual fix --
+      // settleView respects cam.manual, so typing re-frames the line only when a
+      // hand is NOT holding the camera. (It used to stomp a manual drag because
+      // settleView ignored that; now it does not.)
       done(true);
     });
   }
@@ -996,7 +1005,7 @@ export async function run(canvas, ui = {}) {
           focusActiveBlock(); // Neovim must follow the block and caret
         }
         dirty = true;
-        settleView(); // a click can change the block and the line, so re-settle
+        settleView(false, true); // a click is an explicit re-frame
         hud();
       }
     } else if (drag) {
@@ -1027,10 +1036,9 @@ export async function run(canvas, ui = {}) {
     const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
     buffers.select(bufs, n.block, n.caret);
     const b = bk();
-    const a = text.fieldAim(b.text, b.caret, metricsFor(b), b.origin);
-    cam.camZoom = view.COMFORT_ZOOM;
-    view.aimAt(cam, a.lon, a.lat);
+    cam.camZoom = comfortZoom(); // the WHOLE sheet now fits, not just its width
     focusActiveBlock(); // the caret moved; Neovim must follow
+    settleView(false, true); // frame the block's field at the sheet zoom
     dirty = true;
     hud();
   });
@@ -1088,7 +1096,7 @@ export async function run(canvas, ui = {}) {
       bufs = serialize.fromJSON(String(reader.result));
       dirty = true;
       focusActiveBlock(); // make the loaded active block's buffer and point at it
-      settleView(true); // a load is a new view, not a slide from the old one
+      settleView(true, true); // a load is an explicit re-frame, and not a slide
       flash("loaded");
     };
     reader.readAsText(file);
@@ -1124,13 +1132,13 @@ export async function run(canvas, ui = {}) {
             r = await nv.open([""]);
           }
           if (r && r.ok) applyNvimState(r);
-          settleView();
+          settleView(true, true);
           hud();
         });
       } else {
         b.text = "";
         b.caret = 0;
-        settleView();
+        settleView(true, true);
         hud();
       }
       flash("cut");
@@ -1183,11 +1191,25 @@ export async function run(canvas, ui = {}) {
   // scrolls. It eases there rather than snapping, so a change is not a cut;
   // `now` snaps instead, for setting a view up (the app opening, a load), where
   // sliding in from wherever the camera happened to be is only a distraction.
-  function settleView(now = false) {
+  // Ease (or snap, with now=true) the camera onto the active block's field.
+  //
+  // A hand owns the camera: once a drag, wheel or camera key has moved it,
+  // view.manual is set, and the automatic follow leaves it alone -- this is why
+  // typing no longer drags the view back to the field after you have moved it.
+  // An *explicit* re-frame (a load, a block switch, a click, a double click,
+  // C-b =) passes force=true: it clears `manual` and takes over again.
+  function settleView(now = false, force = false) {
+    if (cam.manual && !force) return;
+    cam.manual = false;
     const b = bk();
     const a = text.fieldAim(b.text, b.caret, m(), b.origin);
     (now ? view.snapAim : view.aimAt)(cam, a.lon, a.lat);
   }
+
+  // The zoom at which the whole sheet -- all W columns and P lines -- fits the
+  // frame, for the current window. A function of w/h, not a constant, because a
+  // sheet is taller than it is wide and the frame need not be square.
+  const comfortZoom = () => view.sheetZoom(size().w, size().h, atlas.lineRatio);
 
   // Publish the live state so the integration suite (and any debugging) can read
   // it. Called on every input and every frame, so it never lags behind the

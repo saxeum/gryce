@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as v from "../src/renderer/view.js";
 import { FONT, FIELD_COLUMNS } from "../src/renderer/text.js";
+import { sheetLines, DEFAULT_LINE_RATIO } from "../src/renderer/sheet.js";
 
 test("defaults look at the text origin, grid on, and open zoomed to match the default font", () => {
   const c = v.createView();
@@ -191,6 +192,23 @@ test("releaseAim stops the follow and holds the current view", () => {
   assert.equal(v.stepAim(c, 0.05), false);
 });
 
+test("releaseAim marks the camera manual, so a later aim must be forced", () => {
+  const c = v.createView();
+  assert.equal(c.manual, false, "starts automatic");
+  v.releaseAim(c);
+  assert.equal(c.manual, true, "a hand took the camera");
+  // a plain aimAt still sets the target, but the app checks `manual` before
+  // calling it -- pin that the flag is what gates the follow
+});
+
+test("snapAim clears the manual flag: an explicit re-frame hands it back", () => {
+  const c = v.createView();
+  v.releaseAim(c);
+  assert.equal(c.manual, true);
+  v.snapAim(c, 1.0, 0.2);
+  assert.equal(c.manual, false, "an explicit re-frame clears it");
+});
+
 test("a long frame cannot jerk the ease (dt is clamped)", () => {
   const c = v.createView();
   v.aimAt(c, c.lon0 + 1.0, c.lat0);
@@ -212,6 +230,44 @@ test("the comfort zoom puts a whole sheet across the short side", () => {
   // this is a single number, not a function.
   const field = FIELD_COLUMNS * FONT * v.BASE_FRACTION * v.COMFORT_ZOOM;
   assert.ok(Math.abs(field - 1) < 1e-12, `a sheet spans ${field} of the short side`);
+});
+
+test("sheetZoom fits a WHOLE sheet -- both axes -- inside the frame", () => {
+  // The height is the binding axis for an A4 sheet (it is taller than wide), so
+  // on a frame at least as wide as the sheet's aspect the whole height is on
+  // screen and the width fits with room to spare.
+  const w = 1400, h = 1400;
+  const z = v.sheetZoom(w, h);
+  const lines = sheetLines(DEFAULT_LINE_RATIO);
+  const radius = v.balloonRadiusPx(w, h, { camZoom: z });
+  const sheetH = lines * FONT * DEFAULT_LINE_RATIO * radius; // on-screen px
+  const sheetW = FIELD_COLUMNS * FONT * radius;
+  assert.ok(sheetH <= h + 1e-6, `sheet height ${sheetH.toFixed(1)} fits ${h}`);
+  assert.ok(sheetW <= w + 1e-6, `sheet width ${sheetW.toFixed(1)} fits ${w}`);
+  // and it is snug: the binding axis fills the frame (within a rounding px)
+  assert.ok(Math.abs(Math.max(sheetH / h, sheetW / w) - 1) < 1e-3, "snug on the binding axis");
+});
+
+test("sheetZoom is below the width-only comfort zoom (an A4 sheet is taller than wide)", () => {
+  assert.ok(v.sheetZoom(1000, 1000) < v.COMFORT_ZOOM,
+    "fitting the height needs a smaller zoom than fitting only the width");
+});
+
+test("sheetZoom binds on the height unless the frame is much taller than wide", () => {
+  const lines = sheetLines(DEFAULT_LINE_RATIO);
+  const onScreen = (z, w, h) => {
+    const r = v.balloonRadiusPx(w, h, { camZoom: z });
+    return { w: FIELD_COLUMNS * FONT * r, h: lines * FONT * DEFAULT_LINE_RATIO * r };
+  };
+  // a square frame: the sheet is taller than wide, so the height binds and fills
+  const sq = onScreen(v.sheetZoom(1000, 1000), 1000, 1000);
+  assert.ok(Math.abs(sq.h - 1000) < 1, "height binds on a square frame");
+  // a frame WIDER than the sheet's aspect (a landscape window): still the height
+  const wide = onScreen(v.sheetZoom(1000, 200), 1000, 200);
+  assert.ok(Math.abs(wide.h - 200) < 1, "the height binds on a wide frame too");
+  // a frame much taller than wide (a tall, narrow window): now the width binds
+  const tall = onScreen(v.sheetZoom(200, 1000), 200, 1000);
+  assert.ok(Math.abs(tall.w - 200) < 1, "the width binds only on a tall, narrow frame");
 });
 
 // --- damping the size steps when zoomed in ---

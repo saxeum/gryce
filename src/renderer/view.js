@@ -10,6 +10,7 @@
  */
 
 import { ORIGIN, FONT, FIELD_COLUMNS } from "./text.js";
+import { sheetLines, DEFAULT_LINE_RATIO } from "./sheet.js";
 import { angleDelta, CURV, stepCurv, clampCurv } from "./surface.js";
 
 export const LIMITS = {
@@ -44,6 +45,38 @@ export const BASE_FRACTION = 0.42;
 //   comfortZoom = 1 / (FIELD_COLUMNS * FONT * BASE_FRACTION)
 export const COMFORT_ZOOM = clamp(1 / (FIELD_COLUMNS * FONT * BASE_FRACTION), LIMITS.camMin, LIMITS.camMax);
 
+// The zoom at which a *whole* sheet -- W columns AND all P lines -- fits inside
+// the frame. COMFORT_ZOOM above only fits the sheet's WIDTH across the short
+// side, which leaves an A4 sheet (1.414x taller than wide) cropped top and
+// bottom; this fits both axes, so the borders of the page are on screen.
+//
+// It cannot be a constant like COMFORT_ZOOM: a sheet is wider than it is tall by
+// a fixed ratio, but the *frame* need not be square, so the binding axis depends
+// on w/h. A sheet spans
+//
+//   sheetW = cols * FONT   radians across,
+//   sheetH = lines * lineH radians down,
+//
+// and balloonRadiusPx = BASE_FRACTION * min(w,h) * zoom, so fitting both means
+//
+//   zoom = min( w / (sheetW * BASE_FRACTION * min(w,h)),
+//               h / (sheetH * BASE_FRACTION * min(w,h)) ).
+//
+// On a square frame this is the height fit (the sheet is taller than wide), and
+// it is below COMFORT_ZOOM -- the text is a little smaller, in exchange for the
+// whole page being visible.
+export function sheetZoom(w, h, lineRatio = DEFAULT_LINE_RATIO, cols = FIELD_COLUMNS) {
+  const lines = sheetLines(lineRatio, cols);
+  const minSide = Math.min(w, h);
+  const sheetW = cols * FONT;
+  const sheetH = lines * FONT * lineRatio;
+  const z = Math.min(
+    w / (sheetW * BASE_FRACTION * minSide),
+    h / (sheetH * BASE_FRACTION * minSide),
+  );
+  return clamp(z, LIMITS.camMin, LIMITS.camMax);
+}
+
 // how far off a sheet centre the zoom is considered settled, for the eased
 // re-aim: a convenience for the app.
 export const START_ZOOM = COMFORT_ZOOM;
@@ -65,6 +98,12 @@ export function createView() {
     aimLon: START_LON,
     aimLat: ORIGIN.lat,
     following: false,
+    // A hand has taken the camera: a manual rotation, drag or wheel stopped the
+    // automatic follow (releaseAim), and it stays stopped -- typing does NOT
+    // drag the view back to the field. Only an explicit re-frame (a double
+    // click, C-b =, a block switch, a load) clears it. Without this, every
+    // keystroke re-aimed the view, so a drag was undone the moment you typed.
+    manual: false,
   };
 }
 
@@ -90,14 +129,17 @@ export function snapAim(view, lon, lat) {
   view.lon0 = lon;
   view.lat0 = la;
   view.following = false;
+  view.manual = false; // an explicit re-frame hands the camera back to the follow
   return view;
 }
 
-// Stop following: a manual rotation takes over.
+// Stop following: a manual rotation takes over. Records that a hand owns the
+// camera, so a later keystroke does not re-aim it (see `manual` in createView).
 export function releaseAim(view) {
   view.aimLon = view.lon0;
   view.aimLat = view.lat0;
   view.following = false;
+  view.manual = true;
   return view;
 }
 

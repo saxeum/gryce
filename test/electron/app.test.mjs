@@ -69,6 +69,15 @@ const FIELD_COLUMNS = 80;
 const fontRad = (block) => (block.fontDeg * Math.PI) / 180;
 const fieldFillsShortSide = (s, block) =>
   near(FIELD_COLUMNS * fontRad(block) * s.radiusPx, Math.min(s.w, s.h), 1e-6);
+// The comfort zoom now fits the WHOLE sheet (both axes), so both the sheet's
+// width and its height are inside the frame, and the binding axis is snug.
+const SHEET_LINES = 75; // text.FIELD_COLUMNS x A4 lines at the default ratio
+const sheetFitsFrame = (s, block) => {
+  const f = fontRad(block) * s.radiusPx;
+  const sheetW = FIELD_COLUMNS * f;
+  const sheetH = SHEET_LINES * 1.5 * f;
+  return sheetW <= s.w + 0.5 && sheetH <= s.h + 0.5;
+};
 
 // Empty the buffer and restore the whole view (camera, font) to its opening
 // state. Tests share one page, so each must start from a known editor state.
@@ -277,10 +286,10 @@ test("C-b = is the comfort zoom: the sheet across the frame", async () => {
   await b.gryce("=");
   await frame();
   const s = await state();
-  // "=" sets the zoom so the block's 80-column sheet spans the short side (the
-  // same comfort zoom a double click or Tab gives). One font size, so this is
-  // just the comfort zoom.
-  assert.ok(fieldFillsShortSide(s, s.blocks[s.active]), "the sheet fills the short side");
+  // "=" sets the zoom so the block's whole sheet fits the frame (the same
+  // comfort zoom a double click or a block switch gives). One font size, so this
+  // is just the comfort zoom.
+  assert.ok(sheetFitsFrame(s, s.blocks[s.active]), "the whole sheet fits the frame");
   assert.equal(s.blocks[s.active].fontDeg, font, "the font is untouched (it is not a reset)");
 });
 
@@ -405,6 +414,49 @@ test("a manual rotation releases the follow (the camera does not fight the hand)
   assert.equal(later.view.lon0, turned.view.lon0, "view stayed where the hand put it");
 });
 
+/* The drag-then-type bug: a manual drag moved the view, but the very next
+ * keystroke re-aimed it back onto the field, because the keystroke path
+ * (forward -> done(true)) re-settled the camera. It is a real freeze of the
+ * user's hand, and it is silent -- the view just slides back. */
+test("typing does not drag the view back after a manual pan", async () => {
+  await reset();
+  await b.type("some text here");
+  await settle();
+  // drag the balloon well off the field (drag() takes CSS px, the window is
+  // 700x700; gryceState.w is device px, so do not use it here)
+  const side = await b.eval("innerWidth");
+  await b.drag(side / 2, side / 2, side / 2 + 120, side / 2 + 40);
+  await frame();
+  const dragged = await state();
+  assert.equal(dragged.view.following, false, "the drag released the follow");
+  assert.equal(dragged.view.manual, true, "and marked the camera manual");
+  // now type: the view must NOT move
+  for (const ch of "abc") await b.key(ch);
+  await frame();
+  const typed = await state();
+  assert.ok(near(typed.view.lon0, dragged.view.lon0, 1e-9), "lon0 held through typing");
+  assert.ok(near(typed.view.lat0, dragged.view.lat0, 1e-9), "lat0 held too");
+  assert.equal(typed.view.manual, true, "still the hand's camera");
+});
+
+test("a double click hands the camera back after a manual pan", async () => {
+  await reset();
+  await b.type("abcdefghij");
+  await settle();
+  const side = await b.eval("innerWidth");
+  await b.drag(side / 2, side / 2, side / 2 + 140, side / 2 + 30);
+  await frame();
+  assert.equal((await state()).view.manual, true, "manual after the drag");
+  // double click a point on the field: an explicit re-frame
+  const before = await state();
+  const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat);
+  await b.dblclick(Math.round(at.x), Math.round(at.y));
+  await settle();
+  const after = await state();
+  assert.equal(after.view.manual, false, "the double click took the camera back");
+  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-4), "and framed the field");
+});
+
 test("clicking places the caret and the view stays on the block's field", async () => {
   await reset();
   await b.type("abcdefghijklmnopqrstuvwxyz0123456789");
@@ -527,9 +579,9 @@ test("double click picks the block, sets the caret, and takes its comfort zoom",
   const after = await state();
   const b0 = after.blocks[0];
   assert.ok(near(after.caret, 3, 0.9), `caret landed on the click (got ${after.caret})`);
-  // the comfort zoom puts the block's whole 80-column field across the short
-  // side of the frame
-  assert.ok(fieldFillsShortSide(after, b0), "the comfort zoom, a field across the frame");
+  // the comfort zoom puts the block's WHOLE sheet -- all 80 columns and all 75
+  // lines -- inside the frame, so no part of the page is cropped
+  assert.ok(sheetFitsFrame(after, b0), "the comfort zoom fits the whole sheet");
   // and the view sits on the field's centre (column 40), not on the caret
   assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "centred on the field");
   assert.ok(near(after.view.lat0, after.fieldAt.lat, 1e-4), "at the insertion point's line");
@@ -564,8 +616,8 @@ test("double click does not zoom out to fit a long block", async () => {
 
   const after = await state();
   const b0 = after.blocks[after.active];
-  // It settled on the comfort zoom: the whole 80-column field across the frame.
-  assert.ok(fieldFillsShortSide(after, b0), "the comfort zoom, a field across the frame");
+  // It settled on the comfort zoom: the whole sheet inside the frame.
+  assert.ok(sheetFitsFrame(after, b0), "the comfort zoom fits the whole sheet");
   // and it did NOT fall to fit the whole block. The zoom that would fit every
   // glyph on screen is min(w,h) / (glyphs * font * radiusPx-per-unit-camZoom);
   // the block is far longer than the field, so that zoom is well below the
@@ -590,13 +642,13 @@ test("Tab lands on the next block, settled on a whole sheet", async () => {
   await settle();
   const first = await state();
   assert.equal(first.active, 0, "Tab cycled to the other block");
-  assert.ok(fieldFillsShortSide(first, first.blocks[0]), "settled on a whole sheet");
+  assert.ok(sheetFitsFrame(first, first.blocks[0]), "settled on a whole sheet");
   assert.ok(near(first.view.lon0, first.fieldAt.lon, 1e-9), "on its field centre");
   await b.gryce("n");
   await settle();
   const second = await state();
   assert.equal(second.active, 1, "and back again");
-  assert.ok(fieldFillsShortSide(second, second.blocks[1]), "its sheet too");
+  assert.ok(sheetFitsFrame(second, second.blocks[1]), "its sheet too");
   assert.ok(near(second.view.lon0, second.fieldAt.lon, 1e-9), "on its field centre");
 });
 
