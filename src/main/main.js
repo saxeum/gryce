@@ -29,6 +29,7 @@ import { createSink, newSessionId, logDir } from "./logsink.js";
 import { note as logEntry, formatEntry } from "../renderer/inputlog.js";
 import { createClient } from "./nvim.js";
 import { createBridge } from "./bridge.js";
+import { createRestartPolicy } from "./restart.js";
 
 // This file's directory: src/main/. The renderer it serves lives in a sibling,
 // src/renderer/.
@@ -245,7 +246,7 @@ function createWindow() {
 //     but not fatal (plan §10: "restart on crash and re-read blocks").
 let nvim = null;
 let bridge = null;
-let restarting = false;
+const restartPolicy = createRestartPolicy();
 const GRYCE_LUA = resolve(HERE, "nvim/gryce.lua");
 function startNeovim() {
   // Hand Neovim a cwd inside the file root, so a bare ":e name" lands there.
@@ -253,6 +254,7 @@ function startNeovim() {
   // guard and lands in the Files milestone.)
   nvim = createClient({ cwd: FILE_ROOT, args: ["--embed", "--headless", "-u", "NONE", "-c", `luafile ${GRYCE_LUA}`] });
   bridge = createBridge(nvim, { root: FILE_ROOT });
+  restartPolicy.started();
   logNote("nvim started");
   nvim.onExit((info) => {
     // `quitting` means we asked for this: close() sends SIGTERM, Neovim catches
@@ -266,17 +268,20 @@ function startNeovim() {
     logNote(quitting ? "nvim stopped" : note);
     if (quitting) return;
     console.error(`gryce: ${note}`);
-    // A spawn that never became a process (nvim missing, not executable, no
-    // interpreter) cannot be retried into existence: leave the app running
-    // without an engine -- gryce works that way (a plain browser run has no
-    // bridge) -- and say so once, rather than spin restarting it forever.
-    if (info?.error) {
-      logNote("no engine: running without Neovim");
+    // A spawn that never became a process cannot be retried into existence, and
+    // a doomed engine that dies the instant it starts (a bad binary, a missing
+    // interpreter) would otherwise be restarted forever. The policy counts rapid
+    // failures and stops; gryce runs without an engine (a plain browser run has
+    // no bridge either), so the app stays usable and says so once.
+    const verdict = restartPolicy.exited();
+    if (!verdict.restart) {
+      logNote(`no engine: Neovim failed ${verdict.failures} times; running without it`);
       return;
     }
-    // Restart: a crash or a `:qa!` lands here. The renderer re-reads its blocks
-    // from Neovim on the next sync, so a restart is visible but not fatal.
-    setTimeout(() => { try { startNeovim(); if (onRestart) onRestart(); } catch (e) { console.error("gryce: nvim restart failed", e); } }, 50);
+    // Restart: a crash or a `:qa!` lands here. Backed off, so a flapping engine
+    // does not spin. The renderer re-reads its blocks from Neovim on the next
+    // sync, so a restart is visible but not fatal.
+    setTimeout(() => { try { startNeovim(); if (onRestart) onRestart(); } catch (e) { console.error("gryce: nvim restart failed", e); } }, verdict.delay);
   });
   return bridge;
 }
