@@ -87,6 +87,22 @@ export function createBridge(client, { buf = 0 } = {}) {
     attached = true;
   }
 
+  // Read Neovim's command line, if it is on one. `:` and `/` put Neovim in mode
+  // "c" and leave getcmdline()/getcmdpos() answerable over RPC (they are NOT
+  // deferred, unlike most methods -- verified against 0.13.0), so gryce can show
+  // Neovim's own line without a UI attach or an autocmd notification channel.
+  // Returns null when no line is open, so callers can tell "no command line"
+  // from "an empty command line".
+  async function cmdlineState() {
+    const type = await client.callFunction("getcmdtype", []);
+    if (!type) return null; // only ":", "/", "?" etc. return a non-empty type
+    const [line, pos] = await Promise.all([
+      client.callFunction("getcmdline", []),
+      client.callFunction("getcmdpos", []),
+    ]);
+    return { type, line, pos }; // pos is 1-based, on the line, not the screen
+  }
+
   // read Neovim -> gryce, in gryce's own units (text line = "buffer text up to row").
   async function sync() {
     // Ask the mode FIRST: if a prefix key left the editor operator-pending, the
@@ -106,7 +122,10 @@ export function createBridge(client, { buf = 0 } = {}) {
     let caret = 0;
     for (let i = 0; i < row - 1; i++) caret += lines[i].length + 1;
     caret += cu;
-    return { text, caret, row, byteCol: col, mode: em.mode, modeName: em.mode, blocking: false };
+    // The command line is only meaningful while Neovim is in mode "c"; ask for it
+    // there, and skip the call otherwise (it would return "" and cost a round-trip).
+    const cmdline = em.mode === "c" ? await cmdlineState() : null;
+    return { text, caret, row, byteCol: col, mode: em.mode, modeName: em.mode, cmdline, blocking: false };
   }
 
   // write gryce -> Neovim: a (line, codeUnitCol) pushed as a byte column.

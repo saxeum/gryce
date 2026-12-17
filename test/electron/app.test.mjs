@@ -828,8 +828,62 @@ test("a bare ':' is Neovim's, not gryce's", async () => {
   await b.key(":");
   await frame();
   const s = await state();
-  assert.equal(s.cmdline.open, false, "gryce's line did not open");
+  assert.equal(s.cmdline.open, false, "gryce's own line did not open");
   assert.equal(s.nvimMode, "c", "Neovim is on its command line");
+  await b.key("Escape");
+  await frame();
+});
+
+test("Neovim's ':' line is shown along the bottom, and streams what you type", async () => {
+  // The complaint this fixes: Esc : left you on Neovim's command line with
+  // nothing on screen. gryce now draws Neovim's own line as chrome, live.
+  await reset();
+  await b.key("Escape"); // insert -> normal
+  await frame();
+  await b.key(":");
+  await frame();
+  // the line is a real DOM element, along the bottom-left, and in command mode
+  assert.equal((await state()).mode, "command", "command mode");
+  const shown = await b.eval(
+    `(() => { const el = document.querySelector("#cmdline");
+       const r = el.getBoundingClientRect();
+       return { show: el.hasAttribute("data-show"), left: Math.round(r.left), bottom: Math.round(r.bottom), h: Math.round(r.height) }; })()`,
+  );
+  assert.ok(shown.show, "the line is visible");
+  assert.ok(shown.left < 40, `along the left (left=${shown.left})`);
+  assert.ok(shown.h > 0, "and has height");
+  // it streams the typed text, and mirrors Neovim exactly
+  await b.type("w out.txt");
+  await frame();
+  const s = await state();
+  assert.equal(s.cmdline.nvim.line, "w out.txt", "the line holds what was typed");
+  assert.equal(s.cmdline.nvim.type, ":", "a : command line");
+  assert.equal(s.cmdline.nvim.pos, 10, "the caret is at the end");
+  assert.match(await b.eval('document.querySelector("#cmdline").textContent'), /w out\.txt/);
+  // Escape aborts and hides the line
+  await b.key("Escape");
+  await frame();
+  assert.equal((await state()).mode, "normal", "back to normal");
+  assert.ok(!(await b.eval('document.querySelector("#cmdline").hasAttribute("data-show")')), "the line hides");
+});
+
+test("Neovim's '/' search line shows too, and the caret tracks the position", async () => {
+  await reset();
+  await b.key("Escape");
+  await frame();
+  await b.key("/");
+  await frame();
+  await b.type("wo");
+  await frame();
+  const s = await state();
+  assert.equal(s.cmdline.nvim.type, "/", "a search line, not a : command");
+  assert.equal(s.cmdline.nvim.line, "wo");
+  assert.equal(s.mode, "command", "still 'command' mode while the line is up");
+  // move the caret left twice: pos is 1-based on the line
+  await b.key("ArrowLeft");
+  await b.key("ArrowLeft");
+  await frame();
+  assert.equal((await state()).cmdline.nvim.pos, 1, "caret moved to the line start");
   await b.key("Escape");
   await frame();
 });

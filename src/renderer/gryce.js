@@ -139,6 +139,10 @@ export async function run(canvas, ui = {}) {
   // is true while the line is up; `line` is the text being typed; `error` is the
   // last complaint. (Milestone 4 hands ":" to Neovim; until then gryce runs it.)
   const cmdline = { open: false, line: "", error: "" };
+  // Neovim's OWN command line ("/" or ":" typed in normal mode), streamed back
+  // in sync(). gryce draws it as chrome along the bottom, like vim's, so the
+  // user sees the line Neovim is editing. `pos` is a 1-based caret column.
+  const nvimCmdline = { open: false, type: "", line: "", pos: 1 };
 
   // The prefix cheat-sheet, shown by C-b ? / C-b h.
   const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- font, C-b g grid, C-b [/] cap, C-b : command, C-b q quit";
@@ -205,7 +209,7 @@ export async function run(canvas, ui = {}) {
   // actually been handled (the Neovim round-trip that follows is async).
   globalThis.gryceGen = 0;
   // Pull Neovim's mode string ("n", "i", "v", ...) into gryce's HUD vocabulary.
-  const gryceMode = (m) => (cmdline.open ? "command" : m && m.startsWith("i") ? "insert" : "normal");
+  const gryceMode = (m) => (cmdline.open || nvimCmdline.open ? "command" : m && m.startsWith("i") ? "insert" : "normal");
 
   // the yanked text, laid out as a small cap around the north pole. ctrl+shift+p
   // toggles it; the scale steps with ctrl+shift+[ and ].
@@ -407,6 +411,17 @@ export async function run(canvas, ui = {}) {
     if (typeof st.text === "string") b.text = st.text;
     if (typeof st.caret === "number") b.caret = text.clampCaret(b.text, st.caret);
     nvimMode = st.mode || nvimMode;
+    // Neovim's command line (":" / "/" in normal mode): mirror it so drawCmdline
+    // can show it. Absent in the payload (no line open) clears it.
+    if (st.cmdline) {
+      nvimCmdline.open = true;
+      nvimCmdline.type = st.cmdline.type || ":";
+      nvimCmdline.line = st.cmdline.line || "";
+      nvimCmdline.pos = st.cmdline.pos || (nvimCmdline.line.length + 1);
+    } else {
+      nvimCmdline.open = false;
+      nvimCmdline.line = "";
+    }
     keys.mode = gryceMode(nvimMode);
     b.dirty = true; // Neovim is authoritative; the block is unsaved
     dirty = true;
@@ -850,7 +865,12 @@ export async function run(canvas, ui = {}) {
       // mode would lag behind. gryceMode() folds cmdline.open in.
       mode: gryceMode(nvimMode), // "insert" | "normal" | "command"
       nvimMode, // the raw Neovim mode string ("n", "i", "v", ...)
-      cmdline: { open: cmdline.open, line: cmdline.line, error: cmdline.error },
+      cmdline: {
+        open: cmdline.open, line: cmdline.line, error: cmdline.error,
+        // Neovim's own line (a bare ":" / "/" in normal mode), so a test can see
+        // exactly what the bottom line shows and where its caret is.
+        nvim: { open: nvimCmdline.open, type: nvimCmdline.type, line: nvimCmdline.line, pos: nvimCmdline.pos },
+      },
       clip: { shown: clip.shown, scale: clip.scale, text: clip.text, glyphs: clip.shown && clip.text ? polarClip.layout(clip.text, { scale: clip.scale, poleLon: cam.lon0 }).glyphs.length : 0 },
       pending: keys.pending,
       hasNvim: !!nv,
@@ -891,33 +911,52 @@ export async function run(canvas, ui = {}) {
     }
   }
 
-  // Show or hide the ":" line, with its text and a block caret. It is DOM text,
-  // not on the balloon -- a command line is chrome, and it wants to be crisp and
-  // legible at any camera zoom, which the surface is not. Text is set via
-  // textContent on child spans, never innerHTML, so a path with "<" is safe.
+  // Show or hide the command line, with its text and a block caret. It is DOM
+  // text, not on the balloon -- a command line is chrome, and it wants to be
+  // crisp and legible at any camera zoom, which the surface is not. Text is set
+  // via textContent on child spans, never innerHTML, so a path with "<" is safe.
+  //
+  // Two lines can be up, and both look the same:
+  //   - Neovim's own ":" / "/" (normal mode): streamed live in sync(), with a
+  //     caret at the real command-line position. This is what a bare ":" gives.
+  //   - gryce's small line (C-b :): still gryce's own until the ":e/:w" commands
+  //     it carries migrate to Neovim, so it is drawn from `cmdline`.
   function drawCmdline() {
     if (!cmdEl) return;
-    const show = cmdline.open;
+    const show = cmdline.open || nvimCmdline.open;
     if (show) cmdEl.dataset.show = "";
     else delete cmdEl.dataset.show;
     if (!show) return;
     cmdEl.textContent = "";
-    const prompt = document.createElement("span");
-    prompt.textContent = ":";
-    cmdEl.append(prompt);
-    const body = document.createElement("span");
-    body.textContent = cmdline.line;
-    cmdEl.append(body);
-    const caret = document.createElement("span");
-    caret.className = "caret";
-    caret.textContent = " ";
-    cmdEl.append(caret);
-    if (cmdline.error) {
-      const err = document.createElement("span");
-      err.className = "err";
-      err.textContent = `  ${cmdline.error}`;
-      cmdEl.append(err);
+
+    const append = (text, cls) => {
+      const span = document.createElement("span");
+      if (cls) span.className = cls;
+      span.textContent = text;
+      cmdEl.append(span);
+      return span;
+    };
+
+    if (cmdline.open) {
+      // gryce's own line: text, then a caret block, then any error.
+      append(":");
+      append(cmdline.line);
+      append(" ", "caret");
+      if (cmdline.error) append(`  ${cmdline.error}`, "err");
+      return;
     }
+
+    // Neovim's line: prompt, text, and the caret drawn IN the text at `pos`
+    // (1-based). A block caret sits before the character it would insert at, so
+    // the text is split at pos-1. The trailing space keeps the caret visible at
+    // end-of-line.
+    const prompt = nvimCmdline.type === ":" ? ":" : nvimCmdline.type; // "/", "?", "=" ...
+    const line = nvimCmdline.line;
+    const at = Math.max(0, Math.min(line.length, nvimCmdline.pos - 1));
+    append(prompt);
+    append(line.slice(0, at));
+    append(line.charAt(at) || " ", "caret");
+    append(line.slice(at + 1));
   }
 
   // --- render --------------------------------------------------------------
