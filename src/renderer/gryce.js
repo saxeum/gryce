@@ -91,6 +91,15 @@ export async function run(canvas, ui = {}) {
   // embedded Neovim and this is how keys go out and state comes back. Absent in
   // a plain browser run, where editing keys have no engine to reach.
   const nv = globalThis.gryceNvim || null;
+  // The block whose Neovim buffer is CURRENT -- i.e. what a bridge read actually
+  // reflects. State from Neovim belongs to THIS block, not to bk(). The two differ
+  // for a moment whenever a block switch is queued behind an in-flight keystroke:
+  // bk() is the new block, but Neovim is still on the old one, and the old one's
+  // sync is on its way back. Writing that sync to bk() would pour one block's text
+  // into another (measured: type, then C-b c quickly, and "abc" landed in the new
+  // prompt). So reads go to nvBlock; a switch sets it once the switch has run.
+  let nvBlock = null; // a block OBJECT (stable across a splice), or null before startup
+  const focusedBlock = () => nvBlock || bk();
   // Which engine process the block buffer ids (b.nvBuf, G5) belong to. Every
   // sync carries the generation; when it changes, the engine restarted and the
   // ids are stale -- and reusable, so a stale id could name the wrong buffer.
@@ -576,7 +585,7 @@ export async function run(canvas, ui = {}) {
   }
 
   function applyNvimState(st) {
-    const b = bk();
+    const b = focusedBlock();
     if (typeof st.generation === "number" && st.generation !== engineGen) {
       if (engineGen !== null) onEngineRestart(); // not the first sync: a real restart
       engineGen = st.generation;
@@ -633,12 +642,25 @@ export async function run(canvas, ui = {}) {
         if (!made || !made.ok) return;
         b.nvBuf = made.bufferId;
       }
-      const r = await nv.useBuffer(b.nvBuf);
+      const r = await useBlockBuffer(b); // switch, and record whose reads these are
       if (r && r.ok) applyNvimState(r);
       await nv.caret(line, col);
       const r2 = await nv.sync();
       if (r2 && r2.ok) applyNvimState(r2);
+      // Publish now: the switch set b.nvBuf and moved the caret, which the test
+      // seam (and the HUD) should see without waiting for the next frame or key.
+      publish();
     });
+  }
+
+  // Switch Neovim to a block's buffer AND record that its reads now belong to it.
+  // Every place that makes a block's buffer current goes through here, so
+  // applyNvimState never writes one block's state into another -- even when a
+  // keystroke's sync is still in flight as the block changes.
+  async function useBlockBuffer(block) {
+    const r = await nv.useBuffer(block.nvBuf);
+    nvBlock = block;
+    return r;
   }
 
   // Drop the Neovim buffer a block owned (":q", delete, a discarded empty block).
@@ -767,7 +789,7 @@ export async function run(canvas, ui = {}) {
         } else {
           // into the block's own buffer: replace ITS lines (buffer 0 = current,
           // which useBuffer just made it), then read back
-          await nv.useBuffer(block.nvBuf);
+          await useBlockBuffer(block);
           const r = await nv.setLines(String(contents).split("\n"));
           if (r && r.ok) applyNvimState(r);
         }
@@ -811,7 +833,7 @@ export async function run(canvas, ui = {}) {
         // touched.
         let r;
         if (b.nvBuf !== null && nv.setLines) {
-          await nv.useBuffer(b.nvBuf);
+          await useBlockBuffer(b);
           r = await nv.setLines([""]);
         } else {
           r = await nv.open([""]);
@@ -1040,7 +1062,7 @@ export async function run(canvas, ui = {}) {
           // clear the block's OWN buffer (G5), so no other block is touched
           let r;
           if (b.nvBuf !== null && nv.setLines) {
-            await nv.useBuffer(b.nvBuf);
+            await useBlockBuffer(b);
             r = await nv.setLines([""]);
           } else {
             r = await nv.open([""]);
@@ -1481,16 +1503,18 @@ export async function run(canvas, ui = {}) {
       // Each block owns a Neovim buffer (G5); make the active block's, seeded
       // with its text, then point Neovim at it. `open` is kept as the fallback
       // for a preload without the buffer API (a browser run has no bridge at all).
+      const b0 = bk();
+      nvBlock = b0; // Neovim's reads from here belong to the opening block
       if (nv.newBuffer) {
-        const made = await nv.newBuffer(bk().text.split("\n"));
+        const made = await nv.newBuffer(b0.text.split("\n"));
         if (made && made.ok) {
-          bk().nvBuf = made.bufferId;
+          b0.nvBuf = made.bufferId;
           const r = await nv.useBuffer(made.bufferId);
           if (r && r.ok) { applyNvimState(r); dirty = true; hud(); }
           return;
         }
       }
-      const r = await nv.open(bk().text.split("\n"));
+      const r = await nv.open(b0.text.split("\n"));
       if (r && r.ok) { applyNvimState(r); dirty = true; hud(); }
     });
   }
