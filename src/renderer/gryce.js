@@ -32,7 +32,7 @@
  *                   semantics, the opposite of a drag)
  *   drag            turn the balloon with the surface under the pointer
  *   click           edit the nearest text block, caret where you clicked
- *   ctrl+click      start a new text block anchored there (standard scale)
+ *   ctrl+click      activate the sheet under the pointer, caret at its (0,0)
  *   double click    put the caret where you clicked, settle a whole sheet
  *   Tab / shift+Tab cycle the text blocks, each settled on a whole sheet
  *   C-b g           toggle the graticule
@@ -74,7 +74,7 @@ import * as polarClip from "./polarClip.js";
 import * as inputlog from "./inputlog.js";
 import { textColour, backgroundColour } from "./gridcolour.js";
 import { messageLine } from "./messageline.js";
-import { screenToLonLat, isVisible, formatAngle, visibleHalfSpan } from "./surface.js";
+import { screenToLonLat, isVisible, formatAngle, visibleHalfSpan, arcX } from "./surface.js";
 
 const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
 const COLOR_CARET = [0.43, 0.88, 0.43, 1.0];
@@ -167,6 +167,24 @@ export async function run(canvas, ui = {}) {
   // exactly the input a "it froze right after I..." report is about. Returns
   // plain strings, so it survives the IPC/Javascript boundary intact.
   globalThis.gryceInputDrain = () => inputLog.takePending().map(inputlog.formatEntry);
+  // Projection seams for the integration suite: a world (u, v) to a CSS-pixel
+  // screen point, and back to the sheet it lands on, using the SAME code the
+  // pointer handlers use. Tests clicking a spot on a particular sheet must aim
+  // with this rather than re-deriving the projection, or the two drift and a
+  // click lands on the wrong sheet.
+  globalThis.gryceScreenPoint = (lon, lat) => {
+    const r = radius();
+    const d = lon - cam.lon0;
+    return {
+      x: (size().w / 2 + arcX(d, cam.curv) * r) / dpr,
+      y: (size().h / 2 - (lat - cam.lat0) * r) / dpr,
+    };
+  };
+  globalThis.gryceSheetAt = (x, y) => {
+    const ll = screenToLonLat(x * dpr, y * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
+    if (!ll) return null; // past the limb: no sheet under the pointer
+    return sheet.sheetOf(ll.lon, ll.lat, metricsFor(bk()));
+  };
 
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
   if (!gl) throw new Error("no WebGL2 context");
@@ -292,12 +310,12 @@ export async function run(canvas, ui = {}) {
   const completion = { matches: [], forLine: null, sel: 0 };
 
   // The key helper panel: the prefix map (commands.HELP_ROWS), shown in the
-  // corner. Two ways in -- it appears the moment the prefix is armed (so the
-  // options are visible without pressing anything, and fades a beat later), and
-  // it stays while C-b ? is held open (dismissed by the next key). Attempting a
-  // dialogue, not a dialogue box: it never takes the keyboard.
-  let cheatSticky = false;
-  let cheatTimer = 0;
+  // corner. Two ways in -- arming the prefix, or C-b ? -- and in both it stays
+  // up until the next key, whatever that key is. NO timer: a map that vanishes
+  // after a beat is unreadable exactly when you have called it up to read it. It
+  // is a hint, not a dialogue box: it never takes the keyboard, and the key that
+  // lowers it is also the key that acts.
+  let cheatUp = false;
   function cheatHTML() {
     const line = (r) => `  <span class="k">${r.key}</span>  ${r.what}`;
     return (
@@ -311,20 +329,17 @@ export async function run(canvas, ui = {}) {
     const p = commands.PREFIX;
     return (p.ctrl ? "C-" : "") + (p.alt ? "M-" : "") + (p.shift ? "S-" : "") + p.key;
   }
-  // Show the helper; `sticky` keeps it up (C-b ?) until the next key, else it
-  // fades after a beat (the prefix was armed).
-  function showCheat(sticky) {
+  // Show the helper. It stays until hideCheat(), which the next keydown calls
+  // (see the top of onKeydown) -- there is no fade timer.
+  function showCheat() {
     if (!cheatEl) return;
     cheatEl.textContent = cheatHTML();
     cheatEl.hidden = false;
-    cheatSticky = sticky;
-    clearTimeout(cheatTimer);
-    if (!sticky) cheatTimer = setTimeout(() => { if (!cheatSticky) cheatEl.hidden = true; }, 1800);
+    cheatUp = true;
   }
   function hideCheat() {
     if (!cheatEl) return;
-    cheatSticky = false;
-    clearTimeout(cheatTimer);
+    cheatUp = false;
     cheatEl.hidden = true;
   }
   // The editor's live state, read from Neovim. Milestone 1 keeps a single
@@ -456,9 +471,10 @@ export async function run(canvas, ui = {}) {
     // suite needs a signal that this handler has run. A plain assignment is
     // synchronous, so it lands during the dispatch itself.
     globalThis.gryceGen = (globalThis.gryceGen || 0) + 1;
-    // A sticky key helper (C-b ?) is dismissed by the next key, whatever it is.
-    // This runs before any branch, so the key that raised it cannot lower it.
-    if (cheatSticky) hideCheat();
+    // The key helper is dismissed by the next key, whatever it is. This runs
+    // before any branch, so the key that raised it (the prefix, or C-b ?) cannot
+    // lower it -- only a key AFTER that does.
+    if (cheatUp) hideCheat();
     const ctrl = e.ctrlKey || e.metaKey;
     const b = bk();
     // Record the key before deciding anything, and keep the record so each
@@ -473,9 +489,8 @@ export async function run(canvas, ui = {}) {
     if (prefixArmed) {
       e.preventDefault();
       prefixArmed = false;
-      // the armed map was a hint; once the key lands it has done its job. A
-      // sticky one (C-b ?) is handled below and stays.
-      if (!cheatSticky) hideCheat();
+      // the armed map was a hint; the top-of-keydown dismissal has already
+      // lowered it, so there is nothing to do here.
       if (commands.isPrefix(e)) { rec.route = "prefix-literal"; return; } // C-b C-b is Neovim's page-up (a literal)
       const name = commands.commandFor(e);
       if (!name) { rec.route = "prefix-unknown"; flash(`no gryce command: ${e.key}`); done(false); return; }
@@ -487,7 +502,7 @@ export async function run(canvas, ui = {}) {
       e.preventDefault();
       rec.route = "prefix-armed";
       prefixArmed = true;
-      showCheat(false); // the moment you arm the prefix, show the map
+      showCheat(); // the moment you arm the prefix, show the map
       return;
     }
 
@@ -544,9 +559,11 @@ export async function run(canvas, ui = {}) {
         return;
       }
       case "newBlock": {
-        // a new, empty block at the view centre (the old ctrl+click)
-        const at = { lon: cam.lon0, lat: cam.lat0 };
-        buffers.addBlock(bufs, at);
+        // a new, empty block anchored to the sheet under the view centre: text
+        // begins at a sheet's (0,0), never at an arbitrary point.
+        const m = metricsFor(bk());
+        const { i, j } = sheet.sheetOf(cam.lon0, cam.lat0, m);
+        buffers.addBlockAtSheet(bufs, i, j, m);
         focusActiveBlock();
         settleView(false, true); // a new block is an explicit re-frame
         done(false);
@@ -627,8 +644,8 @@ export async function run(canvas, ui = {}) {
         done(false);
         return;
       case "help":
-        // C-b ? is the reference: keep it up until dismissed (any key).
-        showCheat(true);
+        // C-b ? is the reference map: it stays up until dismissed (any key).
+        showCheat();
         flash("prefix keys: press any key to dismiss");
         done(false);
         return;
@@ -1034,14 +1051,17 @@ export async function run(canvas, ui = {}) {
       return;
     }
     if (drag && !drag.moved) {
-      journal(inputlog.mouseEvent("up", e, { route: (e.ctrlKey || e.metaKey) ? "click:new-block" : "click:select" }));
+      journal(inputlog.mouseEvent("up", e, { route: (e.ctrlKey || e.metaKey) ? "click:sheet" : "click:select" }));
       const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
       if (ll) {
-        // ctrl+click drops a new block anchored where you clicked; a plain
-        // click picks the nearest block and places its caret.
+        // ctrl+click ACTIVATES the sheet under the pointer: the block that owns
+        // it becomes active and its caret goes to the sheet's top-left, (0,0).
+        // On an empty sheet there is no block to focus, so one is started there
+        // (anchored to the sheet corner) -- the old "new block under the
+        // pointer". A plain click still picks the nearest block and places its
+        // caret at the click.
         if (e.ctrlKey || e.metaKey) {
-          buffers.addBlock(bufs, ll); // a new, empty block becomes active
-          focusActiveBlock(); // point Neovim at it
+          activateSheetAt(ll.lon, ll.lat);
         } else {
           const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
           buffers.select(bufs, n.block, n.caret);
@@ -1085,6 +1105,22 @@ export async function run(canvas, ui = {}) {
     dirty = true;
     hud();
   });
+
+  // Activate the sheet under a world point: focus the block that owns it and put
+  // the caret at that sheet's (0,0). An empty sheet takes the old ctrl+click --
+  // a new block anchored to the sheet corner. (docs/sheets-gutters-and-focus.md
+  // §3b, with the empty-sheet decision from §5.)
+  function activateSheetAt(lon, lat) {
+    const m = metricsFor(bk());
+    const { i, j } = sheet.sheetOf(lon, lat, m);
+    const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
+    if (owner === null) {
+      buffers.addBlockAtSheet(bufs, i, j, m); // an empty sheet: start text there
+    } else {
+      buffers.select(bufs, owner, buffers.caretAtSheet(bufs.blocks[owner], i, j, m));
+    }
+    focusActiveBlock(); // Neovim must follow the block and caret
+  }
 
   // Hand a screen point to Neovim as a pointer event: project it onto the active
   // block, take the caret slot there, and send its (line, code-unit col) to the

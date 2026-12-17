@@ -521,22 +521,23 @@ async function projectToScreen(p) {
   })()`);
 }
 
-test("ctrl+click starts a new text block, and typing goes into it", async () => {
+test("ctrl+click on an empty sheet starts a block anchored to the sheet corner", async () => {
   await reset();
   await b.type("first");
   assert.equal((await state()).blocks.length, 1);
 
-  // ctrl+click up and to the left of the text, on the surface
+  // ctrl+click on a sheet with no text: a new block begins there, anchored to
+  // that sheet's (0,0) corner -- not to the raw point under the pointer.
   const spot = { x: 300, y: 300 };
   await b.click(spot.x, spot.y, { ctrl: true });
   const after = await state();
   assert.equal(after.blocks.length, 2, "a second block exists");
   assert.equal(after.active, 1, "and it is the active one");
   assert.equal(after.blocks[1].text, "", "starting empty");
-  assert.ok(after.blocks[1].caret === 0, "caret at its start");
-  // every block shares the one font size: 0.5 degrees per glyph, as the hud shows
+  assert.equal(after.blocks[1].caret, 0, "caret at its (0,0)");
+  // the anchor is a lattice corner: origin sits on the sheet grid, and every
+  // block shares the one font size
   assert.ok(Math.abs(after.blocks[1].fontDeg - 0.5) < 1e-9, "the one font, 0.5 deg/glyph");
-  assert.equal(after.blocks[1].fontDeg, after.blocks[0].fontDeg, "same as the first block");
 
   await b.type("second");
   const typed = await state();
@@ -544,20 +545,68 @@ test("ctrl+click starts a new text block, and typing goes into it", async () => 
   assert.equal(typed.blocks[1].text, "second", "typing went into the new block");
 });
 
-test("the new block is anchored where you clicked, not at the default origin", async () => {
+test("ctrl+click on a sheet with text activates it, caret at that sheet's (0,0)", async () => {
   await reset();
-  await b.type("here");
-  await settle(); // the camera must be still before we project a point onto it
+  await b.type("first");
+  // move the caret off (0,0) so activating the sheet has something to prove
+  await b.key("End");
+  await frame();
+  assert.ok((await state()).blocks[0].caret > 0, "the caret moved off the start");
+  // ctrl+click on the block's own (home) sheet: it activates, caret to (0,0).
+  // Find a point the APP confirms is on sheet (0,0) (a prior test may have left
+  // the camera rotated), by scanning the block's own glyphs.
+  await settle();
+  const spot = await aPointOnSheet(0, 0);
+  assert.ok(spot, "a point on the home sheet is on screen");
+  await b.click(spot.x, spot.y, { ctrl: true });
+  const s = await state();
+  assert.equal(s.active, 0, "the home sheet's block is active");
+  assert.equal(s.blocks[0].caret, 0, "and the caret is back at the sheet's (0,0)");
+});
+
+test("every new block is anchored to a sheet corner, not the click point", async () => {
+  await reset();
+  await b.type("first");
+  await settle();
   const before = await state();
   const home = before.blocks[0].origin;
-  assert.ok(before.view.following === false, "settled: nothing still moving");
-  // click a little left of, and below, the view centre: on the front face, and
-  // clearly away from the block's own origin, whatever the camera zoom is
-  const at = await projectFraction(-0.18, 0.18);
+  const font = before.blocks[0].fontDeg * Math.PI / 180; // one font, radians/glyph
+  const u = 80 * font; // one sheet's width in u
+  const v = 75 * font * 1.5; // one sheet's height in v
+  // a point at the centre of sheet (1,0), one sheet right of home
+  const target = { lon: home.lon + u + u / 2, lat: home.lat - v / 2 };
+  const at = await zoomUntilVisible(target.lon, target.lat);
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  assert.ok(at.x > 0 && at.x < css.w && at.y > 0 && at.y < css.h, "sheet (1,0) is on screen");
+  // the point really is on sheet (1,0), per the app's own inverse
+  assert.deepEqual(await b.eval(`globalThis.gryceSheetAt(${Math.round(at.x)}, ${Math.round(at.y)})`), { i: 1, j: 0 });
   await b.click(Math.round(at.x), Math.round(at.y), { ctrl: true });
   const made = (await state()).blocks[1];
-  assert.ok(Math.abs(made.origin.lon - home.lon) > 0.01, "anchored away in longitude");
-  assert.ok(Math.abs(made.origin.lat - home.lat) > 0.01, "anchored away in latitude");
+  assert.ok(made, "a block was created on the empty sheet");
+  // the origin is exactly the sheet corner -- a whole pitch from home, not the
+  // raw click point
+  assert.ok(Math.abs(made.origin.lon - (home.lon + u)) < 1e-9, `anchored to the corner in lon (${made.origin.lon})`);
+  assert.ok(Math.abs(made.origin.lat - home.lat) < 1e-9, `anchored to the corner in lat (${made.origin.lat})`);
+});
+
+test("ctrl+click on an extension sheet focuses the block and carets where text enters", async () => {
+  await reset();
+  // a line longer than W spills into sheet (1,0)
+  await b.type("x".repeat(100));
+  await settle();
+  const before = await state();
+  assert.ok(before.sheet.occupied.includes("1,0"), "text reached sheet (1,0)");
+  const home = before.blocks[0].origin;
+  const font = before.blocks[0].fontDeg * Math.PI / 180;
+  const u = 80 * font;
+  const v = 75 * font * 1.5;
+  const target = { lon: home.lon + u + u / 2, lat: home.lat - v / 2 }; // centre of sheet (1,0)
+  const at = await zoomUntilVisible(target.lon, target.lat);
+  await b.click(Math.round(at.x), Math.round(at.y), { ctrl: true });
+  const s = await state();
+  assert.equal(s.blocks.length, 1, "still one block (the text spilled, no new block)");
+  assert.equal(s.active, 0, "the spilling block is active");
+  assert.ok(s.blocks[0].caret >= 80, `caret at the entry cell, not (0,0) (got ${s.blocks[0].caret})`);
 });
 
 test("a plain click selects the nearest block to edit", async () => {
@@ -759,16 +808,67 @@ async function projectFraction(fx, fy) {
   })()`);
 }
 
-async function projectPoint(lon, lat) {
-  // mirrors surface.js project(): the sheet curves horizontally with v.curv
+// Zoom out one step at a time until `lon/lat` is comfortably on screen, then wait
+// for the camera to stop easing (its projection must be stable across frames), so
+// a click aimed with the result lands where we measured. Returns the screen point.
+async function zoomUntilVisible(lon, lat) {
+  // projectPoint returns CSS pixels; gryceState.w/h are DEVICE pixels. Compare in
+  // CSS, or an "on screen" test passes for a point the window does not show.
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  let at = await projectPoint(lon, lat);
+  const on = (p) => p.x > 40 && p.x < css.w - 40 && p.y > 40 && p.y < css.h - 40;
+  for (let i = 0; i < 16 && !on(at); i++) {
+    await b.wheel(300, { ctrl: true });
+    await frame();
+    at = await projectPoint(lon, lat);
+  }
+  // let the ease settle: the same world point must project to the same pixel
+  for (let i = 0; i < 200; i++) {
+    const p2 = await projectPoint(lon, lat);
+    if (Math.abs(p2.x - at.x) < 0.5 && Math.abs(p2.y - at.y) < 0.5) break;
+    at = p2;
+    await frame();
+  }
+  return at;
+}
+
+// A screen point the app itself places on sheet (i, j), or null. Scans the
+// active block's glyphs, so it works even if a prior test left the camera
+// rotated (which reset() deliberately does not restore).
+async function aPointOnSheet(i, j) {
+  const s = await state();
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  const cands = (s.glyphs || []).slice(0, 200);
+  for (const g of cands) {
+    const p = await projectPoint(g.lon, g.lat);
+    if (!(p.x > 20 && p.x < css.w - 20 && p.y > 20 && p.y < css.h - 20)) continue;
+    const sheet = await b.eval(`globalThis.gryceSheetAt(${Math.round(p.x)}, ${Math.round(p.y)})`);
+    if (sheet.i === i && sheet.j === j) return { x: Math.round(p.x), y: Math.round(p.y) };
+  }
+  return null;
+}
+
+// The screen centre, and the sheet the view is centred on, in lattice terms.
+async function centerSheet() {
   return b.eval(`(() => {
     const s = gryceState, v = s.view;
-    const k = v.curv;
-    const d = ${lon} - v.lon0;
-    const px = Math.sin(k*d)/k;
-    const py = ${lat} - v.lat0;
-    return { x: (s.w/2 + px*s.radiusPx)/devicePixelRatio, y: (s.h/2 - py*s.radiusPx)/devicePixelRatio };
+    const FONT = 0.5 * Math.PI / 180, lineH = FONT * 1.5;
+    const cols = s.sheet.cols, lines = s.sheet.lines;
+    // text.ORIGIN is sheet (0,0)'s corner: (-0.85, 0.35)
+    const i = Math.floor((v.lon0 - (-0.85)) / (cols * FONT));
+    const j = Math.floor((0.35 - v.lat0) / (lines * lineH));
+    return {
+      x: Math.round((s.w / 2) / devicePixelRatio),
+      y: Math.round((s.h / 2) / devicePixelRatio),
+      sheet: { i, j },
+    };
   })()`);
+}
+
+async function projectPoint(lon, lat) {
+  // the app's OWN forward projection, so a click aimed here lands where the app
+  // will read it back (re-deriving the maths here drifts and mis-aims)
+  return b.eval(`globalThis.gryceScreenPoint(${lon}, ${lat})`);
 }
 
 test("Escape is Neovim's; the prefix takes back an empty block", async () => {

@@ -7,7 +7,8 @@
  * edit.
  */
 
-import { ORIGIN, clampCaret, nearestCaret, caretLonLat, metrics } from "./text.js";
+import { ORIGIN, clampCaret, nearestCaret, caretLonLat, metrics, toIndex } from "./text.js";
+import { sheetIndex, sheetAnchor, sheetShape, regionEdges } from "./sheet.js";
 
 export function createBlock(origin = ORIGIN, text = "") {
   return {
@@ -44,6 +45,56 @@ export function addBlock(bufs, origin) {
   bufs.blocks.push(createBlock(origin));
   bufs.active = bufs.blocks.length - 1;
   return bufs;
+}
+
+// A block's HOME sheet: the lattice cell its origin sits at. A block is anchored
+// to a sheet's (0,0) corner, so this is the sheet the text begins on; text that
+// runs longer than a sheet spills into EXTENSION sheets to its right and below.
+export function blockSheet(b, m = metrics(), origin = ORIGIN) {
+  return sheetIndex(b.origin.lon, b.origin.lat, m, origin);
+}
+
+// A new block anchored to sheet (i, j)'s (0,0) corner -- the lattice form of
+// "start writing here". The origin is the sheet corner, not the click point.
+export function addBlockAtSheet(bufs, i, j, m = metrics(), origin = ORIGIN) {
+  return addBlock(bufs, sheetAnchor(i, j, m, origin));
+}
+
+// The caret index at which text enters sheet (i, j) of block `b`. For the block's
+// own home sheet that is 0 -- its (0,0), where the text begins. For an extension
+// sheet it is the cell where the text crosses in: (j - homeJ) sheets down and
+// (i - homeI) sheets across, so line = that many P-line pages and column = that
+// many W-column pages. Clamped, so a sheet the text never reaches gives the
+// nearest end rather than a bad index.
+export function caretAtSheet(b, i, j, m = metrics(), origin = ORIGIN, lineRatio) {
+  const home = blockSheet(b, m, origin);
+  const { cols, lines } = sheetShape(lineRatio);
+  const line = (j - home.j) * lines;
+  const col = (i - home.i) * cols;
+  if (line < 0 || col < 0) return 0; // a sheet before the block's home: its start
+  return clampCaret(b.text, toIndex(b.text, line, col));
+}
+
+// Which block owns sheet (i, j): the one anchored there, else the one whose text
+// spills into it. Returns the index, or null for an empty sheet. The first match
+// in block order wins, so a sheet two blocks could claim resolves predictably.
+export function blockForSheet(bufs, i, j, m = metrics(), origin = ORIGIN, occupiedFn = null) {
+  const home = bufs.blocks.findIndex((b) => {
+    const s = blockSheet(b, m, origin);
+    return s.i === i && s.j === j;
+  });
+  if (home >= 0) return home;
+  if (occupiedFn) {
+    const occ = occupiedFn(bufs.blocks, m, origin);
+    if (occ.has(`${i},${j}`)) {
+      // the first block, in order, whose text reaches this sheet
+      for (let k = 0; k < bufs.blocks.length; k++) {
+        const one = occupiedFn([bufs.blocks[k]], m, origin);
+        if (one.has(`${i},${j}`)) return k;
+      }
+    }
+  }
+  return null;
 }
 
 // Which block is nearest to a point on the balloon, and the caret slot within

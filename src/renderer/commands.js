@@ -97,7 +97,7 @@ export const HELP_POINTER = [
   { key: "drag", what: "rotate the balloon" },
   { key: "wheel", what: "scroll the sheet; ctrl/alt+wheel zoom" },
   { key: "click", what: "pick the block, place the caret" },
-  { key: "ctrl+click", what: "new block where you clicked" },
+  { key: "ctrl+click", what: "activate the sheet, caret at its 0,0" },
   { key: "double-click", what: "pick the block, comfort-zoom it" },
   { key: "shift+drag", what: "select in Neovim (visual)" },
   { key: "shift+wheel", what: "scroll the buffer in Neovim" },

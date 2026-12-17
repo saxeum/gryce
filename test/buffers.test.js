@@ -143,3 +143,51 @@ test("forgetBuffers clears every block's handle (an engine restart)", () => {
   assert.deepEqual(bufs.blocks.map((b) => b.nvBuf), [null, null],
     "ids from the dead engine are dropped, not reused");
 });
+
+import * as sh from "../src/renderer/sheet.js";
+import { FIELD_COLUMNS } from "../src/renderer/text.js";
+
+test("blockSheet is the lattice cell a block's origin sits in", () => {
+  const bufs = b.createBuffers(); // the default block is at ORIGIN = sheet (0,0)
+  assert.deepEqual(b.blockSheet(bufs.blocks[0]), { i: 0, j: 0 });
+  b.addBlockAtSheet(bufs, 1, 2);
+  assert.deepEqual(b.blockSheet(b.activeBlock(bufs)), { i: 1, j: 2 });
+});
+
+test("addBlockAtSheet anchors to the sheet corner, not an arbitrary point", () => {
+  const bufs = b.createBuffers();
+  b.addBlockAtSheet(bufs, 2, 1);
+  const blk = b.activeBlock(bufs);
+  assert.deepEqual(blk.origin, sh.sheetAnchor(2, 1), "origin is exactly the sheet corner");
+  assert.notEqual(blk.origin.lon, 0.4, "and not the click point");
+});
+
+test("caretAtSheet: home sheet -> caret 0; an extension sheet -> where text enters", () => {
+  const bufs = b.createBuffers();
+  const blk = bufs.blocks[0]; // home (0,0)
+  // text long enough to reach sheet (1,0): W columns puts a char on sheet 1
+  blk.text = "x".repeat(FIELD_COLUMNS + 3);
+  assert.equal(b.caretAtSheet(blk, 0, 0), 0, "home sheet is the start");
+  // sheet (1,0) is entered at line 0, column W (the first cell of the next sheet)
+  assert.equal(b.caretAtSheet(blk, 1, 0), FIELD_COLUMNS, "enters at column W of line 0");
+});
+
+test("caretAtSheet: a sheet below the home enters at line P", () => {
+  const bufs = b.createBuffers();
+  const blk = bufs.blocks[0];
+  const { lines } = sh.sheetShape();
+  blk.text = Array.from({ length: lines + 2 }, () => "y").join("\n");
+  // sheet (0,1) is entered at line P (the first line past the home sheet's P)
+  const linesText = blk.text.split("\n").slice(0, lines).join("\n");
+  assert.equal(b.caretAtSheet(blk, 0, 1), linesText.length + 1, "enters at the start of line P");
+  assert.notEqual(b.caretAtSheet(blk, 0, 1), 0, "a lower sheet is not the start");
+});
+
+test("blockForSheet: finds the block anchored to a sheet, else its spiller", () => {
+  const bufs = b.createBuffers();
+  assert.equal(b.blockForSheet(bufs, 0, 0, undefined, undefined, sh.occupied), 0, "home sheet -> block 0");
+  assert.equal(b.blockForSheet(bufs, 5, 5, undefined, undefined, sh.occupied), null, "an empty sheet -> none");
+  // a long line spills into sheet (1,0)
+  bufs.blocks[0].text = "z".repeat(FIELD_COLUMNS + 1);
+  assert.equal(b.blockForSheet(bufs, 1, 0, undefined, undefined, sh.occupied), 0, "the spilling block owns it");
+});

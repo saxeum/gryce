@@ -84,3 +84,36 @@ test("occupied ignores an empty block, and a block below spans the sheet below",
   const occ = sh.occupied(bufs.blocks, m);
   assert.ok(occ.has("0,1"), "a line a whole sheet down is sheet (0,1)");
 });
+
+test("sheetAnchor(i,j) is sheetOrigin(i,j) -- text starts at a sheet corner", () => {
+  assert.deepEqual(sh.sheetAnchor(0, 0, m), sh.sheetOrigin(0, 0, m));
+  assert.deepEqual(sh.sheetAnchor(1, 2, m), sh.sheetOrigin(1, 2, m));
+  assert.deepEqual(sh.sheetAnchor(0, 0, m), ORIGIN, "and sheet (0,0) is text.ORIGIN");
+});
+
+test("sheetOf is sheetIndex -- which sheet a point falls in", () => {
+  assert.deepEqual(sh.sheetOf(ORIGIN.lon + 1e-9, ORIGIN.lat - 1e-9, m), { i: 0, j: 0 });
+  const o = sh.sheetOrigin(2, 3, m);
+  assert.deepEqual(sh.sheetOf(o.lon + 1e-9, o.lat - 1e-9, m), { i: 2, j: 3 });
+});
+
+test("regionEdges: home is (0,0); text enters from the left/above off home", () => {
+  assert.deepEqual(sh.regionEdges(0, 0), { entersLeft: false, entersTop: false, isHome: true });
+  assert.deepEqual(sh.regionEdges(1, 0), { entersLeft: true, entersTop: false, isHome: false });
+  assert.deepEqual(sh.regionEdges(0, 1), { entersLeft: false, entersTop: true, isHome: false });
+  assert.deepEqual(sh.regionEdges(2, 3), { entersLeft: true, entersTop: true, isHome: false });
+});
+
+test("sheetGutter: the home sheet takes the margin; a flowing edge is flush", () => {
+  const g = { top: 2, left: 3 };
+  assert.deepEqual(sh.sheetGutter(0, 0, g), { top: 2, left: 3 }, "home takes the whole gutter");
+  assert.deepEqual(sh.sheetGutter(1, 0, g), { top: 2, left: 0 }, "text enters left -> no left margin");
+  assert.deepEqual(sh.sheetGutter(0, 1, g), { top: 0, left: 3 }, "text enters top -> no top margin");
+  assert.deepEqual(sh.sheetGutter(1, 1, g), { top: 0, left: 0 }, "enters both -> flush");
+});
+
+test("the default gutter is zero: today's edge-to-edge tiling, stated", () => {
+  for (const [i, j] of [[0, 0], [1, 0], [0, 1], [3, 4]]) {
+    assert.deepEqual(sh.sheetGutter(i, j), { top: 0, left: 0 }, `(${i},${j}) flush`);
+  }
+});
