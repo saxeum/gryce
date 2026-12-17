@@ -63,8 +63,9 @@ import * as view from "./view.js";
 import * as geometry from "./geometry.js";
 import * as buffers from "./buffers.js";
 import * as serialize from "./serialize.js";
-import * as keymap from "./keymap.js";
+import * as nvimkeys from "./nvimkeys.js";
 import * as excmd from "./excmd.js";
+import * as commands from "./commands.js";
 import * as files from "./files.js";
 import * as polarClip from "./polarClip.js";
 import { screenToLonLat, isVisible, formatAngle } from "./sphere.js";
@@ -82,6 +83,10 @@ export async function run(canvas, ui = {}) {
   // backend, so ":e" / ":w" name real files. This is the one line where the app
   // touches its host -- everything downstream sees only files.js's read/write.
   if (globalThis.gryceFiles) files.useBackend(globalThis.gryceFiles);
+  // The editing bridge: the renderer has no editor, so the main process owns an
+  // embedded Neovim and this is how keys go out and state comes back. Absent in
+  // a plain browser run, where gryce falls back to its own (old) keymap.
+  const nv = globalThis.gryceNvim || null;
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
   if (!gl) throw new Error("no WebGL2 context");
 
@@ -130,10 +135,16 @@ export async function run(canvas, ui = {}) {
   const cam = view.createView();
   let dirty = true;
   const bk = () => buffers.activeBlock(bufs); // the block being edited
-  // the ":" command line, held here (keymap only says what a key means). `line`
-  // is the text being typed; `error` is the last complaint, shown until the next
-  // command. Command mode is keys.mode === "command".
-  const cmdline = { line: "", error: "" };
+  // the ":" command line, held here while gryce still owns ":" itself. `open`
+  // is true while the line is up; `line` is the text being typed; `error` is the
+  // last complaint. (Milestone 4 hands ":" to Neovim; until then gryce runs it.)
+  const cmdline = { open: false, line: "", error: "" };
+
+  // The prefix cheat-sheet, shown by C-b ? / C-b h.
+  const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- font, C-b g grid, C-b [/] cap, C-b : command, C-b q quit";
+  // The editor's live state, read from Neovim. Milestone 1 keeps a single
+  // buffer; the active block's text/caret are a read-only cache of this.
+  let nvimMode = "n";
   // "dirty" means "there are unsaved changes worth losing". An empty block is
   // not that: the app already treats an empty block as disposable (Escape takes
   // it back), so there is nothing for ":e" or ":q" to protect. Only a block
@@ -148,11 +159,21 @@ export async function run(canvas, ui = {}) {
 
   // --- input ---------------------------------------------------------------
   // --- keys ----------------------------------------------------------------
-  // helix-style: the editing keys are modal. We start in *insert* so the canvas
-  // types as you go; Escape drops to *normal*, where h/j/k/l and the rest move
-  // and operate. App chords (ctrl+s, camera, graticule) work in either mode.
-  const keys = keymap.createModeState();
-  keys.mode = "insert";
+  // Neovim is the editing engine now: normal/insert/visual modes, motions,
+  // operators and undo are all its own (plan §3). gryce forwards keystrokes and
+  // reads the resulting state back; it keeps only its own gestures (camera
+  // chords, Tab, click, the ":" line for now) and one local notion -- "command
+  // mode", while gryce's own ":" line is open.
+  const keys = { mode: "normal", pending: "" };
+  // Whether the tmux-style prefix is armed (the next key is a gryce command).
+  // See docs/keymap-proposal.md.
+  let prefixArmed = false;
+  // A synchronous key counter, set at startup and bumped in the keydown handler.
+  // The integration suite waits on it to know the listener is live and a key has
+  // actually been handled (the Neovim round-trip that follows is async).
+  globalThis.gryceGen = 0;
+  // Pull Neovim's mode string ("n", "i", "v", ...) into gryce's HUD vocabulary.
+  const gryceMode = (m) => (cmdline.open ? "command" : m && m.startsWith("i") ? "insert" : "normal");
 
   // the yanked text, laid out as a small cap around the north pole. ctrl+shift+p
   // toggles it; the scale steps with ctrl+shift+[ and ].
@@ -162,225 +183,252 @@ export async function run(canvas, ui = {}) {
   const capAdvance = polarClip.POLAR.capDeg * (Math.PI / 180) * 0.045; // a small glyph on the cap
 
   window.addEventListener("keydown", (e) => {
+    // Bump a synchronous counter on every keydown, before anything else. The
+    // integration suite waits on it: the async Neovim round-trip a key triggers
+    // may not be enqueued yet when the test examines state, and gryce's own
+    // gestures (prefix commands, camera chords) never enqueue one at all, so the
+    // suite needs a signal that this handler has run. A plain assignment is
+    // synchronous, so it lands during the dispatch itself.
+    globalThis.gryceGen = (globalThis.gryceGen || 0) + 1;
     const ctrl = e.ctrlKey || e.metaKey;
     const b = bk();
 
-    // --- app chords, the same in both modes ---
-    if (ctrl && !e.shiftKey && e.key.toLowerCase() === "s") {
+    // --- the prefix (docs/keymap-proposal.md) -------------------------------
+    // By default every keystroke is Neovim's. gryce's own commands are reached
+    // through a tmux-style prefix: arm it, then the next key is a gryce command.
+    // Neovim sees neither the prefix nor the command key.
+    if (prefixArmed) {
       e.preventDefault();
-      save();
+      prefixArmed = false;
+      if (commands.isPrefix(e)) return; // C-b C-b is Neovim's page-up (a literal)
+      const name = commands.commandFor(e);
+      if (!name) { flash(`no gryce command: ${e.key}`); done(false); return; }
+      runPrefix(name, e);
       return;
     }
-    if (ctrl && !e.shiftKey && e.key.toLowerCase() === "o") {
+    if (commands.isPrefix(e)) {
       e.preventDefault();
-      picker?.click();
+      prefixArmed = true;
       return;
     }
-    if (ctrl && e.shiftKey && e.key.toLowerCase() === "r") {
+
+    // --- gryce's ":" command line (until milestone 4) ---
+    // With the line open, nearly every key edits it. Neovim is not involved.
+    if (cmdline.open) {
       e.preventDefault();
-      Object.assign(cam, view.reset());
-      buffers.resetRatios(bufs);
-      done(true);
-      return;
-    }
-    if (ctrl && e.key.startsWith("Arrow")) {
-      e.preventDefault();
-      view.releaseAim(view.rotate(cam, e.key)); // a hand on the balloon
-      done(false); // and do NOT settle: re-aiming would fight the hand
-      return;
-    }
-    if (ctrl && (e.key === "=" || e.key === "+")) {
-      e.preventDefault();
-      buffers.bumpRatio(b, +1, view.stepDamp(cam.camZoom));
-      done(true);
-      return;
-    }
-    if (ctrl && (e.key === "-" || e.key === "_")) {
-      e.preventDefault();
-      buffers.bumpRatio(b, -1, view.stepDamp(cam.camZoom));
-      done(true);
-      return;
-    }
-    if (ctrl && e.shiftKey && e.key.toLowerCase() === "p") {
-      e.preventDefault();
-      clip.shown = !clip.shown; // ctrl+shift+p: show the clipboard around the pole
+      if (e.key === "Escape") { closeCmdline(); return; }
+      if (e.key === "Enter") { submitCmdline(); return; }
+      if (e.key === "Backspace") { cmdline.line = cmdline.line.slice(0, -1); return; }
+      if (e.key.length === 1 && !ctrl) cmdline.line += e.key;
       done(false);
       return;
     }
-    if (ctrl && e.shiftKey && (e.key === "]" || e.key === "[")) {
-      e.preventDefault();
-      clip.scale = polarClip.stepScale(clip.scale, e.key === "]" ? +1 : -1);
-      done(false);
-      return;
-    }
-    if (ctrl && e.key.toLowerCase() === "c") {
-      e.preventDefault();
-      copyBlock();
-      return;
-    }
-    if (ctrl && e.key.toLowerCase() === "x") {
-      e.preventDefault();
-      cutBlock();
-      return;
-    }
-    if (ctrl && e.key.toLowerCase() === "v") {
-      e.preventDefault();
-      paste().then((did) => done(did));
-      return;
-    }
-    if (ctrl) return; // leave any other ctrl chord to the browser
 
-    // --- keys that are the same in both modes ---
-    // arrow / Home / End move the caret in insert too (you expect a text field
-    // to respond to them); h/j/k/l are the normal-mode equivalents.
-    const ARROWS = {
-      ArrowLeft: keymap.CMD.left,
-      ArrowRight: keymap.CMD.right,
-      ArrowUp: keymap.CMD.up,
-      ArrowDown: keymap.CMD.down,
-      Home: keymap.CMD.lineStart,
-      End: keymap.CMD.lineEnd,
-    };
-    if (ARROWS[e.key] && keys.mode === "insert") {
-      e.preventDefault();
-      done(applyAction({ cmd: ARROWS[e.key] }));
-      return;
-    }
-    if (e.key === "`") {
-      e.preventDefault();
-      view.toggleGrid(cam);
-      done(false);
-      return;
-    }
-    if (e.key === "Tab" && buffers.count(bufs) > 1) {
-      e.preventDefault();
-      buffers.select(bufs, (bufs.active + (e.shiftKey ? -1 : 1) + buffers.count(bufs)) % buffers.count(bufs));
-      // land on the next block at its own comfort zoom: blocks carry their own
-      // font scale, so one zoom cannot suit them all
-      cam.camZoom = view.comfortZoom(bk().ratio);
-      done(true); // and ease to its field (done -> settleView)
-      return;
-    }
+    // --- clipboard: a documented exception ----------------------------------
+    // gryce's clipboard is still its own until milestone 6 wires Neovim's
+    // registers to the OS clipboard (plan §6). ctrl+c/x/v copy/cut/paste the
+    // whole active block, through Neovim so the two never diverge. These are the
+    // only direct (unprefixed) gryce chords left; everything else is Neovim's.
+    if (ctrl && e.key.toLowerCase() === "c") { e.preventDefault(); copyBlock(); return; }
+    if (ctrl && e.key.toLowerCase() === "x") { e.preventDefault(); cutBlock(); return; }
+    if (ctrl && e.key.toLowerCase() === "v") { e.preventDefault(); paste().then((did) => done(did)); return; }
 
-    // In normal mode Escape leaves no pending key and takes back an empty block
-    // (or selects the previous); in insert mode Escape is the way into normal.
-    if (e.key === "Escape" && keys.mode === "normal") {
-      e.preventDefault();
-      keys.pending = "";
-      if (!buffers.discardIfEmpty(bufs)) {
-        if (buffers.count(bufs) > 1) buffers.select(bufs, (bufs.active - 1 + buffers.count(bufs)) % buffers.count(bufs));
-      }
-      done(true);
-      return;
-    }
-
-    // --- the ":" command line ---
-    // In command mode almost every key is line editing: the app chords above
-    // still work (they returned already), everything else goes to the line.
-    if (keys.mode === "command") {
-      const { action } = keymap.commandKey(e.key, { ctrl, alt: e.altKey });
-      if (!action) return; // not ours; let the browser have it
-      e.preventDefault();
-      done(applyAction(action));
-      return;
-    }
-
-    // --- modal editing keys ---
-    const { action, pending } = keys.mode === "insert"
-      ? keymap.insertKey(e.key, { ctrl, alt: e.altKey })
-      : keymap.normalKey(e.key, keys.pending);
-    keys.pending = pending;
-    if (!action) return; // not ours; let the browser have it
+    // --- everything else is Neovim's ----------------------------------------
+    // Translate the DOM event to Neovim's notation and forward it; read the
+    // resulting state back. Escape, arrows, Tab, ctrl chords and every printable
+    // key are Neovim's now (plan §1) -- including Esc, which is never
+    // intercepted (keymap-proposal §3).
+    const seq = nvimkeys.encodeKey(e.key, { ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey });
+    if (seq == null) return; // not ours; let the browser have it
     e.preventDefault();
-    done(applyAction(action));
+    forward(seq);
   });
 
-  // carry out one keymap action on the active block. Returns whether the caret
-  // moved (so the camera should follow it).
-  function applyAction(a) {
+  // One gryce command, run after the prefix. `e` carries the modifiers (shift
+  // picks e.g. capGrow vs capShrink; the table already named the command).
+  function runPrefix(name, e) {
     const b = bk();
-    if (a.line) return applyLine(a.line);
-    if (a.mode) {
-      keys.mode = a.mode;
-      keys.pending = "";
-      if (a.mode === "command") {
-        cmdline.line = ""; // a fresh ":" line
+    switch (name) {
+      case "nextBlock":
+      case "prevBlock": {
+        if (buffers.count(bufs) > 1) {
+          const dir = name === "nextBlock" ? 1 : -1;
+          buffers.select(bufs, (bufs.active + dir + buffers.count(bufs)) % buffers.count(bufs));
+          cam.camZoom = view.comfortZoom(bk().ratio);
+          focusActiveBlock();
+        }
+        done(true);
+        return;
+      }
+      case "newBlock": {
+        // a new, empty block at the view centre (the old ctrl+click)
+        const at = { lon: cam.lon0, lat: cam.lat0 };
+        buffers.addBlock(bufs, at);
+        focusActiveBlock();
+        done(true);
+        return;
+      }
+      case "deleteBlock": {
+        if (!buffers.discardIfEmpty(bufs) && buffers.count(bufs) > 1) {
+          buffers.select(bufs, (bufs.active - 1 + buffers.count(bufs)) % buffers.count(bufs));
+        }
+        focusActiveBlock();
+        done(true);
+        return;
+      }
+      case "saveDocument":
+        save();
+        return;
+      case "openDocument":
+        picker?.click();
+        return;
+      case "comfortZoom":
+        cam.camZoom = view.comfortZoom(b.ratio);
+        done(true);
+        return;
+      case "fontGrow":
+        stepFont(b, +1);
+        return;
+      case "fontShrink":
+        stepFont(b, -1);
+        return;
+      case "camLeft":
+      case "camRight":
+      case "camUp":
+      case "camDown": {
+        const dir = { camLeft: "ArrowLeft", camRight: "ArrowRight", camUp: "ArrowUp", camDown: "ArrowDown" }[name];
+        view.releaseAim(view.rotate(cam, dir)); // a hand on the balloon
+        done(false); // and do NOT settle: re-aiming would fight the hand
+        return;
+      }
+      case "toggleGrid":
+        view.toggleGrid(cam);
+        done(false);
+        return;
+      case "capGrow":
+        clip.scale = polarClip.stepScale(clip.scale, +1);
+        clip.shown = true;
+        done(false);
+        return;
+      case "capShrink":
+        clip.scale = polarClip.stepScale(clip.scale, -1);
+        clip.shown = true;
+        done(false);
+        return;
+      case "commandLine":
+        cmdline.open = true;
+        cmdline.line = "";
         cmdline.error = "";
-      }
-      // some mode switches move first: a -> right, I -> line start, A -> line
-      // end, o / O -> open a line. Run that here, then we are in insert.
-      return a.cmd ? applyCommand(a.cmd) : false;
+        done(false);
+        return;
+      case "help":
+        flash(HELP);
+        done(false);
+        return;
+      case "quit":
+        window.close();
+        return;
+      default:
+        done(false);
     }
-    if (a.insert !== undefined) {
-      ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, a.insert));
-      b.dirty = true;
-      return true;
-    }
-    return applyCommand(a.cmd);
   }
 
-  // run a named command on the active block; returns whether the caret moved
-  function applyCommand(cmd) {
+  // Step the active block's font, compensating the camera so the text keeps its
+  // on-screen size (docs/keymap-proposal.md §4a). The font step is damped near
+  // the comfort zoom (view.stepDamp), so a press there is a small move; the zoom
+  // compensation is exact (view.compensateFont). The field's centre moves with
+  // the ratio, so re-aim afterwards, like any other edit.
+  function stepFont(b, dir) {
+    const oldRatio = b.ratio;
+    buffers.bumpRatio(b, dir, view.stepDamp(cam.camZoom));
+    cam.camZoom = view.compensateFont(cam.camZoom, oldRatio, b.ratio);
+    done(true);
+  }
+
+  // Forward a keystroke string to Neovim and read the fresh state back. When
+  // there is no bridge (a plain browser run, or tests of the pure modules), the
+  // call is a no-op and the app still draws whatever it has.
+  // Every call that talks to Neovim goes through this one chain, in order: a
+  // keystroke must not overtake the startup seed, nor a load, nor another key.
+  // The tail is published as gryceIdle so an integration test can wait for the
+  // editor to settle before reading state (the calls are async by nature).
+  let nvQueue = Promise.resolve();
+  function queue(fn) {
+    nvQueue = nvQueue.then(fn, fn); // run even if the previous step rejected
+    globalThis.gryceIdle = nvQueue;
+    return nvQueue;
+  }
+
+  function forward(seq) {
+    if (!nv) { done(false); return; }
+    queue(async () => {
+      const r = await nv.input(seq);
+      if (r && r.ok) applyNvimState(r);
+      done(true);
+    });
+  }
+
+  // Pull Neovim's state onto the active block: its text and caret become a
+  // read-only cache of Neovim (plan §10, one source of truth). Also the mode.
+  function applyNvimState(st) {
     const b = bk();
-    switch (cmd) {
-      case keymap.CMD.left: b.caret = text.moveCaret(b.text, b.caret, -1); break;
-      case keymap.CMD.right: b.caret = text.moveCaret(b.text, b.caret, +1); break;
-      case keymap.CMD.up: b.caret = text.moveLine(b.text, b.caret, -1); break;
-      case keymap.CMD.down: b.caret = text.moveLine(b.text, b.caret, +1); break;
-      case keymap.CMD.wordBack: b.caret = text.wordBack(b.text, b.caret); break;
-      case keymap.CMD.wordForward: b.caret = text.wordForward(b.text, b.caret); break;
-      case keymap.CMD.wordEnd: b.caret = text.wordEnd(b.text, b.caret); break;
-      case keymap.CMD.lineStart: b.caret = text.lineStart(b.text, b.caret); break;
-      case keymap.CMD.lineEnd: b.caret = text.lineEnd(b.text, b.caret); break;
-      case keymap.CMD.firstLine: b.caret = 0; break;
-      case keymap.CMD.lastLine: b.caret = b.text.length; break;
-      case keymap.CMD.deleteChar: ({ text: b.text, caret: b.caret } = text.del(b.text, b.caret)); b.dirty = true; break;
-      case keymap.CMD.backspaceChar: ({ text: b.text, caret: b.caret } = text.backspace(b.text, b.caret)); b.dirty = true; break;
-      case keymap.CMD.openLineBelow:
-        ({ text: b.text, caret: b.caret } = text.insert(b.text, text.lineEnd(b.text, b.caret), "\n"));
-        b.dirty = true;
-        break;
-      case keymap.CMD.openLineAbove: {
-        const at = text.lineStart(b.text, b.caret);
-        ({ text: b.text, caret: b.caret } = text.insert(b.text, at, "\n"));
-        b.caret = at; // sit on the new empty line
-        b.dirty = true;
-        break;
-      }
-      case keymap.CMD.yank: copyBlock(); return false;
-      case keymap.CMD.paste: paste().then((did) => done(did)); return false;
-      case keymap.CMD.undo:
-      case keymap.CMD.redo:
-        return false; // not wired yet
-      default: return false;
-    }
-    return true;
+    if (typeof st.text === "string") b.text = st.text;
+    if (typeof st.caret === "number") b.caret = text.clampCaret(b.text, st.caret);
+    nvimMode = st.mode || nvimMode;
+    keys.mode = gryceMode(nvimMode);
+    b.dirty = true; // Neovim is authoritative; the block is unsaved
+    dirty = true;
   }
 
-  // --- the ":" command line -------------------------------------------------
-  // Edit and run the line. Keymap decides what a key means; this holds the text
-  // (in cmdline) and, on submit, parses the line with excmd and runs it.
-  function applyLine(edit) {
-    if (edit.insert !== undefined) {
-      cmdline.line += edit.insert;
-      return false;
-    }
-    if (edit.backspace) {
-      cmdline.line = cmdline.line.slice(0, -1);
-      return false;
-    }
-    if (edit.submit) {
-      runCommandLine(cmdline.line);
-      return false;
-    }
-    return false;
+  // Make Neovim's single buffer match the active block: replace its text, then
+  // push the caret. Called whenever the active block changes (a click, Tab, a
+  // new block) or its caret is set from the screen (plan §3, the "caret write
+  // direction" gap). The block's caret is in code units; the bridge converts to
+  // Neovim's byte column. Blocks that are not active are frozen -- their cached
+  // text is kept, not edited, until they become active again.
+  function focusActiveBlock() {
+    if (!nv) return Promise.resolve();
+    const b = bk();
+    const { line, col } = text.lineCol(b.text, b.caret);
+    return queue(async () => {
+      const r = await nv.open(b.text.split("\n"));
+      if (r && r.ok) applyNvimState(r);
+      await nv.caret(line, col);
+      const r2 = await nv.sync();
+      if (r2 && r2.ok) applyNvimState(r2);
+    });
+  }
+
+  // Re-read Neovim without forwarding a key (after a click, a load, a block
+  // switch). Returns a promise so callers can settle the view afterwards.
+  function resync() {
+    if (!nv) { done(false); return Promise.resolve(); }
+    return queue(async () => {
+      const r = await nv.sync();
+      if (r && r.ok) applyNvimState(r);
+      done(false);
+    });
+  }
+
+  // --- gryce's ":" command line (until milestone 4) -------------------------
+  // The line is gryce chrome for now: closing it returns to Normal, submitting
+  // parses with excmd and runs it. Milestone 4 hands ":" to Neovim (spike #4).
+  function closeCmdline() {
+    cmdline.open = false;
+    cmdline.line = "";
+    done(false);
+  }
+
+  function submitCmdline() {
+    const line = cmdline.line;
+    cmdline.open = false;
+    cmdline.line = "";
+    runCommandLine(line);
   }
 
   // parse and run one ":" line. Always leaves command mode, like vim/helix: a
   // command that failed reports in the toast and drops you back to normal.
   function runCommandLine(line) {
-    keys.mode = "normal";
-    keys.pending = "";
     const parsed = excmd.parse(line);
     cmdline.line = "";
     if (parsed.error) {
@@ -407,6 +455,10 @@ export async function run(canvas, ui = {}) {
       }
       files.read(path).then((r) => {
         if (!r.ok) {
+          // surface the failure on the ":" line as well as the toast: the
+          // parse-failure and unsaved-changes paths both set cmdline.error, and
+          // a read that fails (missing file, refused path) should read the same.
+          cmdline.error = r.error;
           flash(r.error);
           done(false);
           return;
@@ -440,15 +492,28 @@ export async function run(canvas, ui = {}) {
     if (c.name === "quit") quitBuffer(c.force);
   }
 
-  // put a file's text into a block and name it. Used by ":e" and the file picker.
+  // put a file's text into a block and name it. Used by ":e", the picker and a
+  // document load. The text goes INTO Neovim (it is the source of truth); the
+  // block's copy follows from a resync.
   function openInto(block, path, contents) {
-    block.text = contents;
-    block.caret = 0;
     block.path = path;
     block.dirty = false;
     cmdline.error = "";
     dirty = true;
-    settleView(true);
+    if (nv) {
+      queue(async () => {
+        const r = await nv.open(String(contents).split("\n"));
+        if (r && r.ok) applyNvimState(r);
+        block.dirty = false; // it now matches the file on disk, whatever applyNvimState said
+        settleView(true);
+        hud();
+      });
+    } else {
+      block.text = contents;
+      block.caret = 0;
+      block.dirty = false;
+      settleView(true);
+    }
     flash(`loaded ${files.basename(path)}`);
   }
 
@@ -462,12 +527,21 @@ export async function run(canvas, ui = {}) {
       done(false);
       return;
     }
-    b.text = "";
-    b.caret = 0;
     b.path = null;
     b.dirty = false;
     dirty = true;
-    settleView(true);
+    if (nv) {
+      queue(async () => {
+        const r = await nv.open([""]);
+        if (r && r.ok) applyNvimState(r);
+        settleView(true);
+        hud();
+      });
+    } else {
+      b.text = "";
+      b.caret = 0;
+      settleView(true);
+    }
     done(false);
   }
 
@@ -482,6 +556,12 @@ export async function run(canvas, ui = {}) {
     "wheel",
     (e) => {
       e.preventDefault();
+      // alt+wheel is the font (the wheel twin of the prefix's +/-), damped the
+      // same way; the camera compensates so the text keeps its size (§4a).
+      if (e.altKey) {
+        stepFont(bk(), e.deltaY < 0 ? +1 : -1);
+        return;
+      }
       if (e.ctrlKey) view.zoomCamera(cam, e.deltaY, view.stepDamp(cam.camZoom));
       else view.releaseAim(view.turnBalloon(cam, e.deltaY));
       dirty = true;
@@ -492,11 +572,25 @@ export async function run(canvas, ui = {}) {
 
   let drag = null;
   canvas.addEventListener("pointerdown", (e) => {
+    // shift+drag selects in Neovim (visual mode), not the balloon. The press
+    // anchors the selection at the cell under the pointer.
+    if (e.shiftKey) {
+      drag = { nvim: true, moved: false };
+      nvimMouseAt("press", e.offsetX, e.offsetY);
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
     drag = { x: e.clientX, y: e.clientY, moved: false };
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", (e) => {
     if (!drag) return;
+    // shift+drag extends the Neovim selection; the balloon does not move.
+    if (drag.nvim) {
+      if (!drag.moved) drag.moved = true;
+      nvimMouseAt("drag", e.offsetX, e.offsetY);
+      return;
+    }
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
@@ -507,16 +601,26 @@ export async function run(canvas, ui = {}) {
     hud();
   });
   canvas.addEventListener("pointerup", (e) => {
+    // shift: hand the pointer to Neovim. A drag releases the visual selection
+    // where the pointer ended; a bare press sets the cursor to that cell.
+    if (drag && drag.nvim) {
+      nvimMouseAt(drag.moved ? "release" : "release", e.offsetX, e.offsetY);
+      drag = null;
+      canvas.releasePointerCapture(e.pointerId);
+      return;
+    }
     if (drag && !drag.moved) {
       const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
       if (ll) {
         // ctrl+click drops a new block anchored where you clicked; a plain
         // click picks the nearest block and places its caret.
         if (e.ctrlKey || e.metaKey) {
-          buffers.addBlock(bufs, ll);
+          buffers.addBlock(bufs, ll); // a new, empty block becomes active
+          focusActiveBlock(); // point Neovim at it
         } else {
           const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
           buffers.select(bufs, n.block, n.caret);
+          focusActiveBlock(); // Neovim must follow the block and caret
         }
         dirty = true;
         settleView(); // a click can change the block and the line, so re-settle
@@ -534,6 +638,14 @@ export async function run(canvas, ui = {}) {
   // want when you double click a word. The pan eases (aimAt), the zoom is set at
   // once.
   canvas.addEventListener("dblclick", (e) => {
+    // shift+double-click is Neovim's word-select. It needs NO events here: the
+    // browser already delivered two shift+pointerdown/up pairs (the same
+    // press/release sequence the pointerdown/up handlers forward to Neovim), and
+    // two pairs of press/release in one cell IS Neovim's word-select (verified:
+    // it enters visual mode `v`). Sending a second sequence here would make four
+    // clicks -- Neovim's *visual-block* (`<C-v>`) -- so this handler only has to
+    // stay out of gryce's own double-click.
+    if (e.shiftKey) return;
     const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
     if (!ll) return;
     const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
@@ -542,9 +654,39 @@ export async function run(canvas, ui = {}) {
     const a = text.fieldAim(b.text, b.caret, metricsFor(b), b.origin);
     cam.camZoom = view.comfortZoom(b.ratio);
     view.aimAt(cam, a.lon, a.lat);
+    focusActiveBlock(); // the caret moved; Neovim must follow
     dirty = true;
     hud();
   });
+
+  // Hand a screen point to Neovim as a pointer event: project it onto the active
+  // block, take the caret slot there, and send its (line, code-unit col) to the
+  // bridge, which converts to a byte column and calls nvim_input_mouse. Only the
+  // active block can be selected, which is right: one Neovim buffer follows the
+  // active block (milestone 1). A press/drag/release is visual mode; a
+  // double-click is a word-select (keymap-proposal §4).
+  function nvimMouseAt(action, offsetX, offsetY) {
+    if (!nv) return;
+    const ll = screenToLonLat(offsetX * dpr, offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
+    if (!ll) return;
+    const b = bk();
+    const carets = text.nearestCaret(b.text, ll.lon, ll.lat, metricsFor(b), b.origin);
+    b.caret = carets;
+    const { line, col } = text.lineCol(b.text, b.caret);
+    // Do the mouse call AND the re-sync inside one queued step: calling resync()
+    // here would queue a second job behind this one and deadlock (each waits for
+    // the other), so the sync is inlined.
+    queue(async () => {
+      const r = await nv.mouse(action, line, col);
+      if (r && r.ok) {
+        const st = await nv.sync();
+        if (st && st.ok) applyNvimState(st);
+      }
+      done(false);
+    });
+    dirty = true;
+    hud();
+  }
 
   // --- save / load ---------------------------------------------------------
   // Save writes the whole document (every block) to a JSON file; load reads one
@@ -589,11 +731,20 @@ export async function run(canvas, ui = {}) {
   function cutBlock() {
     const b = bk();
     navigator.clipboard?.writeText(b.text).then(() => {
-      b.text = "";
-      b.caret = 0;
       dirty = true;
-      settleView();
-      hud();
+      if (nv) {
+        queue(async () => {
+          const r = await nv.open([""]);
+          if (r && r.ok) applyNvimState(r);
+          settleView();
+          hud();
+        });
+      } else {
+        b.text = "";
+        b.caret = 0;
+        settleView();
+        hud();
+      }
       flash("cut");
     }, () => flash("cut blocked"));
   }
@@ -607,8 +758,22 @@ export async function run(canvas, ui = {}) {
       return false;
     }
     if (!s) return false;
-    const b = bk();
-    ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, s));
+    // Insert the clipboard text through Neovim, so it lands in the real buffer
+    // (and the undo tree). A newline in the paste becomes <CR>.
+    if (nv) {
+      // nvim_input reads "<...>" as key notation, so a literal "<" must be sent
+      // as "<<" FIRST; only then turn line breaks into <CR> (else our own <CR>
+      // would be escaped).
+      const keys = s
+        .replace(/\r\n?/g, "\n")
+        .replace(/</g, "<<")
+        .replace(/\n/g, "<CR>");
+      await queue(() => nv.input(keys));
+      await resync();
+    } else {
+      const b = bk();
+      ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, s));
+    }
     flash("pasted");
     return true;
   }
@@ -648,10 +813,15 @@ export async function run(canvas, ui = {}) {
       doc: serialize.toDoc(bufs), // exactly what save would write
       text: b.text, // the active block's text (the common case)
       caret: b.caret,
-      mode: keys.mode, // "insert" | "normal" | "command"
-      cmdline: { line: cmdline.line, error: cmdline.error },
+      // Derived live, not from the stored keys.mode: opening gryce's own line
+      // (C-b :) sets cmdline.open but never round-trips Neovim, so the stored
+      // mode would lag behind. gryceMode() folds cmdline.open in.
+      mode: gryceMode(nvimMode), // "insert" | "normal" | "command"
+      nvimMode, // the raw Neovim mode string ("n", "i", "v", ...)
+      cmdline: { open: cmdline.open, line: cmdline.line, error: cmdline.error },
       clip: { shown: clip.shown, scale: clip.scale, text: clip.text, glyphs: clip.shown && clip.text ? polarClip.layout(clip.text, { scale: clip.scale, poleLon: cam.lon0 }).glyphs.length : 0 },
       pending: keys.pending,
+      hasNvim: !!nv,
       active: bufs.active,
       blocks: bufs.blocks.map((k) => ({
         text: k.text,
@@ -692,7 +862,7 @@ export async function run(canvas, ui = {}) {
   // textContent on child spans, never innerHTML, so a path with "<" is safe.
   function drawCmdline() {
     if (!cmdEl) return;
-    const show = keys.mode === "command";
+    const show = cmdline.open;
     if (show) cmdEl.dataset.show = "";
     else delete cmdEl.dataset.show;
     if (!show) return;
@@ -811,6 +981,32 @@ export async function run(canvas, ui = {}) {
   }
 
   addEventListener("resize", () => (dirty = true));
+
+  // Attach the embedded Neovim and seed the active block's text into it. Until
+  // this resolves gryce still draws its own text, so a slow start is not a blank
+  // screen; once Neovim answers, it is the source of truth (plan §10).
+  if (nv) {
+    queue(async () => {
+      const r = await nv.open(bk().text.split("\n"));
+      if (r && r.ok) { applyNvimState(r); dirty = true; hud(); }
+    });
+  }
+
+  // Test seam: restore the whole view to its opening state -- the camera origin
+  // and zoom, and every block's font ratio -- exactly what the retired
+  // ctrl+shift+r did (view.reset + buffers.resetRatios). The new keymap has no
+  // user chord for a full reset ("C-b =" is the comfort zoom, keymap-proposal
+  // §3/§4a), and the camera is pointer-primary, so the integration suite needs a
+  // deterministic way back to the baseline between tests. Tests share one page,
+  // so without this, camera rotation and per-block ratio leak across cases.
+  globalThis.gryceReset = () => {
+    Object.assign(cam, view.reset());
+    buffers.resetRatios(bufs);
+    settleView(true);
+    dirty = true;
+    hud();
+  };
+
   if (!globalThis.__GREEN_NO_LOOP__) requestAnimationFrame(render);
   else render(); // one frame, for deterministic tests
   hud();

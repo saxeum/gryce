@@ -18,3 +18,26 @@ contextBridge.exposeInMainWorld("gryceFiles", {
   read: (path) => ipcRenderer.invoke("gryce:read", String(path)),
   write: (path, text) => ipcRenderer.invoke("gryce:write", String(path), String(text)),
 });
+
+/* The editing bridge: the renderer has no editor, so the main process owns the
+ * embedded Neovim and exposes exactly these calls. The list is deliberately
+ * short -- the surface is the app's whole Neovim vocabulary.
+ *
+ * Every call returns { ok: true, ... } or { ok: false, error }.
+ *
+ *   attach()             attach the Neovim buffer; { bufferId }
+ *   input(keys)          forward a keystroke string; resolves with fresh state
+ *   sync()               read back { text, caret, row, byteCol, mode }
+ *   caret(line, col)     push a (line, code-unit col); { line, byteCol }
+ *   open(lines)          replace the buffer with these lines; resolves state
+ */
+contextBridge.exposeInMainWorld("gryceNvim", {
+  attach: () => ipcRenderer.invoke("gryce:nv:attach"),
+  input: (keys) => ipcRenderer.invoke("gryce:nv:input", String(keys)),
+  sync: () => ipcRenderer.invoke("gryce:nv:sync"),
+  caret: (line, col) => ipcRenderer.invoke("gryce:nv:caret", Number(line), Number(col)),
+  open: (lines) => ipcRenderer.invoke("gryce:nv:open", lines),
+  // Drive Neovim's pointer: a press/drag/release selects (visual mode), a wheel
+  // scrolls. `line`/`col` are a buffer cell; the bridge converts to a byte col.
+  mouse: (action, line, col) => ipcRenderer.invoke("gryce:nv:mouse", String(action), Number(line), Number(col)),
+});

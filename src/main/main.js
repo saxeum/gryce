@@ -9,17 +9,24 @@
  *      the read/write, confined to a root directory (gryce:read / gryce:write,
  *      guarded by servePath.js).
  *
- *   2. serving the app. The shaders are fetched by relative URL, and a bare
+ *   2. the editing engine. One long-lived `nvim --embed --headless` owns the
+ *      buffer text, cursor, modes and undo. The renderer forwards keys and reads
+ *      state back over the bridge (gryce:nv:*), so gryce becomes a surface a
+ *      real Neovim edits rather than an editor of its own.
+ *
+ *   3. serving the app. The shaders are fetched by relative URL, and a bare
  *      file:// page cannot fetch its neighbours under Chromium's rules, so a
  *      custom "app://" scheme serves src/renderer/ from disk. Ordinary protocol
  *      work, not a security hole: no Node in the renderer, no remote content,
  *      one local directory.
  */
-import { app, BrowserWindow, ipcMain, protocol, net } from "electron";
+import { app, BrowserWindow, ipcMain, protocol, net, Menu } from "electron";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { safePath } from "./servePath.js";
+import { createClient } from "./nvim.js";
+import { createBridge } from "./bridge.js";
 
 // This file's directory: src/main/. The renderer it serves lives in a sibling,
 // src/renderer/.
@@ -72,6 +79,63 @@ ipcMain.handle("gryce:write", async (_e, path, text) => {
   }
 });
 
+// --- the editing bridge: input / sync / caret / attach -----------------------
+// The renderer is sandboxed; these are the only calls that reach Neovim. Each
+// returns a small plain result object (never a thrown error across the bridge).
+ipcMain.handle("gryce:nv:attach", async () => {
+  try {
+    await bridge.attach();
+    return { ok: true, bufferId: bridge.bufferId };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle("gryce:nv:input", async (_e, keys) => {
+  try {
+    // press() owns the whole round-trip: send, wait for the edit, read back --
+    // and skip the read while a prefix key has the editor operator-pending,
+    // where those calls would defer forever (bridge.js editorMode).
+    return { ok: true, ...(await bridge.press(String(keys))) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle("gryce:nv:sync", async () => {
+  try {
+    return { ok: true, ...(await bridge.sync()) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle("gryce:nv:caret", async (_e, line, col) => {
+  try {
+    return { ok: true, ...(await bridge.caret(Number(line), Number(col))) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle("gryce:nv:mouse", async (_e, action, line, col) => {
+  try {
+    return { ok: true, ...(await bridge.mouse(String(action), Number(line), Number(col))) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle("gryce:nv:open", async (_e, lines) => {
+  try {
+    await bridge.attach();
+    await bridge.setLines(Array.isArray(lines) ? lines.map(String) : []);
+    return { ok: true, ...(await bridge.sync()) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
 function createWindow() {
   // GRYCE_WINDOW lets a test runner pin the window size (e.g. "700x700"), so the
   // geometry tests get a known viewport without relying on CDP device-metrics
@@ -96,8 +160,31 @@ function createWindow() {
   return win;
 }
 
+// --- the editing engine: one long-lived Neovim -------------------------------
+// Spawned once and shared by every window. A crash rejects in-flight calls and
+// flips `nvim.exited`; the renderer sees a failed sync and can recover.
+let nvim = null;
+let bridge = null;
+function startNeovim() {
+  // Hand Neovim a cwd inside the file root, so a bare ":e name" lands there.
+  // (This is NOT confinement -- see the confinement spike; bwrap is the real
+  // guard and lands in the Files milestone.)
+  nvim = createClient({ cwd: FILE_ROOT });
+  bridge = createBridge(nvim);
+  nvim.onExit((info) => console.error("gryce: nvim exited", info));
+  return bridge;
+}
+
 app.whenReady().then(() => {
+  // No application menu. gryce is a canvas with no menu bar, and Electron's
+  // default menu binds accelerators that swallow keys BEFORE the page sees them
+  // -- ctrl+w and ctrl+q closed the window, ctrl+r reloaded it (keymap-proposal
+  // §6). Those are Neovim's keys now (`<C-w>` is a window prefix, `<C-r>` is
+  // redo); with the menu gone they reach the renderer and the bridge. `C-b q`
+  // is gryce's own quit.
+  Menu.setApplicationMenu(null);
   registerAppProtocol();
+  startNeovim();
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -107,6 +194,9 @@ app.whenReady().then(() => {
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
+
+// Reap the Neovim child on the way out, whatever ends the app.
+app.on("before-quit", () => { nvim?.close(); });
 
 // A note for whoever is on Linux/Wayland: if Chromium logs a Vulkan/ozone
 // warning on your compositor (it does on some), launch with an explicit
