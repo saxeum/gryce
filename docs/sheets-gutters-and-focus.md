@@ -1,7 +1,8 @@
 # Design: sheets, gutters, and what ctrl+click does
 
-Status: proposed. Three changes to the pointer and the prefix helper, plus the
-sheet/gutter model they imply. Nothing here is built yet.
+Status: BUILT (see the change set in §6). Three changes to the pointer and the
+prefix helper, plus the sheet/gutter model they imply. This revision records the
+decisions taken where the doc previously asked for them.
 
 Terminology first, because the words are easy to mix up and this document leans
 on all of them.
@@ -157,39 +158,40 @@ the ones facing away from home and off the text. Two coherent readings; pick one
 They differ only in what the margin is *of*. A is simpler (one pair of numbers on
 the block); B makes a *set* of sheets look like one bordered page.
 
-**The decision I need:** which reading, and the inset (in cells) for it. Default
-if you do not care: **Reading A with `gT = 0, gL = 0`** -- i.e. no gutter at all,
-which is exactly today's edge-to-edge behaviour, now *stated* rather than
-implicit. That keeps continuity and adds no new surface.
+**Decision taken: Reading A with `gT = 0, gL = 0`.** The gutter is a property
+of the text anchor (`sheet.GUTTER`), applied once; the home sheet takes it, and a
+sheet the text enters from the left or top is forced flush on that edge
+(`sheet.sheetGutter`). At the default inset the gutter is zero -- exactly the
+edge-to-edge tiling of before, now *stated* rather than implicit. Raising
+`GUTTER` gives the text a leading margin without opening a gap mid-line; the
+per-sheet inset is a pure function and is unit-tested for all four region cases.
 
 ## 5. Consequences to settle before building
 
-- **Activating an empty sheet (3b).** A `ctrl+click` on a slot with no text: do
-  we (a) do nothing but move the camera, (b) create a block anchored at that
-  sheet's `(0,0)` (the old `ctrl+click` behaviour, moved to the slot case), or
-  (c) activate the sheet so the *next* keystroke starts a block there? Proposal:
-  **(b)** -- it keeps one gesture for "start writing here", and the sheet's
-  `(0,0)` is the anchor 3c now guarantees.
-- **Activating a sheet that is an *extension* of a block (3b).** If sheet `(1,0)`
-  is where block `X`'s long line ran on, "activate the sheet" can only mean
-  "focus block `X` and put the caret at `X`'s first cell on this sheet", not at
-  the sheet's literal `(0,0)` (which is mid-line text). The caret rule for 3b is
-  therefore: **home sheet -> caret at cell (0,0); extension sheet -> caret at the
-  cell where the text enters that sheet.**
-- **Multiple blocks per sheet.** With a lattice anchor, can two blocks share one
-  sheet? If a block is anchored to a sheet, the sheet is the block's *address*,
-  which suggests one block per sheet. That removes "block" as a free-floating
-  thing and makes the sheet the unit of both layout and focus. Needs a decision.
-- **Migration.** Existing saved documents carry arbitrary block origins. `(0,0)`
-  anchoring means snapping each to its sheet's corner on load (or leaving old
-  files as-is and only new blocks following the rule).
+- **Activating an empty sheet (3b).** Built as **(b)**: a `ctrl+click` on a slot
+  creates a block anchored at that sheet's `(0,0)` -- one gesture for "start
+  writing here", with the lattice `(0,0)` as the anchor. (`C-b c` does the same
+  for the sheet under the view centre.)
+- **Activating an extension sheet (3b).** Built as proposed: the sheet's owner is
+  found (`buffers.blockForSheet`), and the caret goes to where the text enters
+  that sheet (`buffers.caretAtSheet`) -- home sheet -> cell (0,0); extension
+  sheet -> the entry cell, not the sheet's literal corner.
+- **Multiple blocks per sheet.** Left as-is for now: a sheet's owner is the block
+  *anchored* there, else the block whose text spills into it. Two blocks *can*
+  still share a sheet, but the first in block order owns it on a `ctrl+click`
+  (`buffers.blockForSheet`), so focus resolves predictably. Making the sheet the
+  hard unit of layout is a larger change, not taken here.
+- **Migration.** Not done: load still restores whatever origin a file carries, so
+  an old document with a mid-sheet origin still opens where it was. Only *new*
+  blocks are anchored to a sheet corner. Snapping on load is a follow-up if the
+  old placements prove confusing.
 
 ## 6. Summary of the change set
 
 | area | today | proposed |
 |------|-------|----------|
-| prefix helper | fades after 1800 ms | stays until the next key |
-| `ctrl+click` | new block at the click point | focus the enclosing sheet, caret to its (0,0) |
-| new block | `ctrl+click` | `C-b c`, or `ctrl+click` on an empty slot |
-| text origin | any `(u, v)` on the surface | cell `(0,0)` of the home sheet |
-| gutter | not modelled; sheets butt edge to edge | a margin of the text anchor (Reading A), default 0 |
+| prefix helper | faded after 1800 ms | stays until the next key (built) |
+| `ctrl+click` | new block at the click point | focus the enclosing sheet, caret to its (0,0) (built) |
+| new block | `ctrl+click` | `C-b c`, or `ctrl+click` on an empty slot (built) |
+| text origin | any `(u, v)` on the surface | a sheet corner, cell `(0,0)` of the home sheet (built) |
+| gutter | not modelled; sheets butt edge to edge | a margin of the text anchor (Reading A), default 0 (built, `sheet.GUTTER`) |
