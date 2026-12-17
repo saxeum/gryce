@@ -222,6 +222,35 @@ export async function launch({ port = 9333 } = {}) {
         return { w: c.width, h: c.height, data: Array.from(px) };
       })()`);
     },
+    // A user journey: run a sequence of named steps, timing each one with
+    // wall-clock milliseconds, and print a table. The point (per the request) is
+    // to SIMULATE what a person does, key by key and click by click, and to show
+    // how long each step takes -- so a regression that makes the app sluggish,
+    // or a step that stops working, is visible at a glance.
+    async journey(name, steps) {
+      const started = Date.now();
+      const rows = [];
+      for (const [label, fn] of steps) {
+        const t0 = Date.now();
+        try {
+          await fn();
+        } catch (e) {
+          rows.push({ label, ms: Date.now() - t0, err: String(e.message || e) });
+          this.__report(name, rows, Date.now() - started);
+          throw e;
+        }
+        rows.push({ label, ms: Date.now() - t0 });
+      }
+      this.__report(name, rows, Date.now() - started);
+      return rows;
+    },
+    __report(name, rows, total) {
+      const pad = (s, n) => String(s).padEnd(n);
+      const lines = [`\n  ┌─ journey: ${name}`];
+      for (const r of rows) lines.push(`  │ ${pad(r.label, 46)} ${String(r.ms).padStart(6)} ms${r.err ? "  ✖ " + r.err : ""}`);
+      lines.push(`  └─ ${pad("total", 46)} ${String(total).padStart(6)} ms`);
+      console.log(lines.join("\n"));
+    },
     async close() {
       try {
         ws.close();

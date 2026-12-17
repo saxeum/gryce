@@ -49,89 +49,70 @@ calls are the easy part to move.
 
 ## Controls
 
-The editing keys are **modal**, as helix's are. The canvas opens in *insert*
-mode, so you type straight away; `Escape` drops to *normal* mode, where the
-motions and operators live; `:` (from normal) opens *command* mode, the line
-along the bottom where `:e hello.c` and `:w hello.c` read and write files by
-name. `i` (and friends) return to insert.
+The editor is a **real, stock Neovim** (embedded, `--embed --headless`): every
+editing key is Neovim's own, so `h/j/k/l`, `i/a/o`, `w/b/e`, `d`/`c`/`y`,
+registers, `u`/`ctrl+r`, visual mode, `.`, macros, `/` search and `:` ex commands
+all behave exactly as Neovim ships them. gryce keeps only the **surface**: the
+sphere, the camera, the blocks, the font.
 
-### Insert mode
+gryce's own commands live behind a tmux-style **prefix**, `ctrl+b`: arm it, then
+the next key is a gryce command. Neovim never sees the prefix or the key after
+it. (See `docs/keymap-proposal.md`.)
 
-| input | action |
+### The prefix (`ctrl+b`, then:)
+
+| key | action |
 | --- | --- |
-| type | insert at the caret |
-| Enter | start a new line |
-| arrows / Home / End | move the caret (up/down by line) |
-| Escape | go to normal mode |
-| ctrl + `s` / `o` | save / open a document |
-| ctrl + `c` / `x` / `v` | copy / cut / paste |
+| `n` / `p` | next / previous block |
+| `c` | new block at the view centre |
+| `d` | delete (take back) the active block |
+| `s` / `o` | save / open the gryce document (JSON) |
+| `+` / `-` | grow / shrink the font (compensating the camera, see below) |
+| `=` | comfort zoom: the block's field across the frame |
+| `g` | toggle the graticule |
+| `[` / `]` | polar cap smaller / larger |
+| `t` | leave terminal job mode (a terminal you opened with `:terminal`) |
+| `:` | gryce's small command line (block list, etc.) |
+| `?` / `h` | the cheat-sheet |
+| `ctrl+b` | send a literal `ctrl+b` to Neovim |
+| `q` | quit |
 
-### Normal mode (helix)
+### The pointer
 
-| input | action |
-| --- | --- |
-| `h` `j` `k` `l` | move left / down / up / right |
-| `w` `b` `e` | next word / previous word / end of word |
-| `0` `$` | line start / line end |
-| `gg` `G` | start / end of the whole text |
-| `i` `a` `I` `A` | insert before / after the caret, at line start / end |
-| `o` `O` | open a line below / above and insert |
-| `x` `X` | delete the character under / before the caret |
-| `y` `p` | yank the block to the clipboard / paste at the caret |
-| Escape | take back an empty block, or move to the previous one |
+The rule mirrors the keyboard: **bare pointer is the surface, `shift` hands the
+pointer to Neovim.**
 
-### Command mode (`:`)
+| gesture | owner | behaviour |
+| --- | --- | --- |
+| drag | gryce | rotate the balloon |
+| wheel | gryce | turn the balloon north/south |
+| `ctrl`+wheel | gryce | zoom the camera |
+| `alt`+wheel | gryce | font step (the wheel twin of `ctrl+b +` / `-`) |
+| click | gryce | pick the nearest block, place the caret, re-aim |
+| `ctrl`+click | gryce | new block where you clicked |
+| double-click | gryce | pick the block, set the caret, comfort-zoom it |
+| **`shift`+drag** | **Neovim** | visual selection |
+| **`shift`+click** | **Neovim** | set Neovim's cursor |
+| **`shift`+double-click** | **Neovim** | select the word |
+| **`shift`+wheel** | **Neovim** | scroll the buffer |
 
-In *normal* mode `:` opens a command line along the bottom, as vim and helix
-have it. Type a command, `Enter` to run it, `Escape` to throw it away. Running a
-command always returns you to normal mode, so a failed one reports and gets out
-of the way.
+### Files
 
-| command | action |
-| --- | --- |
-| `:e <path>` | read the file at `<path>` into the active block |
-| `:e! <path>` | the same, discarding unsaved changes |
-| `:w` | write the active block to its own file |
-| `:w <path>` | write it to `<path>` (and remember the name) |
-| `:wq` / `:wq <path>` | write, then clear the block |
-| `:q` | clear the block, refusing if it has unsaved text |
-| `:q!` | the same, discarding it |
+`:e hello.c` and `:w` are **Neovim's own commands** now: the block's text is a
+real file, and the buffer's name is the block's path (a bare `:w` writes back to
+the file you `:e`'d). While you type a file name, the candidates are listed above
+the command line -- the wildmenu a terminal Neovim would paint, which the embed
+would otherwise lose. A path resolves inside `GRYCE_ROOT`; one that escapes it is
+refused.
 
-A path is the rest of the line verbatim, so it may contain spaces. A trailing
-`!` means "do it anyway". `:wqall` is accepted as a spelling of `:wq` (there is
-one buffer at a time, so an "all" has nowhere else to go), but there is no
-`:qall`: gryce has blocks, not named buffers, and `:q` clears the one you are on
-rather than removing it, so there is always a block to type into. An empty block is never "unsaved": it is
-disposable already (`Escape` takes it back), so `:e` and `:q` do not make you
-bang `!` for it.
+The **gryce document** (every block, its origin, ratio and which is active, as
+JSON) is separate and stays gryce's, on `ctrl+b s` / `ctrl+b o`.
 
-**Where the files are.** These are plain files on disk, read and written by the
-main process (`fs`) through the preload bridge; a path resolves inside
-`GRYCE_ROOT` and one that escapes it -- `..`, or absolute -- is refused.
-`files.js` is the one face the app sees, over a backend (`window.gryceFiles`)
-it does not have to know anything about.
+### A terminal
 
-The block's own file name rides in the saved document (`serialize.js`), so a
-block you `:e`'d and later reload opens still knows where `:w` should go.
-
-### Both modes
-
-| input | action |
-| --- | --- |
-| ctrl + arrows | rotate the balloon |
-| drag | rotate the balloon |
-| wheel | turn the balloon vertically -- scroll down pulls the south up, like scrolling a page (the opposite of a drag) |
-| ctrl + wheel | camera zoom |
-| ctrl + `+` / `-` | font scale of the active block |
-| ctrl + shift + `p` | show the clipboard around the north pole |
-| ctrl + shift + `[` / `]` | scale that polar cap |
-| ctrl + `s` / `o` | save / open a document |
-| click | edit the nearest text block, caret where you clicked |
-| ctrl + click | start a new text block anchored there (standard scale) |
-| double click | put the caret where you clicked, and settle the view on the block's field at its comfort zoom |
-| Tab / shift+Tab | cycle text blocks, each at its own comfort zoom |
-| ctrl + shift + `r` | reset the view (and every block's font scale) |
-| `` ` `` | toggle the graticule |
+`:terminal` opens a shell in a window you can drive like any Neovim terminal.
+Because gryce *hosts* the editor, quitting a window (`:q`) never kills the
+engine: the next `:e`/`:w` keeps working. `ctrl+b t` leaves terminal job mode.
 
 Both size steps get finer once you are zoomed in past the standard reading zoom
 (`view.stepDamp`): above it a wheel notch or a `ctrl +/-` press moves the picture

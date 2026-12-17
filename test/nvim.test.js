@@ -187,3 +187,53 @@ suite("close() reaps the nvim process", async () => {
   try { process.kill(pid, 0); } catch { alive = false; }
   assert.equal(alive, false, `pid ${pid} reaped`);
 });
+
+// --- the path and completion seam (added with file IO through Neovim) --------
+// toBlockPath is pure: Neovim's absolute buffer name -> gryce's relative path.
+import { toBlockPath } from "../src/main/bridge.js";
+
+test("toBlockPath: an absolute name under the root becomes relative", () => {
+  assert.equal(toBlockPath("/work/src/main.c", "/work"), "src/main.c");
+  assert.equal(toBlockPath("/work/a.txt", "/work"), "a.txt");
+  assert.equal(toBlockPath("/work/a.txt", "/work/"), "a.txt", "a trailing slash on the root is fine");
+});
+
+test("toBlockPath: an unnamed buffer is null, a foreign path is left alone", () => {
+  assert.equal(toBlockPath("", "/work"), null, "empty name -> no file");
+  assert.equal(toBlockPath(null, "/work"), null);
+  assert.equal(toBlockPath("/elsewhere/x.c", "/work"), "/elsewhere/x.c", "outside the root: keep it, do not fake it");
+  assert.equal(toBlockPath("/work/a.txt"), "/work/a.txt", "no root: return as-is");
+});
+
+suite("sync() reports the buffer's file, so :e names the block", async () => {
+  const c = await fresh();
+  const br = createBridge(c, { root: "/tmp" });
+  await c.request("nvim_buf_set_lines", 0, 0, -1, false, ["hi"]);
+  let st = await br.sync();
+  assert.equal(st.path, null, "an unnamed buffer has no path");
+  assert.equal(typeof st.modified, "boolean", "the modified flag is reported");
+  await c.request("nvim_buf_set_name", 0, "/tmp/hello.c");
+  st = await br.sync();
+  assert.equal(st.path, "hello.c", "the named buffer reports a relative path");
+  await c.close();
+});
+
+suite("complete() returns the file completions Neovim would offer", async () => {
+  // getcompletion resolves against Neovim's cwd, so give the client a scratch
+  // dir with known files -- not the repo.
+  const fs = await import("node:fs");
+  const dir = fs.mkdtempSync("/tmp/gryce-comp-");
+  fs.writeFileSync(`${dir}/alpha.c`, "a");
+  fs.writeFileSync(`${dir}/beta.c`, "b");
+  const c = createClient({ cwd: dir });
+  await c.request("nvim_get_api_info");
+  const br = createBridge(c, { root: dir });
+  const m = await br.complete("");
+  assert.ok(Array.isArray(m), "a list");
+  assert.ok(m.includes("alpha.c") && m.includes("beta.c"), `both matches (${JSON.stringify(m)})`);
+  const ab = await br.complete("a");
+  assert.ok(ab.includes("alpha.c") && !ab.includes("beta.c"), `a prefix narrows (${JSON.stringify(ab)})`);
+  const none = await br.complete("zzz-no-such-prefix-");
+  assert.deepEqual(none, [], "no matches for a prefix that cannot match");
+  await c.close();
+});
