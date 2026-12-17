@@ -253,3 +253,62 @@ suite("complete() returns the file completions Neovim would offer", async () => 
   assert.deepEqual(none, [], "no matches for a prefix that cannot match");
   await c.close();
 });
+
+// --- one Neovim buffer per block (G5) ----------------------------------------
+// The property that fixes the undo-loss bug: a block keeps its OWN undo history
+// because switching blocks is a buffer switch, not a rewrite of one shared
+// buffer. These drive the bridge primitives the renderer uses.
+suite("one buffer per block: a switch keeps each block's undo history (G5)", async () => {
+  const c = await fresh();
+  const br = createBridge(c);
+  // block A's buffer, edited
+  const aId = await br.newBuffer([""]);
+  await br.useBuffer(aId);
+  await c.request("nvim_command", "startinsert");
+  await c.request("nvim_input", "alpha");
+  await c.request("nvim_input", "<Esc>");
+  await sleep(120);
+  assert.equal((await br.sync()).text, "alpha");
+  // block B's buffer, edited differently
+  const bId = await br.newBuffer([""]);
+  await br.useBuffer(bId);
+  await c.request("nvim_command", "startinsert");
+  await c.request("nvim_input", "beta");
+  await c.request("nvim_input", "<Esc>");
+  await sleep(120);
+  assert.equal((await br.sync()).text, "beta");
+  assert.notEqual(aId, bId, "two blocks have two buffers");
+  // back to A: its text is intact and its OWN undo still walks its own edit
+  await br.useBuffer(aId);
+  assert.equal((await br.sync()).text, "alpha", "A's text survived B's edit");
+  await c.request("nvim_command", "undo");
+  await sleep(120);
+  assert.equal((await br.sync()).text, "", "A's undo reaches A's edit");
+  assert.equal((await br.useBuffer(bId)).text, "beta", "B is untouched by A's undo");
+  await c.close();
+});
+
+suite("deleteBuffer drops a block's buffer without disturbing the others", async () => {
+  const c = await fresh();
+  const br = createBridge(c);
+  const aId = await br.newBuffer(["keep me"]);
+  const bId = await br.newBuffer(["drop me"]);
+  await br.deleteBuffer(bId);
+  await br.useBuffer(aId);
+  assert.equal((await br.sync()).text, "keep me", "the surviving buffer is fine");
+  const bufs = await c.request("nvim_list_bufs");
+  assert.ok(!bufs.includes(bId), "the deleted buffer is gone");
+  await c.close();
+});
+
+suite("setLines replaces the CURRENT buffer's lines (the block's own)", async () => {
+  const c = await fresh();
+  const br = createBridge(c);
+  const aId = await br.newBuffer(["original"]);
+  const bId = await br.newBuffer(["other"]);
+  await br.useBuffer(aId);
+  await br.setLines(["rewritten", "second"]);
+  assert.equal((await br.sync()).text, "rewritten\nsecond", "the current buffer was replaced");
+  assert.equal((await br.useBuffer(bId)).text, "other", "the other buffer was NOT touched");
+  await c.close();
+});

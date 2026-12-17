@@ -122,9 +122,57 @@ ipcMain.handle("gryce:nv:input", async (_e, keys) => {
   }
 });
 
+ipcMain.handle("gryce:nv:engine", async () => {
+  // The engine generation: the renderer compares it across calls and forgets
+  // per-block buffer ids when it changes (a restart).
+  return { ok: true, generation: engineGeneration };
+});
+
 ipcMain.handle("gryce:nv:sync", async () => {
   try {
+    return { ok: true, generation: engineGeneration, ...(await bridge.sync()) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+// --- one Neovim buffer per block (G5, plan §4 fork A) ------------------------
+// Each block owns a buffer so its undo history survives a switch; switching is
+// `useBuffer` (set_current_buf), not a rewrite. The rest of the bridge targets
+// buffer 0 = "current buffer", so it follows the switch with no other change.
+ipcMain.handle("gryce:nv:newBuffer", async (_e, lines) => {
+  try {
+    const id = await bridge.newBuffer(Array.isArray(lines) ? lines.map(String) : [""]);
+    return { ok: true, bufferId: id };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+// Replace the CURRENT buffer's lines (the block's own buffer, made current by
+// useBuffer). Used by ":e" to load a file into a block without rewriting any
+// other block's buffer.
+ipcMain.handle("gryce:nv:setLines", async (_e, lines) => {
+  try {
+    const r = await bridge.setLines(Array.isArray(lines) ? lines.map(String) : []);
+    if (r && r.blocking) return { ok: true, ...r };
     return { ok: true, ...(await bridge.sync()) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle("gryce:nv:useBuffer", async (_e, id) => {
+  try {
+    return { ok: true, ...(await bridge.useBuffer(id === null ? null : Number(id))) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle("gryce:nv:deleteBuffer", async (_e, id) => {
+  try {
+    return { ok: true, ...(await bridge.deleteBuffer(id === null ? null : Number(id))) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -305,7 +353,14 @@ let bridge = null;
 let gridsession = null; // the UI-attached screen grid (docs/grid-mode.md, G2)
 const restartPolicy = createRestartPolicy();
 const GRYCE_LUA = resolve(HERE, "nvim/gryce.lua");
+// Which engine process this is. Bumped every start, so the renderer can tell a
+// restart from the same engine: a block's Neovim buffer id (G5) is meaningless
+// after a restart -- worse, ids are small integers and the new engine reuses them,
+// so a stale id could point at the WRONG buffer. The renderer drops every block
+// handle when this number changes.
+let engineGeneration = 0;
 function startNeovim() {
+  engineGeneration += 1;
   // Hand Neovim a cwd inside the file root, so a bare ":e name" lands there.
   // (This is NOT confinement -- see the confinement spike; bwrap is the real
   // guard and lands in the Files milestone.)

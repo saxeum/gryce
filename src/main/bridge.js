@@ -227,6 +227,44 @@ export function createBridge(client, { buf = 0, root } = {}) {
     await client.request("nvim_buf_set_lines", buf, 0, -1, false, arr);
   }
 
+  // --- one Neovim buffer per block (plan §4 fork A, G5) ----------------------
+  //
+  // Every read/write above targets buffer 0, which Neovim resolves to the
+  // CURRENT buffer at call time. So the whole API keeps working across a block
+  // switch as long as the switch is a `set_current_buf` -- no method had to learn
+  // about blocks. That is the point: switching blocks is FOCUS, not a rewrite.
+  //
+  // Why it matters: gryce used to load a block by replacing the ONE buffer's
+  // text (`nvim_buf_set_lines`). That destroys the buffer that held the previous
+  // block's undo history, marks and registers -- Tab away and back and your undo
+  // is gone (measured). Giving each block its own buffer keeps each one's history
+  // intact; a switch is `nvim_set_current_buf`, and undo still walks the block's
+  // own edits.
+  async function newBuffer(lines = [""]) {
+    const id = await client.request("nvim_create_buf", false, true);
+    await client.request("nvim_buf_set_lines", id, 0, -1, false, Array.isArray(lines) ? lines : [""]);
+    return id;
+  }
+
+  // Make a block's buffer current, so every call above reads and writes it.
+  async function useBuffer(id) {
+    if (id === null || id === undefined) return sync();
+    await client.request("nvim_set_current_buf", id);
+    return sync();
+  }
+
+  // Discard a block's buffer. `force` because it is usually modified (that is the
+  // whole reason it is being kept) and a plain :bdelete would refuse.
+  async function deleteBuffer(id) {
+    if (id === null || id === undefined) return { ok: true };
+    try {
+      await client.request("nvim_buf_delete", id, { force: true });
+    } catch {
+      // a buffer already gone (engine restart, :bd) is not an error to the caller
+    }
+    return { ok: true };
+  }
+
 
   // The file completion Neovim would offer for a command line, so gryce can SHOW
   // it. A terminal Neovim paints a wildmenu when you press Tab; the embed reads
@@ -256,6 +294,9 @@ export function createBridge(client, { buf = 0, root } = {}) {
     setName,
     complete,
     exitTerminal,
+    newBuffer,
+    useBuffer,
+    deleteBuffer,
     sync,
     caret,
     input,

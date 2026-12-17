@@ -58,6 +58,14 @@ contextBridge.exposeInMainWorld("gryceNvim", {
   complete: (arg) => ipcRenderer.invoke("gryce:nv:complete", String(arg ?? "")),
   // leave Terminal-JOB mode (the stock chord does not work over nvim_input)
   exitTerm: () => ipcRenderer.invoke("gryce:nv:exitTerm"),
+  // one Neovim buffer per block: a switch is useBuffer (focus), not a rewrite, so
+  // a block's undo history survives (G5). newBuffer makes one; deleteBuffer drops
+  // it when the block goes.
+  newBuffer: (lines) => ipcRenderer.invoke("gryce:nv:newBuffer", lines),
+  engine: () => ipcRenderer.invoke("gryce:nv:engine"), // the engine generation
+  useBuffer: (id) => ipcRenderer.invoke("gryce:nv:useBuffer", id),
+  setLines: (lines) => ipcRenderer.invoke("gryce:nv:setLines", lines),
+  deleteBuffer: (id) => ipcRenderer.invoke("gryce:nv:deleteBuffer", id),
 });
 
 /* The grid: Neovim as a UI. Instead of asking for the buffer (gryceNvim.sync),
