@@ -741,6 +741,15 @@ export async function run(canvas, ui = {}) {
     // differs from its file, and it is exactly what a write clears. Mirror both.
     if ("path" in st) b.path = st.path ?? null;
     if (typeof st.buftype === "string") nvimBuftype = st.buftype;
+    // Adopt the buffer Neovim is actually on, so a buffer its own :e opened is
+    // not lost (the stale handle made the text seem to revert). But NOT every
+    // buffer change is an edit target: `:terminal` also makes a new buffer
+    // current, and a block must not be bound to a terminal buffer -- switching
+    // away and back would then dump the shell into the block. Adopt only a
+    // plain buffer (buftype ""), which is what a block's text always is.
+    if (typeof st.bufferId === "number" && st.bufferId !== b.nvBuf && st.buftype === "") {
+      b.nvBuf = st.bufferId;
+    }
     if (typeof st.modified === "boolean") b.dirty = st.modified;
     keys.mode = gryceMode(nvimMode);
     dirty = true;

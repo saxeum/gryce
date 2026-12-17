@@ -1195,6 +1195,55 @@ test(":e reads a file by name into the active block", async () => {
   assert.equal(after.mode, "normal", "running a command leaves command mode");
 });
 
+// The bug the user hit: a BARE ":" line is Neovim's own, and Neovim's own :e on
+// a modified buffer opens a NEW buffer. With a stale handle the block would
+// later re-focus the abandoned buffer (the text appeared to revert), and a
+// scratch block buffer refused :w with E382. Both must not happen.
+test("a bare-: :e then :w keeps the block's text and writes (no revert, no E382)", async () => {
+  await reset();
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const name = "revert-me.txt";
+  const fs = await import("node:fs");
+  fs.writeFileSync(`${SANDBOX}/${name}`, "FILE B body");
+  await b.key("Escape"); // bare ":" is Neovim's, so be in normal mode
+  await frame();
+  // edit the original block first, so its buffer is modified -- the state that
+  // makes Neovim's :e open a NEW buffer
+  await b.key("i");
+  await b.type("original ");
+  await b.key("Escape");
+  await frame();
+  // :e the file through Neovim's own line
+  await b.key(":");
+  await b.type(`e ${name}`);
+  await b.key("Enter");
+  await b.eval("new Promise(r => setTimeout(r, 300))");
+  const afterE = await state();
+  assert.equal(afterE.blocks[0].text, "FILE B body", "the file's text is in the block");
+  assert.equal(afterE.mode, "normal", "running a command leaves command mode");
+  // write it back with a bare :w -- this is where E382 used to fire
+  await b.key(":");
+  await b.type("w");
+  await b.key("Enter");
+  await b.eval("new Promise(r => setTimeout(r, 300))");
+  const afterW = await state();
+  assert.equal(afterW.blocks[0].dirty, false, "the write cleared 'modified' (no E382)");
+  assert.equal(afterW.blocks[0].text, "FILE B body", "and the text did NOT revert");
+  // Neovim's :w writes a trailing newline (as vim does), so compare the body
+  assert.equal(fs.readFileSync(`${SANDBOX}/${name}`, "utf8").trimEnd(), "FILE B body", "the file holds the block's text");
+});
+
+// A typed "<" must reach the buffer; it used to be swallowed (nvim_input("<<")
+// inserts nothing -- the key name, not the character).
+test("a typed '<' reaches the buffer", async () => {
+  await reset();
+  await b.type("a");
+  await b.type("<");
+  await b.type("b");
+  await b.eval("new Promise(r => setTimeout(r, 150))");
+  assert.equal((await state()).text, "a<b", "the literal '<' is in the buffer");
+});
+
 test(":w writes the buffer to a file by name", async () => {
   await reset();
   const name = "written-by-gryce.txt";

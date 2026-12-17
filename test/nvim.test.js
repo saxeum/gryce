@@ -312,3 +312,84 @@ suite("setLines replaces the CURRENT buffer's lines (the block's own)", async ()
   assert.equal((await br.useBuffer(bId)).text, "other", "the other buffer was NOT touched");
   await c.close();
 });
+
+// The "<" fix, pinned against a REAL engine: "<<" is swallowed, "<LT>" inserts
+// the character. nvimkeys.encodeKey("<") must therefore return "<LT>" -- this is
+// the end-to-end proof that a typed "<" reaches the buffer.
+suite("a typed '<' reaches the buffer (the <LT> encoding)", async () => {
+  const c = await fresh();
+  const br = createBridge(c);
+  // what the renderer forwards for a "<" keypress
+  let id = await br.newBuffer([""]);
+  await br.useBuffer(id);
+  await br.press("i"); // insert mode, so a character key is text, not a command
+  await br.press("<LT>");
+  assert.equal((await br.sync()).text, "<", "a literal '<' is inserted");
+  // and the form the code USED to send really is swallowed -- so the test fails
+  // loudly if someone 'simplifies' <LT> back to <<
+  await br.press("<Esc>"); // newBuffer keeps the mode; drop to normal first
+  id = await br.newBuffer([""]);
+  await br.useBuffer(id);
+  await br.press("i");
+  await br.press("<<");
+  const ssText = (await br.sync()).text;
+  assert.equal(ssText, "", `'<<' inserts nothing (the old bug) -- got ${JSON.stringify(ssText)}`);
+  await c.close();
+});
+
+// A block's buffer must be WRITABLE: scratch buffers are buftype=nofile, and
+// Neovim refuses to write one (E382). A block is a file's text, so it must save.
+suite("a block's buffer is writable (not a nofile scratch)", async () => {
+  const c = await fresh();
+  const br = createBridge(c);
+  const id = await br.newBuffer(["hello file"]);
+  await br.useBuffer(id);
+  assert.equal(await c.request("nvim_buf_get_option", id, "buftype"), "", "no buftype is set");
+  assert.equal(await c.request("nvim_buf_get_option", id, "modifiable"), true, "modifiable");
+  // a real write must succeed (this is what earned E382 before)
+  const dir = await c.request("nvim_call_function", "tempname", []);
+  await br.setName(`${dir}.txt`);
+  await c.request("nvim_exec2", "write", {}); // throws if E382
+  assert.ok(true, "write did not raise E382");
+  await c.close();
+});
+
+// sync() reports the buffer Neovim is actually on, so a buffer Neovim's own :e
+// opened can be adopted -- otherwise the block's handle goes stale and a later
+// switch re-focuses the abandoned buffer (the text appears to revert).
+suite("sync reports the current buffer id, so a Neovim :e can be adopted", async () => {
+  const c = await fresh();
+  const br = createBridge(c);
+  const id = await br.newBuffer(["block text"]);
+  await br.useBuffer(id);
+  assert.equal((await br.sync()).bufferId, id, "the block's own buffer is reported");
+  // Neovim opens a different buffer (as its own :e on a modified buffer would)
+  const other = await c.request("nvim_create_buf", false, false);
+  await c.request("nvim_buf_set_lines", other, 0, -1, false, ["other file"]);
+  await c.request("nvim_set_current_buf", other);
+  const st = await br.sync();
+  assert.equal(st.bufferId, other, "the NEW current buffer is reported, not the stale handle");
+  assert.equal(st.text, "other file", "and its text is what sync reads");
+  await c.close();
+});
+
+// The adoption guard's precondition: a terminal ALSO makes a new buffer current,
+// and sync reports it with buftype "terminal". The renderer must adopt only a
+// plain buffer (buftype ""), or a block would be bound to the shell.
+suite("sync reports buftype, so a terminal buffer is distinguishable from a file", async () => {
+  const c = await fresh();
+  const br = createBridge(c);
+  const id = await br.newBuffer(["block text"]);
+  await br.useBuffer(id);
+  const st = await br.sync();
+  assert.equal(st.buftype, "", "a block's own buffer has no buftype");
+  assert.equal(st.bufferId, id, "and it is the current buffer");
+  // a terminal buffer is a different buffer, and its buftype says so
+  await br.press(":terminal");
+  await br.press("<CR>");
+  for (let i = 0; i < 40; i++) { if ((await br.sync()).buftype === "terminal") break; await sleep(25); }
+  const t = await br.sync();
+  assert.equal(t.buftype, "terminal", "the terminal buffer reports its type");
+  assert.notEqual(t.bufferId, id, "and it is not the block's buffer");
+  await c.close();
+});

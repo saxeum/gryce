@@ -122,12 +122,17 @@ export function createBridge(client, { buf = 0, root } = {}) {
     // command and the following sync reads it.
     const em = await editorMode();
     if (em.blocking) return { blocking: true, mode: em.mode, modeName: em.mode };
-    const [lines, cur, name, modified, buftype] = await Promise.all([
+    const [lines, cur, name, modified, buftype, curBuf] = await Promise.all([
       client.request("nvim_buf_get_lines", buf, 0, -1, false),
       client.request("nvim_win_get_cursor", 0),
       client.request("nvim_buf_get_name", buf),
       client.request("nvim_buf_get_option", buf, "modified"),
       client.request("nvim_buf_get_option", buf, "buftype"),
+      // The buffer Neovim is actually on. Neovim's OWN :e on a modified buffer
+      // opens a NEW buffer (hidden is on), so the block's nvBuf handle would go
+      // stale -- a later switch would re-focus the abandoned buffer and the text
+      // would appear to revert. Reporting the id lets the renderer adopt it.
+      client.request("nvim_get_current_buf"),
     ]);
     const [row, col] = cur; // row 1-based, col a BYTE offset into that line
     const text = lines.join("\n");
@@ -142,7 +147,7 @@ export function createBridge(client, { buf = 0, root } = {}) {
     // The buffer's file (Neovim owns :e/:w now), so the block learns its path.
     // Neovim counts one buffer per block (fork A); this is the active one.
     const path = toBlockPath(name, root);
-    return { text, caret, row, byteCol: col, mode: em.mode, modeName: em.mode, cmdline, path, modified: !!modified, buftype: buftype || "", blocking: false };
+    return { text, caret, row, byteCol: col, mode: em.mode, modeName: em.mode, cmdline, path, modified: !!modified, buftype: buftype || "", bufferId: curBuf, blocking: false };
   }
 
   // write gryce -> Neovim: a (line, codeUnitCol) pushed as a byte column.
@@ -240,8 +245,14 @@ export function createBridge(client, { buf = 0, root } = {}) {
   // is gone (measured). Giving each block its own buffer keeps each one's history
   // intact; a switch is `nvim_set_current_buf`, and undo still walks the block's
   // own edits.
+  // A block's buffer is a REAL, writable buffer -- {listed:false, scratch:false}.
+  // NOT scratch: a scratch buffer gets `buftype=nofile`, and Neovim refuses to
+  // write one (:w -> E382 "buftype option is set"). A block is a file's text as
+  // much as it is an editor buffer, so it must be writable. Listed false so a
+  // block does not clutter :ls or the buffer list, matching Neovim's own
+  // unlisted-file behaviour.
   async function newBuffer(lines = [""]) {
-    const id = await client.request("nvim_create_buf", false, true);
+    const id = await client.request("nvim_create_buf", false, false);
     await client.request("nvim_buf_set_lines", id, 0, -1, false, Array.isArray(lines) ? lines : [""]);
     return id;
   }
