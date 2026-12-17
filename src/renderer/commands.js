@@ -2,7 +2,7 @@
  * reaches it.
  *
  * By default every keystroke is Neovim's (the bridge in gryce.js forwards it).
- * gryce's commands -- block, document, camera, font -- live behind a prefix,
+ * gryce's commands -- block, document, camera, zoom -- live behind a prefix,
  * exactly as tmux's do: the prefix is armed, the next key is looked up here, and
  * Neovim never sees either. This module is pure: a key in, a command name out,
  * plus the table. gryce.js maps the names to actions.
@@ -37,13 +37,18 @@ export const COMMANDS = {
   d: "deleteBlock",
   s: "saveDocument",
   o: "openDocument",
-  "+": "fontGrow",
-  "-": "fontShrink",
-  // "=" is the comfort zoom (the old ctrl+shift+r): the block's field across the
-  // frame. It is deliberately NOT a font step -- "+" already is, and a bare "="
-  // must not grow the font.
+  // There is one font size for the whole surface, so there is no font to step:
+  // "+/-" now zoom the camera (grow/shrink the text by moving closer), which is
+  // the only way to change apparent size.
+  "+": "zoomIn",
+  "-": "zoomOut",
+  // "=" is the comfort zoom: a whole sheet across the frame.
   "=": "comfortZoom",
   g: "toggleGrid",
+  // the curvature of the sheet: "," flatter, "." rounder (0 = flat plane,
+  // 1 = a unit cylinder, like a curved monitor)
+  ",": "curveFlatter",
+  ".": "curveRounder",
   "]": "capGrow",
   "[": "capShrink",
   // the camera by keyboard: rotate the balloon (the pointer is the primary way,

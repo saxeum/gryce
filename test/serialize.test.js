@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as s from "../src/renderer/serialize.js";
 import * as b from "../src/renderer/buffers.js";
-import { ORIGIN, RATIO } from "../src/renderer/text.js";
+import { ORIGIN } from "../src/renderer/text.js";
 
 function sample() {
   const bufs = b.createBuffers();
@@ -11,11 +11,10 @@ function sample() {
   b.activeBlock(bufs).caret = 3;
   b.addBlock(bufs, { lon: 0.5, lat: -0.25 });
   b.activeBlock(bufs).text = "second";
-  b.bumpRatio(b.activeBlock(bufs), +1);
   return bufs;
 }
 
-test("toDoc carries the active index, and each block's text, caret, ratio, origin", () => {
+test("toDoc carries the active index, and each block's text, caret and origin", () => {
   const bufs = sample();
   const doc = s.toDoc(bufs);
   assert.equal(doc.gryce, s.FORMAT);
@@ -24,9 +23,9 @@ test("toDoc carries the active index, and each block's text, caret, ratio, origi
   assert.equal(doc.blocks[0].text, "hello\nworld");
   assert.equal(doc.blocks[0].caret, 3);
   assert.deepEqual(doc.blocks[1].origin, { lon: 0.5, lat: -0.25 });
-  // every block's ratio is carried through verbatim, block by block
-  doc.blocks.forEach((d, i) => assert.equal(d.ratio, bufs.blocks[i].ratio, `block ${i} ratio carried`));
-  assert.notEqual(doc.blocks[0].ratio, doc.blocks[1].ratio, "the two blocks differ in scale");
+  // there is one font size, so no per-block ratio is written: the whole surface
+  // shares the font and the camera is the only size control
+  doc.blocks.forEach((d) => assert.ok(!("ratio" in d), "no per-block ratio written"));
 });
 
 test("a round trip through JSON preserves everything that matters", () => {
@@ -37,7 +36,6 @@ test("a round trip through JSON preserves everything that matters", () => {
   after.blocks.forEach((blk, i) => {
     assert.equal(blk.text, before.blocks[i].text);
     assert.equal(blk.caret, before.blocks[i].caret);
-    assert.equal(blk.ratio, before.blocks[i].ratio);
     assert.deepEqual(blk.origin, before.blocks[i].origin);
   });
 });
@@ -77,13 +75,13 @@ test("fromJSON of non-JSON yields an empty document", () => {
 test("a bad field does not leak into the model", () => {
   const bufs = s.fromDoc({
     blocks: [
-      { text: "ok", caret: 999, ratio: "big", origin: { lon: NaN, lat: "up" } },
+      { text: "ok", caret: 999, ratio: "big", origin: { lon: NaN, lat: "up" } }, // old ratio ignored
       { text: 5, caret: -3, origin: { lon: 0.2 } },
     ],
     active: 9,
   });
   assert.equal(bufs.blocks[0].caret, 2, "caret clamped to the text length");
-  assert.equal(bufs.blocks[0].ratio, RATIO.default, "non-number ratio falls back");
+  assert.ok(!("ratio" in bufs.blocks[0]), "an old per-block ratio is dropped");
   assert.equal(bufs.blocks[0].origin.lon, ORIGIN.lon, "NaN longitude falls back");
   assert.equal(bufs.blocks[0].origin.lat, ORIGIN.lat, "non-number latitude falls back");
   assert.equal(bufs.blocks[1].text, "", "non-string text becomes empty");
@@ -94,7 +92,7 @@ test("a bad field does not leak into the model", () => {
 });
 
 test("fromDoc keeps the origin object distinct from ORIGIN (no aliasing)", () => {
-  const doc = { gryce: 1, active: 0, blocks: [{ text: "x", caret: 0, ratio: RATIO.default }] };
+  const doc = { gryce: 1, active: 0, blocks: [{ text: "x", caret: 0 }] };
   const bufs = s.fromDoc(doc);
   bufs.blocks[0].origin.lon = 42;
   assert.equal(ORIGIN.lon, -0.85, "the shared default was not mutated");

@@ -5,15 +5,18 @@
  * The format is deliberately small and versioned:
  *
  *   { "gryce": 1, "active": 0, "blocks": [
- *       { "text": "...", "caret": 3, "ratio": 0.045, "origin": { "lon": .., "lat": .. } },
+ *       { "text": "...", "caret": 3, "origin": { "lon": .., "lat": .. } },
  *       ...
  *   ] }
+ *
+ * (There is one font size for the whole surface, so there is no per-block ratio
+ * to store. An older file that carries one still opens: the ratio is ignored.)
  *
  * Load is forgiving: anything missing falls back to a default, and anything
  * unrecognised is ignored, so a hand-edited or older file still opens.
  */
 
-import { ORIGIN, RATIO, clampRatio, clampCaret } from "./text.js";
+import { ORIGIN, clampCaret } from "./text.js";
 import { createBuffers, createBlock } from "./buffers.js";
 
 export const FORMAT = 1;
@@ -29,7 +32,6 @@ export function toDoc(bufs) {
     blocks: bufs.blocks.map((b) => ({
       text: typeof b.text === "string" ? b.text : "",
       caret: b.caret,
-      ratio: b.ratio,
       origin: { lon: b.origin.lon, lat: b.origin.lat },
       path: typeof b.path === "string" ? b.path : null, // the file it came from / writes to
     })),
@@ -48,7 +50,6 @@ export function fromDoc(doc) {
     const text = typeof r.text === "string" ? r.text : "";
     const origin = r.origin && typeof r.origin === "object" ? r.origin : {};
     const b = createBlock({ lon: num(origin.lon, ORIGIN.lon), lat: num(origin.lat, ORIGIN.lat) }, text);
-    b.ratio = clampRatio(num(r.ratio, RATIO.default));
     b.caret = clampCaret(text, Math.round(num(r.caret, 0)));
     b.path = typeof r.path === "string" && r.path ? r.path : null;
     b.dirty = false; // a freshly loaded block matches its file

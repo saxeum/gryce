@@ -26,9 +26,9 @@ test("each command key maps to a command name", () => {
   assert.equal(c.commandFor(ev("d")), "deleteBlock");
   assert.equal(c.commandFor(ev("s")), "saveDocument");
   assert.equal(c.commandFor(ev("o")), "openDocument");
-  assert.equal(c.commandFor(ev("+")), "fontGrow");
+  assert.equal(c.commandFor(ev("+")), "zoomIn");
   assert.equal(c.commandFor(ev("=")), "comfortZoom");
-  assert.equal(c.commandFor(ev("-")), "fontShrink");
+  assert.equal(c.commandFor(ev("-")), "zoomOut");
   assert.equal(c.commandFor(ev("g")), "toggleGrid");
   assert.equal(c.commandFor(ev("]")), "capGrow");
   assert.equal(c.commandFor(ev("[")), "capShrink");

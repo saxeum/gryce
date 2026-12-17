@@ -201,7 +201,7 @@ test("journey: move the camera and the blocks", async () => {
     ["zoom back out", async () => { for (let i = 0; i < 4; i++) await b.wheel(300, { ctrl: true }); }],
     ["a new block (C-b c)", () => b.gryce("c")],
     ["next block (C-b n)", () => b.gryce("n")],
-    ["grow the font (C-b +)", () => b.gryce("+")],
+    ["zoom in by key (C-b +)", () => b.gryce("+")],
     ["toggle the grid (C-b g)", () => b.gryce("g")],
   ]);
   const s = await state();

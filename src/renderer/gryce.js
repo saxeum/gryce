@@ -4,15 +4,16 @@
  * which are unit-tested without a display; this file is what the integration
  * suite drives through the real app.
  *
- * The surface is a sphere. Text is written in (longitude, latitude); the view
- * is orthographic down the axis through (lon0, lat0), so the visible surface is
- * the front hemisphere and the silhouette is a circle. The far hemisphere is
- * discarded in the fragment shader.
+ * The surface is a CURVED SHEET (surface.js): a very large virtual screen that
+ * bends gently around the viewer, seen through the real screen as a port. Text
+ * is written in (u, v); the view is centred on (u0, v0) and the sheet curves
+ * horizontally with `curv` (0 flat, 1 a unit cylinder). Vertical travel is
+ * unbounded -- no poles -- and the far face (past the limb) is discarded.
  *
- * Two sizes are independent: each block's `ratio` is its glyphs' angular size
- * (font size / balloon radius, changed with ctrl +/- for the active block
- * only), and `camZoom` is how large the balloon is drawn (ctrl+wheel). Camera
- * zoom leaves `ratio` alone, so the text keeps its proportions on the surface.
+ * There is ONE font size (text.FONT) for the whole surface: every sheet, every
+ * buffer. `camZoom` is how large the sheet is drawn, so it is the only control
+ * on apparent text size. A sheet is always FIELD_COLUMNS wide at that fixed
+ * size, which is what makes the grid a fixed column count.
  *
  * The editing keys are Neovim's: every key is forwarded to the embedded engine
  * (nvimkeys.encodeKey -> the bridge), so insert, normal, the motions and the
@@ -23,8 +24,8 @@
  *   ctrl+s / ctrl+o save / open a document (JSON file)
  *   ctrl+c / ctrl+x / ctrl+v   copy / cut / paste via the system clipboard
  *   ctrl+arrows     rotate the balloon
- *   ctrl+wheel      camera zoom (font:radius held fixed)
- *   ctrl +/-        font scale of the active block (per block, not global)
+ *   ctrl+wheel      camera zoom (the only text-size control)
+ *   ctrl +/-        camera zoom (the keyboard twin of ctrl+wheel)
  *   ctrl+shift+p    show the clipboard wound around the north pole
  *   ctrl+shift+[ ]  scale that polar cap
  *   wheel           turn the balloon: scroll down pulls the south up (scroll
@@ -32,15 +33,13 @@
  *   drag            turn the balloon with the surface under the pointer
  *   click           edit the nearest text block, caret where you clicked
  *   ctrl+click      start a new text block anchored there (standard scale)
- *   double click    put the caret where you clicked, take the block's zoom
- *   Tab / shift+Tab cycle the text blocks, each at its own comfort zoom
- *   ctrl+shift+r    reset the view      `   toggle the graticule
+ *   double click    put the caret where you clicked, settle a whole sheet
+ *   Tab / shift+Tab cycle the text blocks, each settled on a whole sheet
  *
- * Both size controls -- ctrl+wheel and ctrl +/- -- step finer once the camera is
- * zoomed in past the standard reading zoom (view.stepDamp), so a step close in
- * is a small move on screen. Double click and Tab settle on the comfort zoom of
- * the block they land on (view.comfortZoom), which is the zoom at which its
- * glyphs read at the standard apparent size.
+ * The zoom steps (ctrl+wheel, ctrl +/-) get finer once the camera is zoomed in
+ * past the comfort zoom (view.zoomDamp), so a step close in is a small move on
+ * screen. Double click and Tab settle on the comfort zoom (view.COMFORT_ZOOM),
+ * the zoom at which one whole sheet spans the short side of the frame.
  *
  * Insert mode:
  *   type            insert at the caret; Enter starts a new line
@@ -72,7 +71,7 @@ import * as polarClip from "./polarClip.js";
 import * as inputlog from "./inputlog.js";
 import { textColour, backgroundColour } from "./gridcolour.js";
 import { messageLine } from "./messageline.js";
-import { screenToLonLat, isVisible, formatAngle } from "./sphere.js";
+import { screenToLonLat, isVisible, formatAngle, visibleHalfSpan } from "./surface.js";
 
 const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
 const COLOR_CARET = [0.43, 0.88, 0.43, 1.0];
@@ -188,7 +187,7 @@ export async function run(canvas, ui = {}) {
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
   const U = {};
-  for (const n of ["Lon0", "Lat0", "Radius", "Zoom", "Res", "Color", "Solid", "Fade"]) {
+  for (const n of ["Lon0", "Lat0", "Radius", "Zoom", "Curv", "Res", "Color", "Solid", "Fade"]) {
     U[n] = gl.getUniformLocation(prog, "u" + n);
   }
 
@@ -197,11 +196,23 @@ export async function run(canvas, ui = {}) {
   // radiusPx, so the buffer is rebuilt only when the radius changes.
   const GRID_PX = 1; // device px
   let gridBuf = new Float32Array(0);
-  let gridForRadius = -1;
+  let gridKey = "";
   function graticuleFor(rPx) {
-    if (Math.abs(rPx - gridForRadius) > 0.5) {
-      gridBuf = geometry.graticule({ halfRad: (GRID_PX / 2) / rPx });
-      gridForRadius = rPx;
+    // The window the sheet shows depends on the camera centre, the curvature and
+    // the screen size, so rebuild when any of them moves. Cheap: a few hundred
+    // rungs, and only on change.
+    const { w, h } = size();
+    const halfHUnits = (h / 2) / rPx;
+    const halfWUnits = (w / 2) / rPx;
+    const halfLon = visibleHalfSpan(halfWUnits, cam.curv);
+    const halfLat = halfHUnits;
+    const key = `${rPx.toFixed(2)}|${cam.lon0.toFixed(4)}|${cam.lat0.toFixed(4)}|${cam.curv.toFixed(4)}|${w}x${h}`;
+    if (key !== gridKey) {
+      gridBuf = geometry.graticule({
+        lon0: cam.lon0, lat0: cam.lat0, halfLon: halfLon * 1.05, halfLat: halfLat * 1.05,
+        halfRad: (GRID_PX / 2) / rPx,
+      });
+      gridKey = key;
     }
     return gridBuf;
   }
@@ -226,7 +237,7 @@ export async function run(canvas, ui = {}) {
   const completion = { matches: [], forLine: null, sel: 0 };
 
   // The prefix cheat-sheet, shown by C-b ? / C-b h.
-  const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- font, C-b g grid, C-b [/] cap, C-b t exit terminal, C-b : command, C-b q quit";
+  const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- zoom, C-b = sheet, C-b g grid, C-b [/] cap, C-b t exit terminal, C-b : command, C-b q quit";
   // The editor's live state, read from Neovim. Milestone 1 keeps a single
   // buffer; the active block's text/caret are a read-only cache of this.
   let nvimMode = "n";
@@ -305,8 +316,8 @@ export async function run(canvas, ui = {}) {
   function rescaleAtlas() {
     const { w, h } = size();
     const rPx = view.balloonRadiusPx(w, h, cam);
-    // the active block's on-screen advance, in device px (ratio is rad/glyph)
-    const advanceDev = bk().ratio * rPx;
+    // the on-screen advance, in device px (FONT is rad/glyph, one size)
+    const advanceDev = text.FONT * rPx;
     let wanted = rasterScaleFor(advanceDev, atlas.unitAdvanceDevicePx);
     // Keep the whole atlas within the driver's texture limit at this scale: the
     // atlas grows linearly with the scale, so cap it by the base dimensions.
@@ -429,7 +440,7 @@ export async function run(canvas, ui = {}) {
         if (buffers.count(bufs) > 1) {
           const dir = name === "nextBlock" ? 1 : -1;
           buffers.select(bufs, (bufs.active + dir + buffers.count(bufs)) % buffers.count(bufs));
-          cam.camZoom = view.comfortZoom(bk().ratio);
+          cam.camZoom = view.COMFORT_ZOOM;
           focusActiveBlock();
         }
         done(true);
@@ -464,14 +475,18 @@ export async function run(canvas, ui = {}) {
         picker?.click();
         return;
       case "comfortZoom":
-        cam.camZoom = view.comfortZoom(b.ratio);
+        cam.camZoom = view.COMFORT_ZOOM;
         done(true);
         return;
-      case "fontGrow":
-        stepFont(b, +1);
+      // One font size for the whole surface: +/- zoom the camera, which is the
+      // only way to change how big the text looks. About one wheel notch.
+      case "zoomIn":
+        view.zoomCamera(cam, -30, view.zoomDamp(cam.camZoom));
+        done(false);
         return;
-      case "fontShrink":
-        stepFont(b, -1);
+      case "zoomOut":
+        view.zoomCamera(cam, +30, view.zoomDamp(cam.camZoom));
+        done(false);
         return;
       case "camLeft":
       case "camRight":
@@ -484,6 +499,11 @@ export async function run(canvas, ui = {}) {
       }
       case "toggleGrid":
         view.toggleGrid(cam);
+        done(false);
+        return;
+      case "curveFlatter":
+      case "curveRounder":
+        view.setCurvature(cam, name === "curveRounder" ? +1 : -1);
         done(false);
         return;
       case "capGrow":
@@ -524,25 +544,6 @@ export async function run(canvas, ui = {}) {
       default:
         done(false);
     }
-  }
-
-  // Step the active block's font, compensating the camera so the text keeps its
-  // on-screen size (docs/keymap-proposal.md §4a). The font step is damped near
-  // the comfort zoom (view.stepDamp), so a press there is a small move; the zoom
-  // compensation is exact (view.compensateFont). The field's centre moves with
-  // the ratio, so re-aim afterwards, like any other edit.
-  function stepFont(b, dir) {
-    const oldRatio = b.ratio;
-    buffers.bumpRatio(b, dir, view.stepDamp(cam.camZoom));
-    cam.camZoom = view.compensateFont(cam.camZoom, oldRatio, b.ratio);
-    // Scale the view about the block origin in lockstep with the zoom, so the
-    // text holds its screen position. A font step must NOT settleView(): the
-    // eased re-aim would slide the text toward the (moved) field centre over
-    // half a second while the zoom had already jumped -- the jump-and-recenter
-    // this replaces. It also keeps a hand-panned view instead of yanking it
-    // back to the field centre (keymap-proposal §4a).
-    if (b.ratio) view.scaleViewAbout(cam, b.origin, b.ratio / oldRatio);
-    done(false);
   }
 
   // Forward a keystroke string to Neovim and read the fresh state back. When
@@ -865,15 +866,11 @@ export async function run(canvas, ui = {}) {
     "wheel",
     (e) => {
       e.preventDefault();
-      // alt+wheel is the font (the wheel twin of the prefix's +/-), damped the
-      // same way; the camera compensates so the text keeps its size (§4a).
-      const rec = e.altKey ? "font" : e.ctrlKey ? "zoom" : "turn";
+      // There is one font size, so alt+wheel is no longer a font step: both
+      // alt and ctrl wheel zoom the camera (the wheel twin of the prefix +/-).
+      const rec = e.altKey || e.ctrlKey ? "zoom" : "turn";
       journal(inputlog.wheelEvent(e, { route: rec }));
-      if (e.altKey) {
-        stepFont(bk(), e.deltaY < 0 ? +1 : -1);
-        return;
-      }
-      if (e.ctrlKey) view.zoomCamera(cam, e.deltaY, view.stepDamp(cam.camZoom));
+      if (e.ctrlKey || e.altKey) view.zoomCamera(cam, e.deltaY, view.zoomDamp(cam.camZoom));
       else view.releaseAim(view.turnBalloon(cam, e.deltaY));
       dirty = true;
       hud();
@@ -927,7 +924,7 @@ export async function run(canvas, ui = {}) {
     }
     if (drag && !drag.moved) {
       journal(inputlog.mouseEvent("up", e, { route: (e.ctrlKey || e.metaKey) ? "click:new-block" : "click:select" }));
-      const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
+      const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
       if (ll) {
         // ctrl+click drops a new block anchored where you clicked; a plain
         // click picks the nearest block and places its caret.
@@ -966,13 +963,13 @@ export async function run(canvas, ui = {}) {
     // stay out of gryce's own double-click.
     journal(inputlog.mouseEvent("dblclick", e, { route: e.shiftKey ? "nvim" : "zoom-block" }));
     if (e.shiftKey) return;
-    const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
+    const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
     if (!ll) return;
     const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
     buffers.select(bufs, n.block, n.caret);
     const b = bk();
     const a = text.fieldAim(b.text, b.caret, metricsFor(b), b.origin);
-    cam.camZoom = view.comfortZoom(b.ratio);
+    cam.camZoom = view.COMFORT_ZOOM;
     view.aimAt(cam, a.lon, a.lat);
     focusActiveBlock(); // the caret moved; Neovim must follow
     dirty = true;
@@ -987,7 +984,7 @@ export async function run(canvas, ui = {}) {
   // double-click is a word-select (keymap-proposal §4).
   function nvimMouseAt(action, offsetX, offsetY) {
     if (!nv) return;
-    const ll = screenToLonLat(offsetX * dpr, offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
+    const ll = screenToLonLat(offsetX * dpr, offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
     if (!ll) return;
     const b = bk();
     const carets = text.nearestCaret(b.text, ll.lon, ll.lat, metricsFor(b), b.origin);
@@ -1170,7 +1167,7 @@ export async function run(canvas, ui = {}) {
       blocks: bufs.blocks.map((k) => ({
         text: k.text,
         caret: k.caret,
-        ratio: k.ratio,
+        fontDeg: (text.FONT * 180) / Math.PI,
         origin: { ...k.origin },
         path: k.path,
         dirty: k.dirty,
@@ -1187,7 +1184,7 @@ export async function run(canvas, ui = {}) {
       caretAt: c,
       fieldAt: text.fieldAim(b.text, b.caret, mm, b.origin),
       glyphs: text.glyphs(b.text, mm, b.origin),
-      caretVisible: isVisible(c.lon, c.lat, cam.lon0, cam.lat0),
+      caretVisible: isVisible(c.lon, c.lat, cam.lon0, cam.lat0, cam.curv),
       // the input log's identity and size, so a test can assert events were
       // recorded and name the session file a bug report should read.
       session: { ...globalThis.gryceSession, logged: inputLog.size() },
@@ -1203,7 +1200,7 @@ export async function run(canvas, ui = {}) {
       el.textContent =
         `${bk().text.length} chars · ${buffers.count(bufs)} block${buffers.count(bufs) > 1 ? "s" : ""}` +
         ` · ${formatAngle(cam.lat0, "lat")} ${formatAngle(cam.lon0, "lon")}` +
-        ` · cam ${cam.camZoom.toFixed(2)}x · ratio ${((bk().ratio * 180) / Math.PI).toFixed(2)}°/glyph · ${cam.grid ? "grid" : "no grid"}`;
+        ` · cam ${cam.camZoom.toFixed(2)}x · font ${((text.FONT * 180) / Math.PI).toFixed(2)}°/glyph · curv ${cam.curv.toFixed(2)} · ${cam.grid ? "grid" : "no grid"}`;
     }
   }
 
@@ -1422,6 +1419,7 @@ export async function run(canvas, ui = {}) {
     gl.uniform1f(U.Lat0, cam.lat0);
     gl.uniform1f(U.Radius, view.BASE_FRACTION * Math.min(w, h));
     gl.uniform1f(U.Zoom, cam.camZoom);
+    gl.uniform1f(U.Curv, Math.max(cam.curv, 1e-4));
     gl.uniform2f(U.Res, w, h);
 
     if (cam.grid) {
@@ -1432,8 +1430,8 @@ export async function run(canvas, ui = {}) {
       gl.drawArrays(gl.TRIANGLES, 0, gridBuf.length / geometry.STRIDE);
     }
 
-    // rebuild the block buffers when any text, origin or the ratio changed
-    const key = bufs.blocks.map((b) => `${b.text}@${b.origin.lon},${b.origin.lat}@${b.ratio}`).join("\u0000");
+    // rebuild the block buffers when any text or origin changed
+    const key = bufs.blocks.map((b) => `${b.text}@${b.origin.lon},${b.origin.lat}`).join("\u0000");
     if (dirty || key !== carryKey) {
       blockBufs = bufs.blocks.map((b) => geometry.textBuffer(b.text, metricsFor(b), allCells, b.origin));
       carryKey = key;
@@ -1529,15 +1527,14 @@ export async function run(canvas, ui = {}) {
   }
 
   // Test seam: restore the whole view to its opening state -- the camera origin
-  // and zoom, and every block's font ratio -- exactly what the retired
-  // ctrl+shift+r did (view.reset + buffers.resetRatios). The new keymap has no
-  // user chord for a full reset ("C-b =" is the comfort zoom, keymap-proposal
-  // §3/§4a), and the camera is pointer-primary, so the integration suite needs a
+  // and zoom (view.reset). There is one font size now, so there is no per-block
+  // ratio to reset as the retired ctrl+shift+r also did. The keymap has no user
+  // chord for a full reset ("C-b =" is the comfort zoom, keymap-proposal §3),
+  // and the camera is pointer-primary, so the integration suite needs a
   // deterministic way back to the baseline between tests. Tests share one page,
-  // so without this, camera rotation and per-block ratio leak across cases.
+  // so without this, camera rotation and panned zoom leak across cases.
   globalThis.gryceReset = () => {
     Object.assign(cam, view.reset());
-    buffers.resetRatios(bufs);
     settleView(true);
     dirty = true;
     hud();

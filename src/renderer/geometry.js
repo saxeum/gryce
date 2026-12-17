@@ -127,21 +127,36 @@ export function rung(lonA, latA, lonB, latB, half, rgba = WHITE) {
   );
 }
 
-// The graticule: latitude circles and meridians every `stepDeg` degrees, as
-// hairline strips. `halfRad` sets the line width.
-export function graticule({ stepDeg = 15, halfRad = 0.0012, seg = 180, rgba = WHITE } = {}) {
+// The graticule on the curved sheet: horizontal lines of constant v and
+// vertical lines of constant u, every `stepDeg` degrees, filling the window the
+// camera can see (centre (lon0, lat0), half-spans halfLon/halfLat in radians).
+// Each line is subdivided into `seg` pieces so the curvature bends it smoothly.
+// `halfRad` sets the line width. (On the old sphere these were parallels and
+// meridians covering the whole globe; a sheet has neither, so we draw only the
+// window on screen.)
+export function graticule({ lon0 = 0, lat0 = 0, halfLon = Math.PI, halfLat = Math.PI, stepDeg = 15, halfRad = 0.0012, seg = 48, rgba = WHITE } = {}) {
   const strips = [];
   const s = (stepDeg * Math.PI) / 180;
-  for (let latD = -90 + stepDeg; latD <= 90 - stepDeg; latD += stepDeg) {
-    const lat = (latD * Math.PI) / 180;
+  // horizontal lines: v = lat0 + n*s, spanning the visible u range
+  const nLat0 = Math.ceil((lat0 - halfLat) / s);
+  const nLat1 = Math.floor((lat0 + halfLat) / s);
+  for (let n = nLat0; n <= nLat1; n++) {
+    const v = n * s;
     for (let i = 0; i < seg; i++) {
-      strips.push(rung(-Math.PI + (2 * Math.PI * i) / seg, lat, -Math.PI + (2 * Math.PI * (i + 1)) / seg, lat, halfRad, rgba));
+      const uA = lon0 - halfLon + (2 * halfLon * i) / seg;
+      const uB = lon0 - halfLon + (2 * halfLon * (i + 1)) / seg;
+      strips.push(rung(uA, v, uB, v, halfRad, rgba));
     }
   }
-  for (let lonD = -180; lonD < 180; lonD += stepDeg) {
-    const lon = (lonD * Math.PI) / 180;
+  // vertical lines: u = lon0 + n*s, spanning the visible v range
+  const nLon0 = Math.ceil((lon0 - halfLon) / s);
+  const nLon1 = Math.floor((lon0 + halfLon) / s);
+  for (let n = nLon0; n <= nLon1; n++) {
+    const u = n * s;
     for (let i = 0; i < seg; i++) {
-      strips.push(rung(lon, -Math.PI / 2 + (Math.PI * i) / seg, lon, -Math.PI / 2 + (Math.PI * (i + 1)) / seg, halfRad, rgba));
+      const vA = lat0 - halfLat + (2 * halfLat * i) / seg;
+      const vB = lat0 - halfLat + (2 * halfLat * (i + 1)) / seg;
+      strips.push(rung(u, vA, u, vB, halfRad, rgba));
     }
   }
   return concat(strips);

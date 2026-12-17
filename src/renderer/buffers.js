@@ -7,14 +7,13 @@
  * edit.
  */
 
-import { ORIGIN, RATIO, clampCaret, nearestCaret, caretLonLat, metrics, stepRatio } from "./text.js";
+import { ORIGIN, clampCaret, nearestCaret, caretLonLat, metrics } from "./text.js";
 
-export function createBlock(origin = ORIGIN, text = "", ratio = RATIO.default) {
+export function createBlock(origin = ORIGIN, text = "") {
   return {
     text,
     caret: 0,
     origin: { lon: origin.lon, lat: origin.lat },
-    ratio, // font-size : radius, per block (ctrl +/- edits one block)
     path: null, // the file this block was read from / will write to (":e" / ":w")
     dirty: false, // edited since the last read or write, so ":" can refuse to clobber
     // The Neovim buffer this block owns (G5). One buffer per block, so a block's
@@ -26,16 +25,10 @@ export function createBlock(origin = ORIGIN, text = "", ratio = RATIO.default) {
   };
 }
 
-// the layout metrics of a block, given the atlas line ratio
-export const metricsOf = (block, lineRatio) => metrics(block.ratio, lineRatio);
-
-// change one block's font scale (ctrl +/-), leaving every other block alone.
-// `damp` in (0,1] shrinks the step; the app passes view.stepDamp so the step is
-// finer when the camera is zoomed in.
-export function bumpRatio(block, dir, damp = 1) {
-  block.ratio = stepRatio(block.ratio, dir, damp);
-  return block;
-}
+// the layout metrics: one font size for the whole surface, so this does not
+// depend on which block is asked about. Kept as a function of the atlas line
+// ratio (the only per-surface number that varies) so callers read the same.
+export const metricsOf = (_block, lineRatio) => metrics(undefined, lineRatio);
 
 export function createBuffers() {
   return { blocks: [createBlock()], active: 0 };
@@ -44,9 +37,9 @@ export function createBuffers() {
 // the block being edited
 export const activeBlock = (bufs) => bufs.blocks[bufs.active];
 
-// a new block at `origin`, made active, with the caret at its beginning. It
-// starts at the standard scale (RATIO.default), the same as the block the app
-// opens with, so a ctrl+click block and a fresh session look alike.
+// a new block at `origin`, made active, with the caret at its beginning. Every
+// block shares the one font size, so a ctrl+click block and a fresh session look
+// alike by construction.
 export function addBlock(bufs, origin) {
   bufs.blocks.push(createBlock(origin));
   bufs.active = bufs.blocks.length - 1;
@@ -88,12 +81,6 @@ export function discardIfEmpty(bufs) {
   bufs.blocks.splice(bufs.active, 1);
   bufs.active = Math.max(0, bufs.active - 1);
   return true;
-}
-
-// put every block's font scale back to the default (ctrl+shift+r)
-export function resetRatios(bufs) {
-  for (const b of bufs.blocks) b.ratio = RATIO.default;
-  return bufs;
 }
 
 export function count(bufs) {

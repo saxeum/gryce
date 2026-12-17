@@ -2,10 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as b from "../src/renderer/buffers.js";
-import { metrics, ORIGIN, RATIO, GLYPH_DEG } from "../src/renderer/text.js";
+import { metrics, ORIGIN, FONT, GLYPH_DEG } from "../src/renderer/text.js";
 
 const m = metrics(0.05, 1.5);
-const metricsFor = () => m; // all blocks share one ratio in these tests
+const metricsFor = () => m; // one font size for the whole surface
 
 test("a fresh set has one empty block, active", () => {
   const bufs = b.createBuffers();
@@ -106,46 +106,25 @@ test("discardIfEmpty refuses the last block and any block with text", () => {
   assert.equal(b.count(bufs), 2);
 });
 
-test("a fresh block starts at the standard ratio, the same as the first", () => {
+test("a block carries no font of its own: there is one size", () => {
   const bufs = b.createBuffers();
-  const first = b.activeBlock(bufs).ratio;
-  assert.equal(first, RATIO.default, "the first block is the default size");
+  assert.ok(!("ratio" in b.activeBlock(bufs)), "no per-block font");
   b.addBlock(bufs, { lon: 0, lat: 0 });
-  assert.equal(b.activeBlock(bufs).ratio, RATIO.default, "a ctrl+click block matches it");
-  // the standard scale is 0.5 degrees per glyph, the unit the hud shows
-  assert.ok(Math.abs((RATIO.default * 180) / Math.PI - GLYPH_DEG) < 1e-12, "0.5 deg/glyph");
-  assert.ok(RATIO.default > RATIO.min, "above the floor, so it is legible");
+  assert.ok(!("ratio" in b.activeBlock(bufs)), "and none on a ctrl+click block either");
+  // the standard size is 0.5 degrees per glyph, the unit the hud shows
+  assert.ok(Math.abs((FONT * 180) / Math.PI - GLYPH_DEG) < 1e-12, "0.5 deg/glyph");
 });
 
-test("bumpRatio scales one block only: blocks are independent in size", () => {
-  const bufs = b.createBuffers();
-  b.activeBlock(bufs).text = "small";
-  b.addBlock(bufs, { lon: 0, lat: 0 });
-  b.activeBlock(bufs).text = "big";
-  const before = bufs.blocks[1].ratio;
-  b.bumpRatio(b.activeBlock(bufs), +1);
-  assert.ok(bufs.blocks[1].ratio > before, "the active block grew");
-  assert.equal(bufs.blocks[0].ratio, RATIO.default, "the other block is untouched");
-});
-
-test("metricsOf reflects the block's own ratio", () => {
+test("metricsOf is the one font for every block, whatever it is asked about", () => {
   const bufs = b.createBuffers();
   const a = b.activeBlock(bufs);
-  const wide = b.metricsOf(a, 1.5);
-  b.bumpRatio(a, +1);
-  const wider = b.metricsOf(a, 1.5);
-  assert.ok(wider.advance > wide.advance, "advance grows with the block ratio");
-  assert.equal(wider.lineH, wider.advance * 1.5, "line height follows the ratio");
-});
-
-test("resetRatios puts every block back to the default scale", () => {
-  const bufs = b.createBuffers();
   b.addBlock(bufs, { lon: 0, lat: 0 });
-  b.bumpRatio(bufs.blocks[0], +1);
-  b.bumpRatio(bufs.blocks[1], -1);
-  b.resetRatios(bufs);
-  assert.equal(bufs.blocks[0].ratio, RATIO.default);
-  assert.equal(bufs.blocks[1].ratio, RATIO.default);
+  const c = b.activeBlock(bufs);
+  const ma = b.metricsOf(a, 1.5);
+  const mc = b.metricsOf(c, 1.5);
+  assert.equal(ma.advance, FONT, "advance is the one font size");
+  assert.deepEqual(ma, mc, "two blocks share the same metrics");
+  assert.equal(ma.lineH, ma.advance * 1.5, "line height follows the atlas line ratio");
 });
 
 // --- per-block Neovim buffer handles (G5) ------------------------------------

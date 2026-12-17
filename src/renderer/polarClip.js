@@ -12,7 +12,6 @@
  * resulting lon/lat.
  */
 
-import { LIMITS } from "./view.js";
 
 const DEG = Math.PI / 180;
 
@@ -34,8 +33,11 @@ export function clipLines(text) {
   return String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
 }
 
-// The pole the cap sits on: as high as the camera allows, just short of it.
-export const poleLat = () => LIMITS.latLimit;
+// Where the clipboard patch is anchored on the sheet. The old sphere hung it
+// off the north pole; a sheet has no pole, so it sits at a fixed comfortable
+// latitude and the caller passes the current view longitude (see gryce.js).
+export const CAP_LAT = 0.6;
+export const poleLat = () => CAP_LAT;
 
 // Place one line's characters around the pole as a parallel of latitude: a real
 // circle on the balloon at a fixed latitude, with the characters spread evenly

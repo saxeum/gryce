@@ -83,7 +83,7 @@ line runs on in longitude.
 | gryce concept | Neovim concept | rule |
 | --- | --- | --- |
 | buffer text | `nvim_buf_get_lines(0,0,-1)` | exact bytes, logical lines -- never the wrapped screen |
-| block origin + ratio | (renderer only) | unchanged: `text.js` maps `(line,col)` to `(lon,lat)` |
+| block origin | (renderer only) | unchanged: `text.js` maps `(line,col)` to `(lon,lat)` |
 | caret `(line,col)` | `nvim_win_get_cursor` / a selection | same grid, so 1:1 onto `caretLonLat` |
 | selection | visual marks `<`/`>` or extmarks | a set of ranges, not one caret (see §4) |
 | glyph colour | tree-sitter capture at `(line,col)` | maps to `(lon,lat)` for the same cell |
@@ -202,7 +202,7 @@ There are two file layers, and they must stay distinct:
   same `servePath.js` guard decides what paths are allowed, so the confinement
   gryce already has is preserved -- Neovim is simply the thing doing the IO.
 - **gryce's document** -- the save/load of *the whole scene* (every block, its
-  origin, ratio, which is active) as JSON (`serialize.js`). This stays gryce's,
+  origin, which is active) as JSON (`serialize.js`). This stays gryce's,
   on `ctrl+s`/`ctrl+o`. It is not a file of text and Neovim should not see it;
   Neovim never learns about `(lon,lat)` or blocks.
 - **`excmd.js`** retires. `:` commands are Neovim's now (its own `:` line,
@@ -241,7 +241,7 @@ it live and cheap. Debounce coalesces a burst of typing into one readback.
 | `excmd.js` | **retired** (Neovim's `:`). |
 | `text.js` | keep the pure `(line,col)↔(lon,lat)` mapping, `insert/del`, word motions *for layout*; the *editing* ops move to Neovim. `moveCaret`/`wordForward` etc. become unused by input but may stay for layout tests. |
 | `buffers.js` | a block gains a **neovim buffer id**; `text`/`caret` become a *cache* of Neovim's state. |
-| `serialize.js` | persist blocks + origins + ratio as today; no longer needs to persist caret semantics beyond restoring, plus a selection range. |
+| `serialize.js` | persist blocks + origins as today (there is one font size, so no per-block ratio); no longer needs to persist caret semantics beyond restoring, plus a selection range. |
 | `geometry.js` / `gryce.js` VAO | add the **per-glyph colour** attribute. |
 | `gryce.frag` | multiply by the instance colour. |
 | `gryce.js` | replace the keymap block with a Neovim bridge: forward keys, subscribe to changes, render Neovim's text/cursor/colour; keep sphere/view/click/Tab. |

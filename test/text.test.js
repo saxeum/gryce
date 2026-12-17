@@ -149,16 +149,6 @@ test("wordEnd lands on the last character of the current/next word", () => {
   assert.equal(t.wordEnd(w, w.length), w.length);
 });
 
-// --- the damped font step (ctrl +/- when zoomed in) ---
-test("a damped ratio step is smaller, and still exactly reversible", () => {
-  const full = t.stepRatio(t.RATIO.default, +1);
-  const damped = t.stepRatio(t.RATIO.default, +1, 0.2);
-  assert.ok(damped > t.RATIO.default, "it still grows");
-  assert.ok(damped < full, "but by less than a full step");
-  assert.ok(Math.abs(t.stepRatio(damped, -1, 0.2) - t.RATIO.default) < 1e-12, "and back");
-  assert.equal(t.stepRatio(t.RATIO.default, +1, 1), full, "damp 1 is the old step");
-});
-
 // --- the field: where the camera settles (not on the caret) ---
 test("fieldAim is the middle of the 80-column field in longitude", () => {
   const m = t.metrics(0.05, 1.5);

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as v from "../src/renderer/view.js";
-import { RATIO, FIELD_COLUMNS, stepRatio } from "../src/renderer/text.js";
+import { FONT, FIELD_COLUMNS } from "../src/renderer/text.js";
 
 test("defaults look at the text origin, grid on, and open zoomed to match the default font", () => {
   const c = v.createView();
@@ -28,36 +28,26 @@ test("rotate moves longitude east/west and latitude north/south", () => {
   assert.equal(c.lat0, lat0);
 });
 
-test("rotate clamps latitude at the poles", () => {
+test("rotate lets the sheet scroll freely vertically, guarded at a far limit", () => {
+  // the sheet has no pole: many screens of vertical travel are allowed, and the
+  // clamp is only a numeric guard far out (LIMITS.vLimit)
   const c = v.createView();
-  for (let i = 0; i < 100; i++) v.rotate(c, "ArrowUp");
-  assert.equal(c.lat0, v.LIMITS.latLimit);
-  for (let i = 0; i < 200; i++) v.rotate(c, "ArrowDown");
-  assert.equal(c.lat0, -v.LIMITS.latLimit);
+  const start = c.lat0;
+  for (let i = 0; i < 20; i++) v.rotate(c, "ArrowUp");
+  assert.ok(c.lat0 > start, "it keeps going up");
+  assert.ok(c.lat0 < v.LIMITS.vLimit, "and has not hit the guard yet");
+  for (let i = 0; i < 100000; i++) v.rotate(c, "ArrowUp");
+  assert.equal(c.lat0, v.LIMITS.vLimit, "the guard catches a run-away scroll");
 });
 
-test("camera zoom changes camZoom but carries no ratio of its own", () => {
+test("camera zoom changes camZoom, and there is no font on the camera either", () => {
   const c = v.createView();
   v.zoomCamera(c, -500);
   assert.ok(c.camZoom > 1, "zoomed in");
-  assert.ok(!("ratio" in c), "the ratio lives on the text block, not the camera");
+  assert.ok(!("ratio" in c), "one font size for the surface, not on the camera");
 });
 
-test("stepping the ratio is reversible and leaves the camera alone", () => {
-  const c = v.createView();
-  const cam = c.camZoom;
-  const up = stepRatio(RATIO.default, +1);
-  assert.ok(up > RATIO.default, "ratio grew");
-  assert.equal(c.camZoom, cam, "camera untouched");
-  assert.ok(Math.abs(stepRatio(up, -1) - RATIO.default) < 1e-12, "and back");
-});
-
-test("ratio and camera zoom are clamped at both ends", () => {
-  let r = RATIO.default;
-  for (let i = 0; i < 500; i++) r = stepRatio(r, +1);
-  assert.equal(r, RATIO.max);
-  for (let i = 0; i < 1000; i++) r = stepRatio(r, -1);
-  assert.equal(r, RATIO.min);
+test("camera zoom is clamped at both ends", () => {
   const c = v.createView();
   for (let i = 0; i < 500; i++) v.zoomCamera(c, -1000);
   assert.equal(c.camZoom, v.LIMITS.camMax);
@@ -88,12 +78,14 @@ test("the wheel turns the balloon like a scroll, not like a drag", () => {
   assert.ok(c.lat0 > lat0, "a drag down is the opposite of a scroll down");
 });
 
-test("the wheel turn is clamped at the poles", () => {
+test("the wheel scrolls the sheet freely, guarded at a far limit", () => {
   const c = v.createView();
-  for (let i = 0; i < 2000; i++) v.turnBalloon(c, +100);
-  assert.equal(c.lat0, -v.LIMITS.latLimit);
-  for (let i = 0; i < 4000; i++) v.turnBalloon(c, -100);
-  assert.equal(c.lat0, v.LIMITS.latLimit);
+  for (let i = 0; i < 10; i++) v.turnBalloon(c, +100);
+  assert.ok(c.lat0 < v.createView().lat0, "scrolling down lowers v");
+  for (let i = 0; i < 100000; i++) v.turnBalloon(c, +100);
+  assert.equal(c.lat0, -v.LIMITS.vLimit);
+  for (let i = 0; i < 200000; i++) v.turnBalloon(c, -100);
+  assert.equal(c.lat0, v.LIMITS.vLimit);
 });
 
 test("reset restores every default", () => {
@@ -105,11 +97,11 @@ test("reset restores every default", () => {
   assert.deepEqual(c, v.createView());
 });
 
-test("balloonRadiusPx grows with the camera zoom, not the ratio", () => {
+test("balloonRadiusPx grows with the camera zoom, not the font", () => {
   const c = v.createView();
   const r0 = v.balloonRadiusPx(800, 600, c);
-  assert.equal(stepRatio(RATIO.default, +1) > 0, true);
-  assert.equal(v.balloonRadiusPx(800, 600, c), r0, "ratio does not resize the balloon");
+  assert.ok(FONT > 0, "there is one font size");
+  assert.equal(v.balloonRadiusPx(800, 600, c), r0, "the font does not resize the balloon");
   v.zoomCamera(c, -400);
   assert.ok(v.balloonRadiusPx(800, 600, c) > r0, "camera zoom does");
 });
@@ -145,14 +137,27 @@ test("stepAim is a no-op when not following", () => {
   assert.equal(c.lon0, lon0);
 });
 
-test("stepAim crosses the +/-pi seam the short way, not the long way", () => {
+test("stepAim eases linearly: the sheet has no longitude seam to wrap", () => {
   const c = v.createView();
-  c.lon0 = Math.PI - 0.1; // just west of the seam
-  v.aimAt(c, -Math.PI + 0.1, 0); // just east, only 0.2 rad away through the seam
-  v.stepAim(c, 0.05);
-  // it must have moved through +/-pi, i.e. lon0 grew past pi (wrapping), not
-  // decreased by ~6 radians
-  assert.ok(c.lon0 > Math.PI - 0.1, "moved the short way across the seam");
+  const target = c.lon0 + 2.0; // more than pi away, so a wrapping ease would overshoot
+  v.aimAt(c, target, c.lat0);
+  const after1 = (v.stepAim(c, 0.05), c.lon0);
+  assert.ok(after1 > c.lon0 - 2.0 && after1 < target, "moved east towards the target, no wrap");
+  let steps = 0;
+  while (v.stepAim(c, 0.05) && steps++ < 1000);
+  assert.ok(Math.abs(c.lon0 - target) < 1e-9, "landed exactly on the target");
+});
+
+test("setCurvature steps the sheet between flat and round, reversibly", () => {
+  const c = v.createView();
+  assert.equal(c.curv, v.CURV.default);
+  const flat = v.setCurvature(c, -1).curv;
+  assert.ok(flat < v.CURV.default, "one step flatter");
+  assert.ok(Math.abs(v.setCurvature(c, +1).curv - v.CURV.default) < 1e-12, "and back");
+  for (let i = 0; i < 100; i++) v.setCurvature(c, +1);
+  assert.equal(c.curv, v.CURV.max, "clamps round");
+  for (let i = 0; i < 200; i++) v.setCurvature(c, -1);
+  assert.equal(c.curv, v.CURV.min, "clamps flat");
 });
 
 test("snapAim puts the camera straight on a point, with nothing left to ease", () => {
@@ -167,11 +172,11 @@ test("snapAim puts the camera straight on a point, with nothing left to ease", (
   assert.equal(v.stepAim(c, 0.05), false);
 });
 
-test("snapAim clamps the latitude like every other control", () => {
+test("snapAim clamps to the far vertical guard", () => {
   const c = v.createView();
-  v.snapAim(c, 0, 10); // far past the pole
-  assert.equal(c.lat0, v.LIMITS.latLimit);
-  assert.equal(c.aimLat, v.LIMITS.latLimit, "and the aim is clamped to match");
+  v.snapAim(c, 0, 1e6); // absurdly far up
+  assert.equal(c.lat0, v.LIMITS.vLimit);
+  assert.equal(c.aimLat, v.LIMITS.vLimit, "and the aim is clamped to match");
 });
 
 test("releaseAim stops the follow and holds the current view", () => {
@@ -195,76 +200,39 @@ test("a long frame cannot jerk the ease (dt is clamped)", () => {
   assert.ok(afterHuge < c.lon0 + 1.0 - 1e-6 || Math.abs(afterHuge - c.lon0) < 1e-9);
 });
 
-test("the ratio floor lets the font go much smaller than the default", () => {
-  // The floor is deliberately small: a tiny ratio is legible once you zoom the
-  // camera in, and many small glyphs is the point (text wrapped round the
-  // planet). Guard against it creeping back up to a coarse floor.
-  assert.ok(RATIO.min < RATIO.default, "the floor is below the default");
-  assert.ok(RATIO.min <= 0.0005, "and below 0.0005 rad (0.029 deg/glyph), properly tiny");
-  // the number of glyphs round a full ring, which is what the floor really caps
-  assert.ok(2 * Math.PI / RATIO.min > 12000, "over twelve thousand glyphs fit round the balloon");
-  // and it must still resolve: at max zoom in a small window the floor draws
-  // several px per glyph, not a smear of sub-pixel advance
-  const smallestWindow = 400;
-  const advancePx = RATIO.min * v.BASE_FRACTION * smallestWindow * v.LIMITS.camMax;
-  assert.ok(advancePx > 3, `the floor still draws ${advancePx.toFixed(1)} px/glyph at max zoom`);
-});
-
-test("stepping down from the default reaches the floor and stops there", () => {
-  let r = RATIO.default;
-  let steps = 0;
-  while (r > RATIO.min && steps < 1000) {
-    r = stepRatio(r, -1);
-    steps++;
-  }
-  assert.equal(r, RATIO.min, "lands exactly on the floor");
-  assert.equal(stepRatio(r, -1), RATIO.min, "and cannot go below it");
-  assert.ok(steps > 10, "there is real range to step through");
-});
-
 // --- the comfort zoom (double click, Tab, the opening view) ---
-test("comfortZoom is the startup zoom for the standard scale", () => {
-  assert.equal(v.comfortZoom(RATIO.default), v.START_ZOOM);
+test("the comfort zoom is where the app opens", () => {
+  assert.equal(v.START_ZOOM, v.COMFORT_ZOOM);
 });
 
-test("comfortZoom puts a whole field across the short side", () => {
+test("the comfort zoom puts a whole sheet across the short side", () => {
   // at the comfort zoom, FIELD_COLUMNS glyphs span the short side of the frame,
-  // whatever the window: the min(w,h) in the radius cancels
-  const field = (ratio) => FIELD_COLUMNS * ratio * v.BASE_FRACTION * v.comfortZoom(ratio);
-  for (const ratio of [0.0012, 0.004, RATIO.default, 0.05, 0.2]) {
-    const z = v.comfortZoom(ratio);
-    if (z > v.LIMITS.camMin && z < v.LIMITS.camMax) {
-      assert.ok(Math.abs(field(ratio) - 1) < 1e-12, `${ratio}: field spans ${field(ratio)}`);
-    }
-  }
-});
-
-test("comfortZoom shrinks as the block's font grows, and is clamped", () => {
-  assert.ok(v.comfortZoom(0.002) > v.comfortZoom(0.02), "a smaller font needs more zoom");
-  assert.equal(v.comfortZoom(RATIO.min), v.LIMITS.camMax, "a floor-sized font clamps at the camera limit");
-  assert.equal(v.comfortZoom(RATIO.max), v.LIMITS.camMin, "a huge font clamps at the min zoom");
+  // whatever the window: the min(w,h) in the radius cancels. One font size, so
+  // this is a single number, not a function.
+  const field = FIELD_COLUMNS * FONT * v.BASE_FRACTION * v.COMFORT_ZOOM;
+  assert.ok(Math.abs(field - 1) < 1e-12, `a sheet spans ${field} of the short side`);
 });
 
 // --- damping the size steps when zoomed in ---
-test("stepDamp is a full step at or below the reading zoom, finer above it", () => {
-  assert.equal(v.stepDamp(v.START_ZOOM), 1);
-  assert.equal(v.stepDamp(v.LIMITS.camMin), 1, "zoomed out: never damped");
-  const high = v.stepDamp(v.LIMITS.camMax);
+test("zoomDamp is a full step at or below the comfort zoom, finer above it", () => {
+  assert.equal(v.zoomDamp(v.COMFORT_ZOOM), 1);
+  assert.equal(v.zoomDamp(v.LIMITS.camMin), 1, "zoomed out: never damped");
+  const high = v.zoomDamp(v.LIMITS.camMax);
   assert.ok(high > 0 && high < 1, `damped at the camera limit (${high})`);
-  assert.ok(v.stepDamp(2 * v.START_ZOOM) > v.stepDamp(4 * v.START_ZOOM), "and falls as it zooms in");
+  assert.ok(v.zoomDamp(2 * v.COMFORT_ZOOM) > v.zoomDamp(4 * v.COMFORT_ZOOM), "and falls as it zooms in");
 });
 
-test("a notch at the reading zoom is the notch it always was", () => {
+test("a notch at the comfort zoom is the notch it always was", () => {
   // the damping is exactly 1 there, so this is the un-damped formula
   const damped = v.createView(), plain = v.createView();
-  v.zoomCamera(damped, -100, v.stepDamp(v.START_ZOOM));
+  v.zoomCamera(damped, -100, v.zoomDamp(v.COMFORT_ZOOM));
   v.zoomCamera(plain, -100);
   assert.equal(damped.camZoom, plain.camZoom);
-  assert.ok(damped.camZoom > v.START_ZOOM, "and it does move the zoom in");
+  assert.ok(damped.camZoom > v.COMFORT_ZOOM, "and it does move the zoom in");
 });
 
 test("a notch at the camera limit is finer than it used to be, but not dead", () => {
-  const damp = v.stepDamp(v.LIMITS.camMax);
+  const damp = v.zoomDamp(v.LIMITS.camMax);
   const out = (d) => {
     const c = v.createView();
     c.camZoom = v.LIMITS.camMax;
@@ -281,7 +249,7 @@ test("the whole zoom range is still a couple of dozen notches wide", () => {
   const c = v.createView();
   let n = 0;
   while (c.camZoom < v.LIMITS.camMax && n < 1000) {
-    v.zoomCamera(c, -100, v.stepDamp(c.camZoom));
+    v.zoomCamera(c, -100, v.zoomDamp(c.camZoom));
     n++;
   }
   assert.ok(n > 8, `not absurdly fine (${n} notches)`);

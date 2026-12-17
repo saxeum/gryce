@@ -1,64 +1,42 @@
 /* text.js - the text model: the string, the caret, and where each glyph lands
- * in (longitude, latitude) on the balloon. Pure functions, no GL, no DOM.
+ * in (u, v) on the curved sheet. Pure functions, no GL, no DOM.
  *
- * A line is a run of characters ending at '\n'. There is no word wrapping, by
- * design: a line marches on in longitude and the reader rotates the balloon to
- * follow it. Consecutive lines drop by one line height in latitude.
+ * A line is a run of characters ending at '\n'. There is no word wrapping yet
+ * (a sheet is a fixed W columns wide; text past W runs on to the next sheet).
+ * Consecutive lines drop by one line height in v.
+ *
+ * THERE IS ONE FONT SIZE, FONT, for the whole surface: every sheet, every
+ * buffer. Growing the text is the camera's job (zoom in), not a per-buffer
+ * property, which is what keeps a sheet always exactly W columns wide. `advance`
+ * is one glyph cell's width and *is* that font size (radians of arc per glyph);
+ * `lineH` is the line height.
  */
 
-// Layout metrics, all in radians. `advance` is one glyph cell's width and *is*
-// the font-size : radius ratio; `lineH` is the line height.
-export function metrics(ratio, atlasLineRatio) {
-  return { advance: ratio, lineH: ratio * atlasLineRatio };
+// Layout metrics, all in radians. `advance` is one glyph cell's width; it
+// defaults to the one global FONT, and is a parameter only so the layout maths
+// can be unit-tested at a known size.
+export function metrics(advance = FONT, atlasLineRatio = 1.5) {
+  return { advance, lineH: advance * atlasLineRatio };
 }
 
-// The standard font scale, in degrees per glyph -- the unit the hud shows. Small:
-// a block is a label on the planet, and you grow it with ctrl + if you want it
-// large. The camera opens zoomed to match (view.START_ZOOM), so at startup the
-// text is the same apparent size it would be at any other size, not tiny.
+// The font size, in degrees per glyph -- the unit the hud shows. One value for
+// the whole surface: a sheet is always W columns wide at this size, and the way
+// to make the text bigger or smaller is to zoom the camera, not to change the
+// font (view.zoomCamera). The glyphs are drawn at radiusPx * FONT on screen, so
+// zooming scales everything together and the sheet keeps its proportions.
 export const GLYPH_DEG = 0.5;
+export const FONT = (GLYPH_DEG * Math.PI) / 180;
 
-// The font-size : radius ratio for a block: its own, so each text block scales
-// independently (ctrl +/-). Clamped, and stepped by a constant factor so presses
-// are reversible.
-//
-// The floor is small on purpose. On-screen glyph size is ratio * radiusPx, and
-// radiusPx grows with the camera zoom (up to LIMITS.camMax), so a ratio too
-// small to read at zoom 1 is perfectly legible once you zoom in. What the floor
-// really limits is how many glyphs fit round the balloon: 2*pi/ratio, so the
-// default fills ~720 and the floor fills ~12566 -- a whole long text wrapped
-// around the planet. The physical limit is smearing, when the on-screen advance
-// falls below a pixel, and at max zoom in a 700px window that is ratio ~0.00009;
-// the floor sits well above it, drawing ~6 px glyphs there.
-export const RATIO = {
-  min: 0.0005,
-  max: 0.35,
-  default: (GLYPH_DEG * Math.PI) / 180,
-  factor: 1.15,
-};
-
-export const clampRatio = (r) => Math.max(RATIO.min, Math.min(RATIO.max, r));
-
-// One press of ctrl +/-: scale the ratio by RATIO.factor (or divide it), so
-// presses are reversible. `damp` in (0,1] shrinks the step -- the caller passes
-// a smaller one when the camera is zoomed in (view.stepDamp), where a full step
-// is a large jump across the screen. It is applied to the *difference* from 1,
-// so a damped step is still exactly undone by the opposite press.
-export const stepRatio = (r, dir, damp = 1) => {
-  const up = 1 + (RATIO.factor - 1) * damp;
-  return clampRatio(r * (dir > 0 ? up : 1 / up));
-};
-
-// Where line 0 of a block sits by default. Each block may carry its own origin
-// (a new text buffer is anchored wherever it was created), so every placement
-// function takes an optional origin and falls back to this.
+// Where line 0 of a block sits by default. Each block carries its own origin (a
+// new buffer is anchored wherever it was created -- a ctrl+click, or the next
+// sheet to the right), so every placement function takes an optional origin and
+// falls back to this. (lon, lat) are the sheet's (u, v): arc across, height.
 export const ORIGIN = { lon: -0.85, lat: 0.35 };
 
-// A block is treated as an 80-column buffer: the camera settles on the middle of
-// that field (column 40) rather than on the insertion point, so typing fills the
-// buffer from a still frame instead of dragging the text sideways under a pinned
-// caret. There is no wrapping (by design), so a line longer than the field runs
-// on past the right limb; what the field fixes is where the *view* sits.
+// A sheet is W columns wide. The camera settles on the middle of that field
+// (column W/2) rather than on the insertion point, so typing fills the sheet
+// from a still frame instead of dragging the text sideways under a pinned caret.
+// With word wrap off, a line longer than W runs on to the sheet to the right.
 export const FIELD_COLUMNS = 80;
 
 // Where the camera settles for a block: the middle of that field in longitude,

@@ -1,6 +1,6 @@
 # The gryce keymap and pointer: a prefix model
 
-Status: agreed (prefix `C-b`, pointer modifier `shift`, `Esc`=Neovim, font steps
+Status: agreed (prefix `C-b`, pointer modifier `shift`, `Esc`=Neovim, zoom
 auto-compensate). Supersedes the "gryce chords → gryce" list in
 `neovim-plan.md` §6.
 
@@ -55,8 +55,8 @@ Every keydown goes to Neovim, with one exception: the **prefix chord** (default
 | `c` | new block at the view centre | `ctrl+click` |
 | `d` | delete (take back) the active block | `Esc` (normal) |
 | `s` / `o` | save / open the document (JSON) | `ctrl+s` / `ctrl+o` |
-| `+` / `-` | grow / shrink the font | `ctrl +/-` |
-| `=`  | comfort zoom: the block's field across the frame | `ctrl+shift+r` |
+| `+` / `-` | zoom the camera in / out | `ctrl +/-` |
+| `=`  | comfort zoom: a whole sheet across the frame | `ctrl+shift+r` |
 | `g` | toggle the graticule | `` ` `` |
 | `[` / `]` | polar cap smaller / larger | `ctrl+shift+[ ]` |
 | `:` | gryce command line (block list, etc.) | `:` in normal mode |
@@ -77,10 +77,10 @@ Notes:
 - **The prefix is configurable** (an env var / a `gryce.json` field). `C-b` is
   the default because it is the tmux default, it is free, and the muscle memory
   transfers.
-- **Font size has a wheel twin.** `C-b +` / `C-b -` step the font; `alt`+wheel
-  does the same with the mouse (`alt`, because bare/`ctrl` wheel are the camera
-  and `shift` is Neovim). It steps by the same `stepRatio`, damped the same way,
-  so the mouse and the keyboard are the same control.
+- **Zoom has a wheel twin.** `C-b +` / `C-b -` zoom the camera; the wheel does
+  it with the mouse (bare wheel turns the sheet, `ctrl`/`alt` wheel zoom, `shift`
+  is Neovim). There is one font size for the whole surface, so the keyboard and
+  the wheel drive the *same* single size control -- the camera zoom.
 - **Camera by keyboard is deliberately thin.** Rotating a sphere is a pointer
   gesture; putting it behind the prefix (there is no `C-b` rotate) is a
   non-goal. If a keyboard camera is wanted, add `C-b` + `h/j/k/l` later — but
@@ -109,7 +109,7 @@ chords gryce already uses).
 | **`shift`+click** | **Neovim** | set Neovim's cursor to that cell |
 | **`shift`+double-click** | **Neovim** | select the word (verified) |
 | **`shift`+wheel** | **Neovim** | scroll the buffer (three lines a notch) |
-| **`alt`+wheel** | gryce | grow / shrink the font (the wheel twin of `C-b +` / `C-b -`) |
+| **`alt`+wheel** | gryce | zoom the camera (the wheel twin of `C-b +` / `C-b -`) |
 
 How a `shift` gesture becomes a Neovim cell: the screen point already maps to a
 `(lon,lat)` → nearest block + caret index (the code behind plain click). For
@@ -124,59 +124,36 @@ true even for the pointer (you never get stuck in a mode), and it is one-handed.
 The alternative — an F-key that flips the pointer between "surface" and
 "editor" — is offered as an open question in §7.
 
-## 4a. Font steps auto-compensate the camera
+## 4a. One font size: text size is the camera zoom
 
-A block's text is drawn at an *angular* size: a glyph is `ratio` degrees, so the
-whole buffer subtends `text.length * ratio` of the sphere regardless of the
-camera. Change the font and the text changes its apparent size on screen at the
-same camera zoom. Today `ctrl +/-` scales the ratio and leaves the camera alone,
-so shrinking the font also shrinks the text and, unless you zoom, the reading
-view drifts. That is the bug the addition fixes: **a font step keeps the text's
-on-screen size.**
+Earlier drafts gave each block its own font size (`ratio`, glyphs per radius),
+stepped by `ctrl +/-`, and a font step had to compensate the camera to hold the
+text's on-screen size. That machinery is **gone**. It bought per-block font sizes
+at a real cost -- a second size dial, per-block comfort zooms, camera
+compensation, and a save format that carried a ratio per block -- and it fought
+the sheet model, where a page is a fixed number of columns.
 
-Two things move together, and they have different right answers:
+The model is now:
 
-- **The zoom.** To hold the field's apparent size, the camera zoom must scale by
-  `oldRatio / newRatio` (a smaller font wants a larger zoom). There are two
-  candidate rules, and they differ only in what they do to a *manual* zoom:
+- **One font size for the whole surface** (`text.FONT`, 0.5 deg/glyph). Every
+  sheet, every buffer, every block.
+- **Apparent text size is the camera zoom**, and nothing else. `C-b +` / `C-b -`
+  and `ctrl`/`alt`+wheel all move `camZoom`; a bare wheel turns the sheet and
+  `shift` is Neovim's.
+- **A sheet is always W columns wide** (`text.FIELD_COLUMNS`), which is what makes
+  the page lattice a fixed column count and the grid a fixed cell size. Because
+  the font never changes, the column count never changes: no reflow when you zoom.
 
-  1. **Proportional (recommended).** `camZoom *= oldRatio / newRatio`. The
-     text keeps exactly the screen size it had; if you had zoomed in by hand,
-     you stay zoomed in by the same factor. This is the least surprising: the
-     font control changes the *font*, not your framing.
-  2. **Snap to comfort.** `camZoom = comfortZoom(newRatio)`. The field always
-     lands across the frame, discarding a manual zoom. This is what double-click
-     and `Tab` already do, so it is consistent with "land on a block" -- but as a
-     *font* step it throws away framing the user chose.
+The zoom step is damped near the comfort zoom (`view.zoomDamp`) so a notch close
+in is a small move, and clamped at the camera limits. `C-b =` (and double click /
+`Tab`) settle on the comfort zoom, the zoom at which one whole sheet spans the
+short side of the frame. `view.reset` returns the camera to its opening state;
+there is no per-block ratio to reset.
 
-  Recommendation: **proportional**, damped by `view.stepDamp` exactly as the
-  ratio step is (so a step near the comfort zoom is small), and clamped to the
-  camera limits. It reduces to the comfort zoom in the common case, because the
-  app opens at `comfortZoom(RATIO.default)` and nothing else moves the camera.
-
-- **The aim (position).** The field's centre longitude is
-  `origin.lon + (FIELD_COLUMNS / 2) * ratio` (`view.START_LON` for the default
-  block; `text.fieldAim` returns it generally). It *moves with the ratio*, so the
-  camera has to move too or the view would sit off the field centre. But the move
-  must be **instantaneous and proportional, not an eased re-aim**. A font step is
-  a similarity about the block origin: ratio, camera zoom and the view's offset
-  from the origin all scale by the same `k = newRatio / oldRatio`, so every glyph
-  keeps its exact screen position (`view.scaleViewAbout`). The zoom compensation
-  lands instantly, so an *eased* re-aim would slide the text for half a second
-  toward a target that had already jumped -- and it would drag a hand-panned view
-  back to the field centre, which is exactly the framing a font step must not
-  touch.
-
-  So a font step is `bumpRatio` **then** `scaleViewAbout(origin, k)`, **not**
-  `settleView()`. In the settled case it lands on the new `fieldAim` anyway (the
-  field-centre offset, `40 * ratio`, scales to `40 * newRatio`), so it agrees with
-  a re-aim there while preserving a pan away from it.
-
-Net: `C-b +` / `C-b -` (and `alt`+wheel) = step the ratio, scale `camZoom` by
-`oldRatio / newRatio`, and scale the view about the block origin by
-`newRatio / oldRatio`. The ratio step stays exactly reversible (`stepRatio` is),
-and the zoom compensation is reversible too because it is a ratio of ratios -- a
-`+` then a `-` returns both the font and the framing.
+The cost, stated plainly: you can no longer give one buffer big text and another
+small text at one zoom. You pan the camera instead. For a surface where every
+buffer is a sheet of the same paper this is the simpler truth, and it is what
+lets the grid be a fixed column lattice.
 
 ## 5. One gesture, two jobs, spelled out
 
@@ -217,17 +194,14 @@ itself the renderer is enough (the spike shows `C-b` reaches the page today).
 
 1. **The prefix key is `C-b`** (the tmux default, verified free, configurable).
 2. **The pointer modifier is `shift`** (bare/`ctrl` = gryce surface, `shift` =
-   Neovim). `alt`+wheel is the font step, so `alt` is spoken for.
+   Neovim). `alt`+wheel zooms the camera, so `alt` is spoken for.
 3. **`Esc` is Neovim's**, always; gryce's take-back moves to `C-b d`.
-4. **Font steps auto-compensate the camera** (§4a), and the font has a wheel twin
-   on `alt`+wheel.
+4. **One font size** (§4a): apparent text size is the camera zoom, and nothing
+   else; the wheel and `C-b +/-` drive that one control.
 
 **Still open:**
 
-1. **Auto-compensation rule** (§4a): *proportional* (`camZoom *= old/new`,
-   keeps a manual zoom) — recommended — vs *snap to comfort* (`camZoom =
-   comfortZoom(new)`). They differ only for a hand-zoomed view.
-2. **Does `prefix` + arrow = a keyboard camera?** (rotate/pan). I lean no —
+1. **Does `prefix` + arrow = a keyboard camera?** (rotate/pan). I lean no —
    keep the camera on the pointer — but it is cheap to add.
 3. **Right-click menu contents:** new/delete block, block list, save/open, help?
    Or right-click = Neovim's context (nothing by default) and put gryce's menu

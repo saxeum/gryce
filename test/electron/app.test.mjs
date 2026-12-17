@@ -59,12 +59,14 @@ after(async () => await b?.close());
 const near = (a, b, eps) => Math.abs(a - b) < eps;
 const deg = (r) => (r * 180) / Math.PI;
 
-// A block is an 80-column field (text.FIELD_COLUMNS) and the comfort zoom makes
-// that field span the short side of the frame. Assert it from the published
-// width/height/radius, so the zoom's formula is not restated here.
+// A sheet is an 80-column field (text.FIELD_COLUMNS) at the one surface font
+// size (published per block as fontDeg). The comfort zoom makes that sheet span
+// the short side of the frame. Assert it from the published width/height/radius,
+// so the zoom's formula is not restated here.
 const FIELD_COLUMNS = 80;
+const fontRad = (block) => (block.fontDeg * Math.PI) / 180;
 const fieldFillsShortSide = (s, block) =>
-  near(FIELD_COLUMNS * block.ratio * s.radiusPx, Math.min(s.w, s.h), 1e-6);
+  near(FIELD_COLUMNS * fontRad(block) * s.radiusPx, Math.min(s.w, s.h), 1e-6);
 
 // Empty the buffer and restore the whole view (camera, font) to its opening
 // state. Tests share one page, so each must start from a known editor state.
@@ -95,9 +97,10 @@ async function reset() {
     await clearActiveBlock();
   }
   // the surviving block: empty it, then restore the whole view -- camera origin
-  // and zoom, and every ratio -- to its opening state. "C-b =" is only the
-  // comfort zoom (it leaves the camera rotation and the ratios alone), so the
-  // full reset the old ctrl+shift+r did is a test seam now (keymap-proposal §3).
+  // and zoom -- to its opening state. There is one font size now, so there are no
+  // per-block ratios to reset. "C-b =" is only the comfort zoom (it leaves the
+  // camera rotation alone), so the full reset the old ctrl+shift+r did is a test
+  // seam now (keymap-proposal §3).
   await clearActiveBlock();
   await b.eval("gryceReset()");
   await frame();
@@ -167,18 +170,18 @@ test("the bare wheel turns the balloon like a scroll: down moves the south up", 
   assert.ok(near((await state()).view.lat0, before.view.lat0, 1e-9), "and scrolling up comes back");
 });
 
-test("ctrl+wheel zooms the camera but leaves the font:radius ratio alone", async () => {
+test("ctrl+wheel zooms the camera; the font is the one fixed size", async () => {
   await reset();
   await b.type("abc");
   const before = await state();
   await b.wheel(-300, { ctrl: true });
   const after = await state();
   assert.ok(after.view.camZoom > before.view.camZoom, "camera zoomed in");
-  assert.equal(after.blocks[after.active].ratio, before.blocks[before.active].ratio, "ratio untouched");
-  assert.ok(after.radiusPx > before.radiusPx, "the balloon grew on screen");
+  assert.equal(after.blocks[after.active].fontDeg, before.blocks[before.active].fontDeg, "font untouched");
+  assert.ok(after.radiusPx > before.radiusPx, "the sheet grew on screen");
 });
 
-test("the font step scales only the active block", async () => {
+test("C-b +/- zoom the camera: the one way to change text size", async () => {
   await reset();
   await b.type("a");
   await b.click(300, 300, { ctrl: true }); // a second block
@@ -186,86 +189,19 @@ test("the font step scales only the active block", async () => {
   const before = await state();
   await b.gryce("+");
   const after = await state();
-  assert.ok(after.blocks[1].ratio > before.blocks[1].ratio, "the active block grew");
-  assert.equal(after.blocks[0].ratio, before.blocks[0].ratio, "the other block is untouched");
-  // the camera *does* move: proportional compensation holds the text's size
-  // (keymap-proposal §4a) -- this is the deliberate change from the old keymap
-  assert.ok(after.view.camZoom < before.view.camZoom, "camera zoomed out to compensate");
-  const size0 = before.blocks[1].ratio * before.view.camZoom;
-  const size1 = after.blocks[1].ratio * after.view.camZoom;
-  assert.ok(Math.abs(size0 - size1) < 1e-9, "the apparent size held");
-});
-
-test("a font step holds the text still: no jump, no recentre", async () => {
-  await reset();
-  await b.type("line one here\nline two here\nline three here\nline four\nline five");
-  await settle();
-  const before = await state();
-  const origin = before.blocks[before.active].origin;
-  const at0 = await projectPoint(origin.lon, origin.lat);
-  assert.ok(at0.x > 0 && at0.x < before.w, "the block's start is on screen");
-
-  // Sample the block origin's screen position EVERY frame across the font step.
-  // The bug this guards: the zoom lands instantly but the re-aim was eased, so
-  // the text swung ~30px and slid back over half a second. Just reading the
-  // settled state misses it -- the motion has to be seen frame by frame.
-  await b.eval(`(() => {
-    window.__fontTrace = [];
-    const t0 = performance.now();
-    function proj(s, lon, lat) {
-      const v = s.view, cl0 = Math.cos(v.lat0);
-      const f = [cl0*Math.sin(v.lon0), Math.sin(v.lat0), cl0*Math.cos(v.lon0)];
-      const right = [Math.cos(v.lon0), 0, -Math.sin(v.lon0)];
-      const up = [f[1]*right[2]-f[2]*right[1], f[2]*right[0]-f[0]*right[2], f[0]*right[1]-f[1]*right[0]];
-      const cl = Math.cos(lat), n = [cl*Math.sin(lon), Math.sin(lat), cl*Math.cos(lon)];
-      const px = n[0]*right[0]+n[1]*right[1]+n[2]*right[2];
-      const py = n[0]*up[0]+n[1]*up[1]+n[2]*up[2];
-      return { x: (s.w/2 + px*s.radiusPx)/devicePixelRatio, y: (s.h/2 - py*s.radiusPx)/devicePixelRatio };
-    }
-    function tick() {
-      const st = gryceState, o = st.blocks[st.active].origin;
-      const p = proj(st, o.lon, o.lat);
-      window.__fontTrace.push({ x: p.x, y: p.y, following: st.view.following });
-      if (performance.now() - t0 < 700) requestAnimationFrame(tick);
-    }
-    requestAnimationFrame(tick);
-  })()`);
-  await b.wheel(-100, { alt: true });
-  await b.eval("new Promise(r => setTimeout(r, 800))");
-  const trace = await b.eval("window.__fontTrace");
-
-  const after = await state();
-  assert.ok(after.blocks[after.active].ratio > before.blocks[before.active].ratio, "the font grew");
-  // no ease was started, so nothing is chasing anything
-  assert.ok(!trace.some((f) => f.following), "the font step does not start an ease");
-  // and the text never moved: the whole path stays within one glyph cell of the
-  // start. Not a sub-pixel bound: scaling a font on a sphere is only a similarity
-  // to second order, so a couple of pixels is the geometric floor -- ~24% of a
-  // cell here. The bug this replaces swung the text ~33px (nearly four cells),
-  // so a one-cell bound catches it and passes the fix with room to spare.
-  const cell = before.blocks[before.active].ratio * before.radiusPx;
-  const dx = Math.max(...trace.map((f) => Math.abs(f.x - at0.x)));
-  const dy = Math.max(...trace.map((f) => Math.abs(f.y - at0.y)));
-  assert.ok(dx < cell && dy < cell, `the text held still (moved ${dx.toFixed(1)}, ${dy.toFixed(1)} px; one cell is ${cell.toFixed(1)})`);
-});
-
-test("a font step keeps a manual pan rather than recentring", async () => {
-  await reset();
-  await b.type("some text here");
-  await settle();
-  // pan the balloon in longitude (a "hand on the balloon": ctrl+arrow)
-  for (let i = 0; i < 5; i++) await b.gryce("ArrowLeft");
-  await settle();
-  const panned = await state();
-  const lonPan = panned.view.lon0 - panned.fieldAt.lon;
-  assert.ok(Math.abs(lonPan) > 0.2, "the view is well off the field centre");
-
-  await b.wheel(-100, { alt: true });
-  await settle();
-  const after = await state();
-  // the pan is scaled with the font, not zeroed: still well off centre, same side
-  assert.ok(Math.abs(after.view.lon0 - after.fieldAt.lon) > 0.15, "still panned, not recentred");
-  assert.equal(Math.sign(after.view.lon0 - after.fieldAt.lon), Math.sign(lonPan), "same side");
+  // one font size: the keyboard twin of ctrl+wheel zooms the camera, it does not
+  // touch any block's font
+  assert.ok(after.view.camZoom > before.view.camZoom, "C-b + zooms in");
+  assert.equal(after.blocks[1].fontDeg, before.blocks[1].fontDeg, "no block font changed");
+  assert.equal(after.blocks[0].fontDeg, before.blocks[0].fontDeg);
+  // C-b - zooms back out. The step is damped (view.zoomDamp), so it is not
+  // exactly reversible at the same zoom -- but it returns to (just about) where
+  // it started, and to within a notch.
+  await b.gryce("-");
+  const back = await state();
+  assert.ok(back.view.camZoom < after.view.camZoom, "C-b - zooms out");
+  assert.ok(near(back.view.camZoom, before.view.camZoom, before.view.camZoom * 0.05),
+    `C-b + then - returns to about the same zoom (${back.view.camZoom} vs ${before.view.camZoom})`);
 });
 
 test("ctrl+arrows rotate the balloon; plain arrows move the caret", async () => {
@@ -287,26 +223,28 @@ test("ctrl+arrows rotate the balloon; plain arrows move the caret", async () => 
   assert.ok(Math.abs(s2.view.lon0 - s1.view.lon0) < step / 2, "no rotation step from a plain arrow");
 });
 
-test("turning the balloon ~180 degrees puts the text out of view", async () => {
+test("panning the sheet far in longitude carries the text out of the window", async () => {
   await reset();
   await b.type("HELLO");
   assert.ok((await state()).caretVisible, "visible to start");
-  for (let i = 0; i < 24; i++) await b.gryce("ArrowRight"); // 24 * 7.5 = 180 deg
+  // the sheet has no far side to turn to; pan east until the caret is past the
+  // limb, where the surface turns away and the fragment shader discards it
+  for (let i = 0; i < 60; i++) await b.gryce("ArrowRight"); // well past the limb
   const s = await state();
-  assert.ok(!s.caretVisible, "the caret is on the far hemisphere after a half turn");
+  assert.ok(!s.caretVisible, "the caret is off-screen after panning away");
 });
 
-test("the far hemisphere really is not drawn: no text pixels after a half turn", async () => {
+test("beyond the limb the sheet is not drawn: no text pixels after panning away", async () => {
   await reset();
   await b.type("HELLO");
-  // hide the overlay chrome (hud, toast): it is DOM text, not the balloon,
+  // hide the overlay chrome (hud, toast): it is DOM text, not the sheet,
   // and its bright pixels would be mistaken for drawn glyphs
   await b.eval("for (const id of ['hud','toast']) document.querySelector('#'+id).style.display='none'");
   const front = await brightPixels();
-  assert.ok(front > 0, "text is drawn when facing us");
-  for (let i = 0; i < 24; i++) await b.gryce("ArrowRight");
+  assert.ok(front > 0, "text is drawn when the sheet faces us");
+  for (let i = 0; i < 60; i++) await b.gryce("ArrowRight");
   const back = await brightPixels();
-  assert.equal(back, 0, "nothing bright is drawn when the text faces away");
+  assert.equal(back, 0, "nothing bright is drawn once the text is past the limb");
 });
 
 test("clicking on the surface moves the caret there", async () => {
@@ -316,14 +254,9 @@ test("clicking on the surface moves the caret there", async () => {
   // click near where the 2nd glyph is: project its lon/lat to the screen
   const target = s0.glyphs[2];
   const { x, y } = await b.eval(`(() => {
-    const s = gryceState;
-    const f = [Math.cos(s.view.lat0)*Math.sin(s.view.lon0), Math.sin(s.view.lat0), Math.cos(s.view.lat0)*Math.cos(s.view.lon0)];
-    const right=[Math.cos(s.view.lon0),0,-Math.sin(s.view.lon0)];
-    const up=[f[1]*right[2]-f[2]*right[1], f[2]*right[0]-f[0]*right[2], f[0]*right[1]-f[1]*right[0]];
-    const cl=Math.cos(${target.lat});
-    const n=[cl*Math.sin(${target.lon}),Math.sin(${target.lat}),cl*Math.cos(${target.lon})];
-    const px=n[0]*right[0]+n[1]*right[1]+n[2]*right[2];
-    const py=n[0]*up[0]+n[1]*up[1]+n[2]*up[2];
+    const s = gryceState, v = s.view, k = v.curv, d = ${target.lon} - v.lon0;
+    const px = Math.sin(k*d)/k;
+    const py = ${target.lat} - v.lat0;
     return { x: (s.w/2 + px*s.radiusPx)/devicePixelRatio, y: (s.h/2 - py*s.radiusPx)/devicePixelRatio };
   })()`);
   await b.click(Math.round(x), Math.round(y));
@@ -331,21 +264,22 @@ test("clicking on the surface moves the caret there", async () => {
   assert.ok(s1.caret > 0 && s1.caret < 8, `caret snapped near the click (got ${s1.caret})`);
 });
 
-test("C-b = is the comfort zoom: the field across the frame, font untouched", async () => {
+test("C-b = is the comfort zoom: the sheet across the frame", async () => {
   await reset();
   await b.type("wow");
   // a manual zoom and rotation, so "=" has something to undo
   await b.gryce("ArrowRight");
   await b.wheel(-300, { ctrl: true });
   const moved = await state();
-  const ratio = moved.blocks[moved.active].ratio;
+  const font = moved.blocks[moved.active].fontDeg;
   await b.gryce("=");
   await frame();
   const s = await state();
-  // "=" sets the zoom so the block's 80-column field spans the short side
-  // (the same comfort zoom a double click or Tab gives), at the *current* ratio.
-  assert.ok(fieldFillsShortSide(s, s.blocks[s.active]), "the field fills the short side");
-  assert.equal(s.blocks[s.active].ratio, ratio, "the font is untouched (it is not a reset)");
+  // "=" sets the zoom so the block's 80-column sheet spans the short side (the
+  // same comfort zoom a double click or Tab gives). One font size, so this is
+  // just the comfort zoom.
+  assert.ok(fieldFillsShortSide(s, s.blocks[s.active]), "the sheet fills the short side");
+  assert.equal(s.blocks[s.active].fontDeg, font, "the font is untouched (it is not a reset)");
 });
 
 test("a bare r types an r after the prefix refactor", async () => {
@@ -376,7 +310,7 @@ test("the view holds the block's field: typing does not drag the text sideways",
   // so it is pinned to the block's origin and does not move as the caret does
   assert.equal(after.view.lon0, before.view.lon0, "the longitude did not move while typing");
   assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "and it is the field centre");
-  const halfWidth = (FIELD_COLUMNS / 2) * after.blocks[0].ratio;
+  const halfWidth = (FIELD_COLUMNS / 2) * fontRad(after.blocks[0]);
   assert.ok(near(after.fieldAt.lon, after.blocks[0].origin.lon + halfWidth, 1e-12), "column 40 of the field");
   assert.ok(after.caret > 30, "the caret really did run on");
 });
@@ -431,16 +365,13 @@ test("clicking places the caret and the view stays on the block's field", async 
 
 // project a {lon, lat} to screen px using the app's live view
 async function projectToScreen(p) {
+  // mirrors surface.js project(): the sheet curves horizontally with v.curv
   return b.eval(`(() => {
     const s = gryceState, v = s.view;
-    const cl0 = Math.cos(v.lat0);
-    const f = [cl0*Math.sin(v.lon0), Math.sin(v.lat0), cl0*Math.cos(v.lon0)];
-    const right = [Math.cos(v.lon0), 0, -Math.sin(v.lon0)];
-    const up = [f[1]*right[2]-f[2]*right[1], f[2]*right[0]-f[0]*right[2], f[0]*right[1]-f[1]*right[0]];
-    const cl = Math.cos(${p.lat});
-    const n = [cl*Math.sin(${p.lon}), Math.sin(${p.lat}), cl*Math.cos(${p.lon})];
-    const px = n[0]*right[0]+n[1]*right[1]+n[2]*right[2];
-    const py = n[0]*up[0]+n[1]*up[1]+n[2]*up[2];
+    const k = v.curv;
+    const d = ${p.lon} - v.lon0;
+    const px = Math.sin(k*d)/k;
+    const py = ${p.lat} - v.lat0;
     return { x: (s.w/2 + px*s.radiusPx)/devicePixelRatio, y: (s.h/2 - py*s.radiusPx)/devicePixelRatio };
   })()`);
 }
@@ -458,8 +389,9 @@ test("ctrl+click starts a new text block, and typing goes into it", async () => 
   assert.equal(after.active, 1, "and it is the active one");
   assert.equal(after.blocks[1].text, "", "starting empty");
   assert.ok(after.blocks[1].caret === 0, "caret at its start");
-  // a fresh block starts small: 0.5 degrees per glyph, as the hud reports
-  assert.ok(Math.abs((after.blocks[1].ratio * 180) / Math.PI - 0.5) < 1e-9, "starts at 0.5 deg/glyph");
+  // every block shares the one font size: 0.5 degrees per glyph, as the hud shows
+  assert.ok(Math.abs(after.blocks[1].fontDeg - 0.5) < 1e-9, "the one font, 0.5 deg/glyph");
+  assert.equal(after.blocks[1].fontDeg, after.blocks[0].fontDeg, "same as the first block");
 
   await b.type("second");
   const typed = await state();
@@ -522,7 +454,7 @@ test("double click picks the block, sets the caret, and takes its comfort zoom",
   // double click the third caret slot (3 glyph widths in), not halfway between
   // two slots, so the nearest-caret snap is unambiguous
   const home = before.blocks[0].origin;
-  const at = await projectPoint(home.lon + 3 * before.blocks[0].ratio, home.lat);
+  const at = await projectPoint(home.lon + 3 * fontRad(before.blocks[0]), home.lat);
   assert.ok(at.x > 0 && at.x < before.w, "the target glyph is on screen");
   await b.dblclick(Math.round(at.x), Math.round(at.y));
   await settle();
@@ -569,66 +501,56 @@ test("double click does not zoom out to fit a long block", async () => {
   // It settled on the comfort zoom: the whole 80-column field across the frame.
   assert.ok(fieldFillsShortSide(after, b0), "the comfort zoom, a field across the frame");
   // and it did NOT fall to fit the whole block. The zoom that would fit every
-  // glyph on screen is min(w,h) / (glyphs * ratio * radiusPx-per-unit-camZoom);
+  // glyph on screen is min(w,h) / (glyphs * font * radiusPx-per-unit-camZoom);
   // the block is far longer than the field, so that zoom is well below the
   // comfort zoom. Assert the actual zoom is above it -- the regression this test
   // is named for is one that framed the whole thing and zoomed right out.
   assert.ok(after.glyphs.length > FIELD_COLUMNS, "the block is longer than the field");
   const radiusPerZoom = after.radiusPx / after.view.camZoom;
-  const fitAllZoom = Math.min(after.w, after.h) / (after.glyphs.length * b0.ratio * radiusPerZoom);
+  const fitAllZoom = Math.min(after.w, after.h) / (after.glyphs.length * fontRad(b0) * radiusPerZoom);
   assert.ok(after.view.camZoom > fitAllZoom * 1.2, `did not zoom out to fit the block (${after.view.camZoom.toFixed(2)} vs fit ${fitAllZoom.toFixed(2)})`);
   // and the view sits on the field centre, so the buffer's start is on screen
   assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "on the field centre");
 });
 
-test("Tab lands on the next block at its own comfort zoom", async () => {
+test("Tab lands on the next block, settled on a whole sheet", async () => {
   await reset();
   await b.type("one");
   await b.gryce("c"); // a second block
   await b.type("two");
-  // give the two blocks different font scales, so one zoom cannot suit both
-  for (let i = 0; i < 15; i++) await b.gryce("+");
   await settle();
-  const grown = await state();
-  assert.equal(grown.active, 1);
+  assert.equal((await state()).active, 1);
   await b.gryce("n");
   await settle();
   const first = await state();
   assert.equal(first.active, 0, "Tab cycled to the other block");
-  assert.ok(fieldFillsShortSide(first, first.blocks[0]), "its own comfort zoom");
-  assert.ok(near(first.view.lon0, first.fieldAt.lon, 1e-9), "settled on its field centre");
+  assert.ok(fieldFillsShortSide(first, first.blocks[0]), "settled on a whole sheet");
+  assert.ok(near(first.view.lon0, first.fieldAt.lon, 1e-9), "on its field centre");
   await b.gryce("n");
   await settle();
   const second = await state();
   assert.equal(second.active, 1, "and back again");
-  assert.ok(fieldFillsShortSide(second, second.blocks[1]), "the grown block's comfort zoom");
-  assert.ok(second.view.camZoom < first.view.camZoom, "which is smaller, since its font is larger");
-  assert.ok(near(second.view.lon0, second.fieldAt.lon, 1e-9), "settled on its field centre");
+  assert.ok(fieldFillsShortSide(second, second.blocks[1]), "its sheet too");
+  assert.ok(near(second.view.lon0, second.fieldAt.lon, 1e-9), "on its field centre");
 });
 
-test("the size steps are finer once the camera is zoomed in", async () => {
+test("the zoom step is finer once the camera is zoomed in", async () => {
   await reset();
   await b.type("abc");
   await settle();
   const atReadingZoom = await state();
-  await b.gryce("+");
-  const stepAtReading = (await state()).blocks[0].ratio / atReadingZoom.blocks[0].ratio;
-  // zoom in a long way, then step the font again
+  // a wheel notch at the comfort zoom
+  await b.wheel(-100, { ctrl: true });
+  const fracAtReading = (await state()).view.camZoom / atReadingZoom.view.camZoom;
+  await b.wheel(+100, { ctrl: true }); // undo
+  // zoom in a long way, then measure a notch again
   for (let i = 0; i < 25; i++) await b.wheel(-300, { ctrl: true });
   const zoomed = await state();
   assert.ok(zoomed.view.camZoom > atReadingZoom.view.camZoom, "we are zoomed in");
-  await b.gryce("+");
-  const stepZoomed = (await state()).blocks[0].ratio / zoomed.blocks[0].ratio;
-  assert.ok(stepZoomed < stepAtReading, `finer when zoomed in (${stepZoomed.toFixed(3)} < ${stepAtReading.toFixed(3)})`);
-  // and the wheel itself likewise moves the zoom by a smaller fraction
-  const near = (await state()).view.camZoom;
   await b.wheel(-100, { ctrl: true });
-  const wheelFrac = (await state()).view.camZoom / near;
-  const out = await state();
-  await b.wheel(+100, { ctrl: true });
-  const wheelFracOut = (await state()).view.camZoom / out.view.camZoom;
-  assert.ok(wheelFracOut > 0.9, `a notch still moves the zoom (${wheelFracOut.toFixed(3)})`);
-  assert.ok(wheelFrac < 1.1, `but gently (${wheelFrac.toFixed(3)})`);
+  const fracZoomed = (await state()).view.camZoom / zoomed.view.camZoom;
+  assert.ok(fracZoomed < fracAtReading, `finer when zoomed in (${fracZoomed.toFixed(4)} < ${fracAtReading.toFixed(4)})`);
+  assert.ok(fracZoomed > 1, `but a notch still moves the zoom (${fracZoomed.toFixed(4)})`);
 });
 
 test("the glyph atlas re-rasterises as you zoom, so text is not magnified", async () => {
@@ -643,7 +565,7 @@ test("the glyph atlas re-rasterises as you zoom, so text is not magnified", asyn
   // at the reading zoom the atlas is near scale 1, and the cell tracks the glyph
   assert.ok(near(atRest.atlas.scale, 1, 0.2), `near 1:1 at rest (scale ${atRest.atlas.scale})`);
   const cellFor = (s) => s.atlas.cellW; // cell width in texels
-  const advanceDev = (s) => s.blocks[0].ratio * s.radiusPx; // on-screen advance, device px
+  const advanceDev = (s) => fontRad(s.blocks[0]) * s.radiusPx; // on-screen advance, device px
   assert.ok(Math.abs(cellFor(atRest) - advanceDev(atRest)) / advanceDev(atRest) < 0.5, "cell ~ the drawn glyph at rest");
   // zoom in hard: the atlas must grow with the glyph, not stay fixed
   for (let i = 0; i < 15; i++) await b.wheel(-300, { ctrl: true });
@@ -689,16 +611,13 @@ async function projectFraction(fx, fy) {
 }
 
 async function projectPoint(lon, lat) {
+  // mirrors surface.js project(): the sheet curves horizontally with v.curv
   return b.eval(`(() => {
     const s = gryceState, v = s.view;
-    const cl0 = Math.cos(v.lat0);
-    const f = [cl0*Math.sin(v.lon0), Math.sin(v.lat0), cl0*Math.cos(v.lon0)];
-    const right = [Math.cos(v.lon0), 0, -Math.sin(v.lon0)];
-    const up = [f[1]*right[2]-f[2]*right[1], f[2]*right[0]-f[0]*right[2], f[0]*right[1]-f[1]*right[0]];
-    const cl = Math.cos(${lat});
-    const n = [cl*Math.sin(${lon}), Math.sin(${lat}), cl*Math.cos(${lon})];
-    const px = n[0]*right[0]+n[1]*right[1]+n[2]*right[2];
-    const py = n[0]*up[0]+n[1]*up[1]+n[2]*up[2];
+    const k = v.curv;
+    const d = ${lon} - v.lon0;
+    const px = Math.sin(k*d)/k;
+    const py = ${lat} - v.lat0;
     return { x: (s.w/2 + px*s.radiusPx)/devicePixelRatio, y: (s.h/2 - py*s.radiusPx)/devicePixelRatio };
   })()`);
 }
@@ -838,7 +757,7 @@ test("the published doc is the whole document, ready to save", async () => {
   assert.equal(doc.blocks.length, 2);
   assert.equal(doc.blocks[0].text, "save me");
   assert.equal(doc.blocks[1].text, "second");
-  assert.ok(doc.blocks[0].ratio > 0, "each block records its font scale");
+  assert.ok(!("ratio" in doc.blocks[0]), "no per-block font: one size for the surface");
   assert.ok(typeof doc.blocks[0].origin.lon === "number", "and its anchor");
 });
 
@@ -867,6 +786,7 @@ test("loading a document replaces the block set", async () => {
     gryce: 1,
     active: 1,
     blocks: [
+      // an old file's per-block ratios are ignored: one font size for the surface
       { text: "loaded one", caret: 2, ratio: 0.06, origin: { lon: -0.5, lat: 0.2 } },
       { text: "loaded two", caret: 0, ratio: 0.045, origin: { lon: 0.3, lat: -0.1 } },
     ],
@@ -885,7 +805,7 @@ test("loading a document replaces the block set", async () => {
   assert.equal(s.blocks[0].text, "loaded one");
   assert.equal(s.blocks[1].text, "loaded two");
   assert.equal(s.active, 1);
-  assert.equal(s.blocks[0].ratio, 0.06, "the loaded font scale came through");
+  assert.equal(s.blocks[0].fontDeg, 0.5, "the old per-block font is ignored; the one size holds");
 });
 
 // --- the ":" command line, reading and writing files by name ---------------
@@ -1126,34 +1046,14 @@ test("a plain key goes to Neovim (the bridge is the editor)", async () => {
   assert.equal(s.mode, "insert", "and is in insert mode");
 });
 
-test("a font step keeps the text's on-screen size (proportional compensation)", async () => {
-  await reset();
-  await b.type("measure");
-  await settle();
-  const before = await state();
-  const b0 = before.blocks[before.active];
-  const size0 = b0.ratio * before.view.camZoom; // apparent size
-  await b.gryce("+"); // grow the font
-  const after = await state();
-  const b1 = after.blocks[after.active];
-  const size1 = b1.ratio * after.view.camZoom;
-  assert.ok(b1.ratio > b0.ratio, "the font grew");
-  assert.ok(after.view.camZoom < before.view.camZoom, "the camera zoomed out to compensate");
-  assert.ok(Math.abs(size0 - size1) < 1e-9, `the apparent size held (${size0} vs ${size1})`);
-  // and it is reversible
-  await b.gryce("-");
-  const back = await state();
-  assert.ok(Math.abs(back.blocks[back.active].ratio - b0.ratio) < 1e-12, "font back");
-  assert.ok(Math.abs(back.view.camZoom - before.view.camZoom) < 1e-9, "zoom back");
-});
-
-test("alt+wheel steps the font like the prefix does", async () => {
+test("alt+wheel zooms the camera, like ctrl+wheel", async () => {
   await reset();
   await b.type("x");
   const before = await state();
-  await b.wheel(-100, { alt: true }); // wheel up = grow
+  await b.wheel(-100, { alt: true }); // wheel up = zoom in
   const after = await state();
-  assert.ok(after.blocks[after.active].ratio > before.blocks[before.active].ratio, "the font grew");
+  assert.ok(after.view.camZoom > before.view.camZoom, "the camera zoomed in");
+  assert.equal(after.blocks[after.active].fontDeg, before.blocks[before.active].fontDeg, "the font did not change");
 });
 
 test("the prefix creates and deletes blocks without touching Neovim's text", async () => {
