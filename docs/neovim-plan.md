@@ -94,11 +94,17 @@ line runs on in longitude.
 **No wrapping is the crux.** gryce's design says a line runs on in longitude; the
 field (80 cols) is only where the *camera* settles, not a wrap width. Neovim's
 API returns logical lines, so `line`/`col` are the buffer's own -- exactly what
-`text.js` already consumes. The renderer must therefore **never** read Neovim's
-*visual* grid (`grid_line`) for position; it uses `nvim_buf_get_lines` +
-`win_get_cursor` for geometry, and touches `grid_line` only for colour (§5). If
-it used the visual grid, a long line would wrap and the sphere mapping would
-break -- the trap that made kakoune the wrong fit.
+`text.js` already consumes.
+
+> **Superseded in part by `docs/grid-mode.md`.** This section first said the
+> renderer must never read the visual grid (`grid_line`) for position, only for
+> colour. The grid-mode work changed that, safely: with `ext_multigrid` a grid is
+> sized to the whole buffer with `nowrap` (`nvim_ui_try_resize_grid`), so
+> `(row,col)` in the grid IS `(line,col)` in the buffer -- a long line stays on one
+> row. So the surface now draws the active block from the grid, colour and all,
+> while the bridge (`nvim_buf_get_lines` + `win_get_cursor`) stays the MODEL that
+> text, caret and G5's per-block buffers read. The two are asserted to agree. The
+> warning still holds for single-grid mode, which is why gryce does not use it.
 
 ## 4. One buffer or many; one cursor or many
 

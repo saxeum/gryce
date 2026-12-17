@@ -235,9 +235,28 @@ handle when it changes.
    origin on the balloon (it is not Neovim's layout), so Neovim only ever has to
    show the ACTIVE block. Buttons per block would buy nothing Gryce does not
    already do with `buffers.js`.
-6. **G6 -- retire the dead half.** Delete `keymap.js`, `excmd.js`, the
-   line-based sync, and their tests; update the README controls table; update
-   `neovim-plan.md` §3 to point here.
+6. **G6 -- retire the dead half. DONE, and smaller than planned.** The plan
+   listed three deletions: `keymap.js`, `excmd.js`, the line-based sync. Measured
+   against the code that actually shipped, only the first is dead:
+
+   - **`keymap.js` is gone.** No module imported it -- it was superseded when
+     every key started going to Neovim -- so it and `test/keymap.test.js` are
+     deleted. (Its name lingers only in prose: `docs/keymap-proposal.md`.)
+   - **`excmd.js` stays, on purpose.** The plan assumed `:` would be wholly
+     Neovim's. It is not: bare `:` in normal mode is Neovim's (and its `:e`/`:w`
+     work), but gryce's own `C-b :` line is still gryce's, and it is the one path
+     whose writes go through `servePath.js` (see the confinement gap below). The
+     app tests and two user journeys drive it. Deleting it would remove gryce's
+     file guard and a working feature to satisfy a plan that outran the design.
+   - **the line-based sync stays, as the MODEL.** G3 made the grid the render
+     source, but the bridge (`nvim_buf_get_lines`, `nvim_win_get_cursor`) is
+     still how gryce reads text and caret -- the grid carries rendering, the
+     buffer carries truth. G5 depends on it (one buffer per block is a BRIDGE
+     concern, not a grid one), and a test asserts the two views agree. The grid
+     is not a replacement for the model; they are layers.
+
+   So G6 is a one-module deletion, README refresh, and this record. Calling it
+   "retire the dead half" overstated what was dead once the design settled.
 
    **A confinement gap this exposes.** `excmd.js`'s `:w`/`:e` go through
    `servePath.js`, which refuses a path outside `GRYCE_ROOT`. Neovim's own `:w`
