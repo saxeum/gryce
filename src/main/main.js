@@ -25,6 +25,8 @@ import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { safePath } from "./servePath.js";
+import { createSink, newSessionId, logDir } from "./logsink.js";
+import { note as logEntry, formatEntry } from "../renderer/inputlog.js";
 import { createClient } from "./nvim.js";
 import { createBridge } from "./bridge.js";
 
@@ -178,6 +180,33 @@ ipcMain.handle("gryce:nv:open", async (_e, lines) => {
   }
 });
 
+// --- the input log: one file per session -------------------------------------
+// The renderer (sandboxed, no Node) records what keys and pointers it receives
+// and hands the formatted lines here; this process owns the disk, so it is the
+// one that writes them. One file per session, named for the session id, in
+// GRYCE_LOG_DIR (default: a gryce-logs dir under the temp area). The renderer is
+// told the path when it asks to start a session, so a bug report can name the
+// exact file to read.
+const sessionId = newSessionId();
+const sink = createSink({ dir: logDir(), sessionId });
+ipcMain.handle("gryce:log:start", () => {
+  return { ok: true, sessionId: sink.sessionId, file: sink.file, dir: sink.dir };
+});
+ipcMain.handle("gryce:log:append", async (_e, lines) => {
+  try {
+    await sink.append(Array.isArray(lines) ? lines.map(String) : [String(lines ?? "")]);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+// A lifecycle note (session opened, nvim exited, ...), stamped by the main
+// process so the transcript brackets the renderer's own lines. Formatted by the
+// same pure helper the renderer uses, so note lines look exactly like theirs.
+function logNote(text) {
+  return sink.append([formatEntry({ seq: 0, t: Date.now(), ...logEntry(text) })]);
+}
+
 function createWindow() {
   // GRYCE_WINDOW lets a test runner pin the window size (e.g. "700x700"), so the
   // geometry tests get a known viewport without relying on CDP device-metrics
@@ -224,7 +253,9 @@ function startNeovim() {
   // guard and lands in the Files milestone.)
   nvim = createClient({ cwd: FILE_ROOT, args: ["--embed", "--headless", "-u", "NONE", "-c", `luafile ${GRYCE_LUA}`] });
   bridge = createBridge(nvim, { root: FILE_ROOT });
+  logNote("nvim started");
   nvim.onExit((info) => {
+    logNote(`nvim exited code=${info?.code ?? "?"}`);
     console.error("gryce: nvim exited", info);
     // Restart if the app is still running and this was not a deliberate close
     // (before-quit sets `restarting` false via the close() path). A crash or a
@@ -249,8 +280,10 @@ app.whenReady().then(() => {
   // is gryce's own quit.
   Menu.setApplicationMenu(null);
   registerAppProtocol();
+  logNote(`app ready (log: ${sink.file})`);
   startNeovim();
   createWindow();
+  logNote("window created");
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -261,7 +294,7 @@ app.on("window-all-closed", () => {
 });
 
 // Reap the Neovim child on the way out, whatever ends the app.
-app.on("before-quit", () => { quitting = true; nvim?.close(); });
+app.on("before-quit", () => { quitting = true; logNote("app quitting"); nvim?.close(); });
 
 // A note for whoever is on Linux/Wayland: if Chromium logs a Vulkan/ozone
 // warning on your compositor (it does on some), launch with an explicit

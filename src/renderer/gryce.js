@@ -68,6 +68,7 @@ import * as excmd from "./excmd.js";
 import * as commands from "./commands.js";
 import * as files from "./files.js";
 import * as polarClip from "./polarClip.js";
+import * as inputlog from "./inputlog.js";
 import { screenToLonLat, isVisible, formatAngle } from "./sphere.js";
 
 const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
@@ -87,6 +88,51 @@ export async function run(canvas, ui = {}) {
   // embedded Neovim and this is how keys go out and state comes back. Absent in
   // a plain browser run, where gryce falls back to its own (old) keymap.
   const nv = globalThis.gryceNvim || null;
+
+  // --- the input log: one record per key and pointer event, per session -----
+  // gryceState shows the RESULT of an input, not the input itself, so "I pressed
+  // X and nothing happened" is invisible to the tests and to a bug report. This
+  // records every key and pointer event up front, with how it was routed, and
+  // flushes the lines to a per-session file the main process writes (the
+  // renderer is sandboxed and cannot touch disk). See inputlog.js / logsink.js.
+  const inputLog = inputlog.createLog();
+  let logFlushTimer = 0;
+  // Hand the un-flushed lines to the main process. Batched (not one IPC per
+  // mousemove) so a drag does not flood the channel. The route of an event is
+  // decided after it is recorded, so formatting happens here, at flush time,
+  // once every field is settled.
+  function flushInputLog() {
+    logFlushTimer = 0;
+    const pending = inputLog.takePending();
+    if (!pending.length) return;
+    const lines = pending.map(inputlog.formatEntry);
+    // fire and forget: a failed write must never disturb the session
+    Promise.resolve(globalThis.gryceLog?.append?.(lines)).catch(() => {});
+  }
+  // Record one event, and schedule a flush shortly after, so reading the log
+  // mid-session is nearly current without paying an IPC per event.
+  function journal(fields) {
+    const rec = inputLog.record(fields);
+    if (!logFlushTimer) logFlushTimer = setTimeout(flushInputLog, 150);
+    return rec;
+  }
+  // The session's own identity, so a report can name the file to read. Filled
+  // from the main process; the renderer still logs in a plain browser run.
+  globalThis.gryceSession = { sessionId: inputLog.sessionId, file: null, dir: null };
+  // Ask the main process to open the session file, then note that the renderer
+  // is up. In a plain browser run there is no bridge, so the note is still taken
+  // (and shown by gryceInputLog), just not written anywhere.
+  const started = globalThis.gryceLog?.start?.();
+  if (started) started.then((r) => {
+    if (r && r.ok) globalThis.gryceSession = { sessionId: r.sessionId, file: r.file, dir: r.dir };
+    journal(inputlog.note("renderer ready"));
+  });
+  else journal(inputlog.note("renderer ready"));
+  // Expose the log for the integration suite: a snapshot line, and a way to
+  // read it as text (the same text the file holds, minus dropped old entries).
+  globalThis.gryceInputLog = () => inputLog.text();
+  globalThis.gryceInputCount = () => inputLog.size();
+
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
   if (!gl) throw new Error("no WebGL2 context");
 
@@ -236,6 +282,10 @@ export async function run(canvas, ui = {}) {
     globalThis.gryceGen = (globalThis.gryceGen || 0) + 1;
     const ctrl = e.ctrlKey || e.metaKey;
     const b = bk();
+    // Record the key before deciding anything, and keep the record so each
+    // branch below can say where it sent the event (its `route`). `journal`
+    // returns the entry; the flush that writes it happens shortly after.
+    const rec = journal(inputlog.keyEvent(e));
 
     // --- the prefix (docs/keymap-proposal.md) -------------------------------
     // By default every keystroke is Neovim's. gryce's own commands are reached
@@ -244,14 +294,16 @@ export async function run(canvas, ui = {}) {
     if (prefixArmed) {
       e.preventDefault();
       prefixArmed = false;
-      if (commands.isPrefix(e)) return; // C-b C-b is Neovim's page-up (a literal)
+      if (commands.isPrefix(e)) { rec.route = "prefix-literal"; return; } // C-b C-b is Neovim's page-up (a literal)
       const name = commands.commandFor(e);
-      if (!name) { flash(`no gryce command: ${e.key}`); done(false); return; }
+      if (!name) { rec.route = "prefix-unknown"; flash(`no gryce command: ${e.key}`); done(false); return; }
+      rec.route = `prefix:${name}`;
       runPrefix(name, e);
       return;
     }
     if (commands.isPrefix(e)) {
       e.preventDefault();
+      rec.route = "prefix-armed";
       prefixArmed = true;
       return;
     }
@@ -260,10 +312,11 @@ export async function run(canvas, ui = {}) {
     // With the line open, nearly every key edits it. Neovim is not involved.
     if (cmdline.open) {
       e.preventDefault();
-      if (e.key === "Escape") { closeCmdline(); return; }
-      if (e.key === "Enter") { submitCmdline(); return; }
-      if (e.key === "Backspace") { cmdline.line = cmdline.line.slice(0, -1); return; }
-      if (e.key.length === 1 && !ctrl) cmdline.line += e.key;
+      if (e.key === "Escape") { rec.route = "cmdline:close"; closeCmdline(); return; }
+      if (e.key === "Enter") { rec.route = "cmdline:submit"; submitCmdline(); return; }
+      if (e.key === "Backspace") { rec.route = "cmdline:backspace"; cmdline.line = cmdline.line.slice(0, -1); return; }
+      if (e.key.length === 1 && !ctrl) { rec.route = "cmdline:type"; cmdline.line += e.key; }
+      else rec.route = "cmdline:ignore";
       done(false);
       return;
     }
@@ -273,9 +326,9 @@ export async function run(canvas, ui = {}) {
     // registers to the OS clipboard (plan §6). ctrl+c/x/v copy/cut/paste the
     // whole active block, through Neovim so the two never diverge. These are the
     // only direct (unprefixed) gryce chords left; everything else is Neovim's.
-    if (ctrl && e.key.toLowerCase() === "c") { e.preventDefault(); copyBlock(); return; }
-    if (ctrl && e.key.toLowerCase() === "x") { e.preventDefault(); cutBlock(); return; }
-    if (ctrl && e.key.toLowerCase() === "v") { e.preventDefault(); paste().then((did) => done(did)); return; }
+    if (ctrl && e.key.toLowerCase() === "c") { e.preventDefault(); rec.route = "gryce:copy"; copyBlock(); return; }
+    if (ctrl && e.key.toLowerCase() === "x") { e.preventDefault(); rec.route = "gryce:cut"; cutBlock(); return; }
+    if (ctrl && e.key.toLowerCase() === "v") { e.preventDefault(); rec.route = "gryce:paste"; paste().then((did) => done(did)); return; }
 
     // --- everything else is Neovim's ----------------------------------------
     // Translate the DOM event to Neovim's notation and forward it; read the
@@ -283,8 +336,10 @@ export async function run(canvas, ui = {}) {
     // key are Neovim's now (plan §1) -- including Esc, which is never
     // intercepted (keymap-proposal §3).
     const seq = nvimkeys.encodeKey(e.key, { ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey });
-    if (seq == null) return; // not ours; let the browser have it
+    if (seq == null) { rec.route = "browser"; return; } // not ours; let the browser have it
     e.preventDefault();
+    rec.route = "nvim";
+    rec.nvim = seq;
     forward(seq);
   });
 
@@ -644,6 +699,8 @@ export async function run(canvas, ui = {}) {
       e.preventDefault();
       // alt+wheel is the font (the wheel twin of the prefix's +/-), damped the
       // same way; the camera compensates so the text keeps its size (§4a).
+      const rec = e.altKey ? "font" : e.ctrlKey ? "zoom" : "turn";
+      journal(inputlog.wheelEvent(e, { route: rec }));
       if (e.altKey) {
         stepFont(bk(), e.deltaY < 0 ? +1 : -1);
         return;
@@ -662,10 +719,12 @@ export async function run(canvas, ui = {}) {
     // anchors the selection at the cell under the pointer.
     if (e.shiftKey) {
       drag = { nvim: true, moved: false };
+      journal(inputlog.mouseEvent("down", e, { route: "nvim", nvim: true }));
       nvimMouseAt("press", e.offsetX, e.offsetY);
       canvas.setPointerCapture(e.pointerId);
       return;
     }
+    journal(inputlog.mouseEvent("down", e, { route: "drag" }));
     drag = { x: e.clientX, y: e.clientY, moved: false };
     canvas.setPointerCapture(e.pointerId);
   });
@@ -674,9 +733,11 @@ export async function run(canvas, ui = {}) {
     // shift+drag extends the Neovim selection; the balloon does not move.
     if (drag.nvim) {
       if (!drag.moved) drag.moved = true;
+      journal(inputlog.mouseEvent("move", e, { route: "nvim", nvim: true, drag: true }));
       nvimMouseAt("drag", e.offsetX, e.offsetY);
       return;
     }
+    journal(inputlog.mouseEvent("move", e, { route: "rotate" }));
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
@@ -690,12 +751,14 @@ export async function run(canvas, ui = {}) {
     // shift: hand the pointer to Neovim. A drag releases the visual selection
     // where the pointer ended; a bare press sets the cursor to that cell.
     if (drag && drag.nvim) {
+      journal(inputlog.mouseEvent("up", e, { route: "nvim", nvim: true, dragMoved: drag.moved }));
       nvimMouseAt(drag.moved ? "release" : "release", e.offsetX, e.offsetY);
       drag = null;
       canvas.releasePointerCapture(e.pointerId);
       return;
     }
     if (drag && !drag.moved) {
+      journal(inputlog.mouseEvent("up", e, { route: (e.ctrlKey || e.metaKey) ? "click:new-block" : "click:select" }));
       const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
       if (ll) {
         // ctrl+click drops a new block anchored where you clicked; a plain
@@ -712,6 +775,8 @@ export async function run(canvas, ui = {}) {
         settleView(); // a click can change the block and the line, so re-settle
         hud();
       }
+    } else if (drag) {
+      journal(inputlog.mouseEvent("up", e, { route: "drag-end" }));
     }
     drag = null;
     canvas.releasePointerCapture(e.pointerId);
@@ -731,6 +796,7 @@ export async function run(canvas, ui = {}) {
     // it enters visual mode `v`). Sending a second sequence here would make four
     // clicks -- Neovim's *visual-block* (`<C-v>`) -- so this handler only has to
     // stay out of gryce's own double-click.
+    journal(inputlog.mouseEvent("dblclick", e, { route: e.shiftKey ? "nvim" : "zoom-block" }));
     if (e.shiftKey) return;
     const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0);
     if (!ll) return;
@@ -938,6 +1004,9 @@ export async function run(canvas, ui = {}) {
       fieldAt: text.fieldAim(b.text, b.caret, mm, b.origin),
       glyphs: text.glyphs(b.text, mm, b.origin),
       caretVisible: isVisible(c.lon, c.lat, cam.lon0, cam.lat0),
+      // the input log's identity and size, so a test can assert events were
+      // recorded and name the session file a bug report should read.
+      session: { ...globalThis.gryceSession, logged: inputLog.size() },
     };
   }
 
@@ -1165,6 +1234,9 @@ export async function run(canvas, ui = {}) {
   }
 
   addEventListener("resize", () => (dirty = true));
+  // Flush the input log when the page goes away, so the last keystrokes of a
+  // session reach the file instead of dying in the pending buffer.
+  addEventListener("pagehide", () => { if (logFlushTimer) { clearTimeout(logFlushTimer); flushInputLog(); } });
 
   // Attach the embedded Neovim and seed the active block's text into it. Until
   // this resolves gryce still draws its own text, so a slow start is not a blank

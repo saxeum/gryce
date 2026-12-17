@@ -179,6 +179,47 @@ toward the pole so a long clipboard stays a small patch. It is laid out in
 round the back of the balloon like everything else. `ctrl+shift+[` / `]` change
 its scale.
 
+## The input log
+
+"The session felt stuck" is the bug gryce is worst at explaining: `gryceState`
+shows the *result* of an input, never the input itself, so a swallowed key or a
+click that hit the wrong block leaves no trace. gryce therefore records every
+key, pointer press/move/release, double-click and wheel event it receives, plus
+how each one was routed -- armed the prefix, ran a command, went to Neovim as
+`<C-w>`, selected a block, rotated the balloon -- and writes them to **one file
+per session**.
+
+Where the file lands:
+
+- `$GRYCE_LOG_DIR/gryce-input-<session-id>.log`, or
+- `$TMPDIR/gryce-logs/gryce-input-<session-id>.log` by default.
+
+The app publishes its session id and that path in `gryceState.session`, so a
+report can name the exact file. A transcript looks like this (times are local,
+the header carries the session and the UTC start):
+
+```
+# gryce input log  session=08322dc1-...  started=2026-12-17T03:06:54.705Z
+13:06:54.751 note  app ready (log: /tmp/gryce-logs/gryce-input-08322dc1-....log)
+13:06:54.755 note  nvim started
+13:06:54.939 note  renderer ready
+13:06:56.088 key   b                 C-       route=prefix-armed
+13:06:56.089 key   +                          route=prefix:fontGrow
+13:06:56.156 key   b                 C-       route=prefix-armed
+13:06:56.157 key   d                          route=prefix:deleteBlock
+13:06:56.084 mouse down     ( 300, 300) btn=0 mods=C- route=drag
+13:06:56.085 mouse up       ( 300, 300) btn=0 mods=C- route=click:new-block
+13:06:56.401 key   ArrowLeft ArrowLeft         route=nvim nvim="<C-Left>"
+```
+
+The record is taken **before** any branch decides what to do with the event, so
+nothing is missing, and the route is filled in as the event is handled. It is
+kept in memory (bounded, oldest dropped) and flushed in small batches to the
+main process, which owns the disk -- the renderer is sandboxed and cannot write a
+file itself. `renderer/inputlog.js` is pure (the caller injects the clock), and
+`main/logsink.js` serialises every append through one promise chain, so the file
+is an ordered transcript even though IPC is not ordered.
+
 ## Layout
 
 The code sits under `src/`, split the way Electron splits a process:
@@ -215,7 +256,9 @@ The route a keystroke takes: the page (renderer) → `gryce.js` → a pure modul
 | `renderer/atlas.js` | the glyph atlas; cell uv layout is pure, upload touches GL. |
 | `renderer/files.js` | reading and writing a file by name, over the installed backend. |
 | `renderer/gryce.js` | the glue: wires the modules to WebGL2, the keyboard, the pointer. |
+| `renderer/inputlog.js` | the per-session keyboard/mouse record: event -> a log line. Pure. |
 | `main/servePath.js` | resolve a ":" path against a base dir, or refuse it. Pure. |
+| `main/logsink.js` | append the renderer's input log to one file per session. |
 | `main/main.js` | the Electron main process: the window, the file IPC, the app:// scheme. |
 | `preload/preload.cjs` | the renderer's only door to the filesystem: read and write, nothing more. |
 
