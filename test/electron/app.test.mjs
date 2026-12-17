@@ -16,7 +16,15 @@ import { readFileSync, existsSync } from "node:fs";
 let b;
 // the app publishes gryceState synchronously on every input, so a plain read is
 // current; `frame` is only needed before sampling pixels.
-const frame = () => b.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+// Await two animation frames, so a test can read what the last published frame
+// computed. rAF is throttled when the window is not actually presenting (a
+// headless or occluded surface), so race it with a short wall-clock fallback: a
+// missing frame must not wedge a test, only fail to advance it.
+const frame = () =>
+  b.eval(`Promise.race([
+    new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+    new Promise(r => setTimeout(r, 60)),
+  ])`);
 const state = () => b.eval("gryceState");
 // wait for the camera ease to settle, so a later assertion sees a still view.
 // rAF fires rapidly with a small dt, so this polls rather than
@@ -24,7 +32,12 @@ const state = () => b.eval("gryceState");
 async function settle(cap = 400) {
   for (let i = 0; i < cap; i++) {
     if (!(await state()).view.following) return;
-    await b.eval("new Promise(r => requestAnimationFrame(r))");
+    // Race the frame with a short wall-clock fallback: rAF is throttled when the
+    // window is not presenting, and a test must fail loudly rather than hang.
+    await b.eval(`Promise.race([
+      new Promise(r => requestAnimationFrame(r)),
+      new Promise(r => setTimeout(r, 60)),
+    ])`);
   }
   throw new Error("camera never settled");
 }
@@ -1323,4 +1336,52 @@ test("the log is flushed to the session file on disk", async () => {
   const line = text.split("\n").findLast((l) => l.includes("key   x"));
   assert.ok(line, "a typed key is in the file");
   assert.match(line, /route=nvim/, "with its routing");
+});
+
+// --- one Neovim buffer per block (G5) ----------------------------------------
+// The bug this fixes: switching blocks replaced one shared buffer's text, which
+// destroyed the previous block's undo history. Each block now owns a buffer, so
+// switching is a switch (nvim_set_current_buf) and undo survives it.
+test("each block owns its own Neovim buffer, and undo survives a switch (G5)", async () => {
+  await reset();
+  // block A: two edits on two lines, so undo has a step to peel
+  await b.type("ALPHA");
+  await b.key("Escape");
+  await b.key("o");
+  await b.type("LINE2");
+  await b.key("Escape");
+  const started = await state();
+  assert.equal(started.text, "ALPHA\nLINE2", "A is edited");
+
+  // A new block. gryceState is published per frame, and the buffer ids are set
+  // when the focus job runs, so poll for both to settle rather than trust one
+  // frame (the two can land in either order).
+  await b.gryce("c");
+  // gryceState is published per frame and the buffer ids are set when the focus
+  // job runs, so poll until both settle (bounded in wall-clock, not frames: the
+  // frame rate is not ours to rely on).
+  let withB = await state();
+  for (let i = 0; i < 80 && !(withB.blocks.length === 2 && withB.nvBufs[0] != null && withB.nvBufs[1] != null); i++) {
+    await b.eval("new Promise(r => setTimeout(r, 25))");
+    withB = await state();
+  }
+  assert.equal(withB.blocks.length, 2, "two blocks");
+  assert.equal(withB.blocks[0].text, "ALPHA\nLINE2", "A keeps its text -- no bleed into B");
+  assert.equal(withB.blocks[1].text, "", "B starts empty");
+  assert.ok(withB.nvBufs[0] != null && withB.nvBufs[1] != null, "both blocks have a buffer");
+  assert.notEqual(withB.nvBufs[0], withB.nvBufs[1], "the buffers are distinct");
+
+  // edit B (we are in normal mode after the Escape above, so enter insert first),
+  // then come back to A and undo
+  await b.key("i");
+  await b.type("BETA");
+  await b.key("Escape");
+  await b.gryce("p"); // previous block -> A
+  await frame();
+  assert.equal((await state()).text, "ALPHA\nLINE2", "A's text survived B's edit");
+  await b.key("u"); // undo, on A
+  await frame();
+  const after = await state();
+  assert.equal(after.blocks[0].text, "ALPHA", "A's undo reached A's own edit");
+  assert.equal(after.blocks[1].text, "BETA", "B is untouched by A's undo");
 });
