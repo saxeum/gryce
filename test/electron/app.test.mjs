@@ -32,6 +32,7 @@ before(async () => {
   // The runner has already launched the app (with the ":" file root pointed at
   // a scratch dir) and opened its debug port; we only attach to it.
   b = await launch({ port: Number(process.env.GRYCE_CDP_PORT || 9333) });
+  await b.ready(); // gryceState and the keydown listener are both live
   await frame();
   // Drive copy/paste against a controllable stand-in, so the tests do not
   // touch the OS clipboard. The app calls navigator.clipboard the same either
@@ -51,8 +52,8 @@ const FIELD_COLUMNS = 80;
 const fieldFillsShortSide = (s, block) =>
   near(FIELD_COLUMNS * block.ratio * s.radiusPx, Math.min(s.w, s.h), 1e-6);
 
-// clear the text by driving real Backspace keys, then reset the view. Tests
-// share one page, so each must start from a known editor state.
+// Empty the buffer and restore the whole view (camera, font) to its opening
+// state. Tests share one page, so each must start from a known editor state.
 async function reset() {
   // The editing keys are modal and the mode persists for the page's life, so
   // first make sure we are in insert mode. Escape out of command mode first --
@@ -65,23 +66,39 @@ async function reset() {
     await b.key("i"); // normal mode: i returns to insert
     await frame();
   }
-  // Collapse to a single block. Push the caret to the end first -- backspace
-  // deletes to its left -- then clear, then Escape in *normal* mode to discard
-  // the now-empty block (Escape in insert mode only changes mode).
+  // Collapse to a single block. Clear each block through Neovim itself -- normal
+  // mode `gg` then `dG` wipes every line in one go. (Driving ArrowRight/Backspace
+  // does NOT work: insert-mode Right stops at end-of-line, since Neovim's default
+  // whichwrap is "b,s" with no `l`, so a multiline buffer is never reached, let
+  // alone cleared.) Then Escape back to insert for the next round.
+  await clearActiveBlock();
   for (let guard = 0; guard < 50; guard++) {
     const s = await state();
     if (s.blocks.length <= 1) break;
-    for (let i = 0; i < s.text.length; i++) await b.key("ArrowRight");
-    for (let i = 0; i < s.text.length; i++) await b.key("Backspace");
     await b.key("Escape"); // insert -> normal
-    await b.key("Escape"); // normal: discard the empty block
+    await b.gryce("d"); // prefix: discard the now-empty block
     await b.key("i"); // back to insert for the next round
-    await frame();
+    await clearActiveBlock();
   }
-  const { text } = await state();
-  for (let i = 0; i < text.length; i++) await b.key("ArrowRight");
-  for (let i = 0; i < text.length; i++) await b.key("Backspace");
-  await b.key("r", { ctrl: true, shift: true });
+  // the surviving block: empty it, then restore the whole view -- camera origin
+  // and zoom, and every ratio -- to its opening state. "C-b =" is only the
+  // comfort zoom (it leaves the camera rotation and the ratios alone), so the
+  // full reset the old ctrl+shift+r did is a test seam now (keymap-proposal §3).
+  await clearActiveBlock();
+  await b.eval("gryceReset()");
+  await frame();
+}
+
+// Empty the active block's buffer through Neovim (normal-mode `gg`, `dG`), then
+// return to insert so the next test can type straight away.
+async function clearActiveBlock() {
+  if ((await state()).mode !== "insert") await b.key("i");
+  await b.key("Escape"); // to normal
+  await b.key("g");
+  await b.key("g"); // start of buffer
+  await b.key("d");
+  await b.key("G"); // delete through the last line
+  await b.key("i"); // back to insert
   await frame();
 }
 
@@ -147,17 +164,22 @@ test("ctrl+wheel zooms the camera but leaves the font:radius ratio alone", async
   assert.ok(after.radiusPx > before.radiusPx, "the balloon grew on screen");
 });
 
-test("ctrl +/- scales the active block without touching the camera or other blocks", async () => {
+test("the font step scales only the active block", async () => {
   await reset();
   await b.type("a");
   await b.click(300, 300, { ctrl: true }); // a second block
   await b.type("b");
   const before = await state();
-  await b.key("+", { ctrl: true });
+  await b.gryce("+");
   const after = await state();
   assert.ok(after.blocks[1].ratio > before.blocks[1].ratio, "the active block grew");
   assert.equal(after.blocks[0].ratio, before.blocks[0].ratio, "the other block is untouched");
-  assert.equal(after.view.camZoom, before.view.camZoom, "camera untouched");
+  // the camera *does* move: proportional compensation holds the text's size
+  // (keymap-proposal §4a) -- this is the deliberate change from the old keymap
+  assert.ok(after.view.camZoom < before.view.camZoom, "camera zoomed out to compensate");
+  const size0 = before.blocks[1].ratio * before.view.camZoom;
+  const size1 = after.blocks[1].ratio * after.view.camZoom;
+  assert.ok(Math.abs(size0 - size1) < 1e-9, "the apparent size held");
 });
 
 test("ctrl+arrows rotate the balloon; plain arrows move the caret", async () => {
@@ -165,7 +187,7 @@ test("ctrl+arrows rotate the balloon; plain arrows move the caret", async () => 
   await b.type("abcd");
   await settle(); // the caret follow must finish, or the baseline is still moving
   const s0 = await state();
-  await b.key("ArrowRight", { ctrl: true });
+  await b.gryce("ArrowRight");
   const s1 = await state();
   assert.ok(near(s1.view.lon0 - s0.view.lon0, (7.5 * Math.PI) / 180, 1e-9), "rotated");
   assert.equal(s1.caret, s0.caret, "caret did not move");
@@ -183,7 +205,7 @@ test("turning the balloon ~180 degrees puts the text out of view", async () => {
   await reset();
   await b.type("HELLO");
   assert.ok((await state()).caretVisible, "visible to start");
-  for (let i = 0; i < 24; i++) await b.key("ArrowRight", { ctrl: true }); // 24 * 7.5 = 180 deg
+  for (let i = 0; i < 24; i++) await b.gryce("ArrowRight"); // 24 * 7.5 = 180 deg
   const s = await state();
   assert.ok(!s.caretVisible, "the caret is on the far hemisphere after a half turn");
 });
@@ -196,7 +218,7 @@ test("the far hemisphere really is not drawn: no text pixels after a half turn",
   await b.eval("for (const id of ['hud','toast']) document.querySelector('#'+id).style.display='none'");
   const front = await brightPixels();
   assert.ok(front > 0, "text is drawn when facing us");
-  for (let i = 0; i < 24; i++) await b.key("ArrowRight", { ctrl: true });
+  for (let i = 0; i < 24; i++) await b.gryce("ArrowRight");
   const back = await brightPixels();
   assert.equal(back, 0, "nothing bright is drawn when the text faces away");
 });
@@ -223,25 +245,24 @@ test("clicking on the surface moves the caret there", async () => {
   assert.ok(s1.caret > 0 && s1.caret < 8, `caret snapped near the click (got ${s1.caret})`);
 });
 
-test("ctrl+shift+r resets the view", async () => {
+test("C-b = is the comfort zoom: the field across the frame, font untouched", async () => {
   await reset();
-  const startup = await state(); // the opening zoom and standard ratio, before any change
   await b.type("wow");
-  await b.key("ArrowRight", { ctrl: true });
+  // a manual zoom and rotation, so "=" has something to undo
+  await b.gryce("ArrowRight");
   await b.wheel(-300, { ctrl: true });
-  await b.key("+", { ctrl: true });
-  const changed = await state();
-  assert.notEqual(changed.view.camZoom, startup.view.camZoom, "the view moved and zoomed");
-  assert.notEqual(changed.blocks[changed.active].ratio, startup.blocks[0].ratio, "and the font changed");
-  await b.key("r", { ctrl: true, shift: true });
+  const moved = await state();
+  const ratio = moved.blocks[moved.active].ratio;
+  await b.gryce("=");
+  await frame();
   const s = await state();
-  // reset restores the *startup* state: the opening zoom and the standard ratio
-  assert.equal(s.view.camZoom, startup.view.camZoom, "camera back to its opening zoom");
-  assert.equal(s.blocks[s.active].ratio, startup.blocks[0].ratio, "ratio back to the standard scale");
-  assert.ok(Math.abs((s.blocks[s.active].ratio * 180) / Math.PI - 0.5) < 1e-9, "which is 0.5 deg/glyph");
+  // "=" sets the zoom so the block's 80-column field spans the short side
+  // (the same comfort zoom a double click or Tab gives), at the *current* ratio.
+  assert.ok(fieldFillsShortSide(s, s.blocks[s.active]), "the field fills the short side");
+  assert.equal(s.blocks[s.active].ratio, ratio, "the font is untouched (it is not a reset)");
 });
 
-test("a bare r types an r (it is not a reset)", async () => {
+test("a bare r types an r after the prefix refactor", async () => {
   await reset();
   await b.key("r");
   assert.equal((await state()).text, "r", "plain r is just a letter");
@@ -252,7 +273,7 @@ test("the graticule is drawn, and toggles off", async () => {
   await b.type("x");
   const on = await gridPixels();
   assert.ok(on > 1000, `graticule drawn when on (${on} px)`);
-  await b.key("`");
+  await b.gryce("g");
   await frame();
   const off = await gridPixels();
   assert.ok(off < on / 5, `graticule mostly gone when off (${off} vs ${on})`);
@@ -293,7 +314,7 @@ test("a manual rotation releases the follow (the camera does not fight the hand)
   await reset();
   await b.type("some text here");
   await settle();
-  await b.key("ArrowRight", { ctrl: true }); // turn the balloon by hand
+  await b.gryce("ArrowRight"); // turn the balloon by hand
   await frame();
   const turned = await state();
   assert.equal(turned.view.following, false, "follow released");
@@ -454,20 +475,20 @@ test("double click does not zoom out to fit a long block", async () => {
 test("Tab lands on the next block at its own comfort zoom", async () => {
   await reset();
   await b.type("one");
-  await b.click(300, 300, { ctrl: true }); // a second block
+  await b.gryce("c"); // a second block
   await b.type("two");
   // give the two blocks different font scales, so one zoom cannot suit both
-  for (let i = 0; i < 15; i++) await b.key("+", { ctrl: true });
+  for (let i = 0; i < 15; i++) await b.gryce("+");
   await settle();
   const grown = await state();
   assert.equal(grown.active, 1);
-  await b.key("Tab");
+  await b.gryce("n");
   await settle();
   const first = await state();
   assert.equal(first.active, 0, "Tab cycled to the other block");
   assert.ok(fieldFillsShortSide(first, first.blocks[0]), "its own comfort zoom");
   assert.ok(near(first.view.lon0, first.fieldAt.lon, 1e-9), "settled on its field centre");
-  await b.key("Tab");
+  await b.gryce("n");
   await settle();
   const second = await state();
   assert.equal(second.active, 1, "and back again");
@@ -481,13 +502,13 @@ test("the size steps are finer once the camera is zoomed in", async () => {
   await b.type("abc");
   await settle();
   const atReadingZoom = await state();
-  await b.key("+", { ctrl: true });
+  await b.gryce("+");
   const stepAtReading = (await state()).blocks[0].ratio / atReadingZoom.blocks[0].ratio;
   // zoom in a long way, then step the font again
   for (let i = 0; i < 25; i++) await b.wheel(-300, { ctrl: true });
   const zoomed = await state();
   assert.ok(zoomed.view.camZoom > atReadingZoom.view.camZoom, "we are zoomed in");
-  await b.key("+", { ctrl: true });
+  await b.gryce("+");
   const stepZoomed = (await state()).blocks[0].ratio / zoomed.blocks[0].ratio;
   assert.ok(stepZoomed < stepAtReading, `finer when zoomed in (${stepZoomed.toFixed(3)} < ${stepAtReading.toFixed(3)})`);
   // and the wheel itself likewise moves the zoom by a smaller fraction
@@ -543,15 +564,20 @@ async function projectPoint(lon, lat) {
   })()`);
 }
 
-test("Escape to normal, then Escape again takes back an empty block", async () => {
+test("Escape is Neovim's; the prefix takes back an empty block", async () => {
   await reset();
   await b.type("keep");
-  await b.click(300, 300, { ctrl: true });
+  await b.gryce("c");
   assert.equal((await state()).blocks.length, 2, "a second, empty block");
-  await b.key("Escape"); // insert -> normal
+  await b.key("Escape"); // insert -> normal (Neovim's own mode change)
   await frame();
-  assert.equal((await state()).mode, "normal", "first Escape leaves insert mode");
-  await b.key("Escape"); // normal: discard the empty block
+  assert.equal((await state()).mode, "normal", "Escape leaves insert mode");
+  // a second Escape is still Neovim's (nothing to leave); gryce's take-back is
+  // C-b d (keymap-proposal §3)
+  await b.key("Escape");
+  await frame();
+  assert.equal((await state()).blocks.length, 2, "a second Escape does not touch blocks");
+  await b.gryce("d");
   await frame();
   const after = await state();
   assert.equal(after.blocks.length, 1, "the empty block is gone");
@@ -577,15 +603,26 @@ test("normal mode: h/l move by a character, and w jumps by a word", async () => 
   });
 });
 
-test("normal mode: gg jumps to the very start, G to the very end", async () => {
+test("normal mode: G to the last line, gg to the first (column kept)", async () => {
   await reset();
   await b.type("one\ntwo\nthree");
   await b.key("Escape");
   await b.key("G");
-  assert.equal((await state()).caret, (await state()).text.length, "G is last char");
+  const s = await state();
+  // Stock Neovim: G puts the cursor on the last LINE, and its normal-mode
+  // cursor clamps to the last glyph (never one past the end), so the caret
+  // lands on "three"'s final 'e', index text.length - 1.
+  assert.equal(s.caret, s.text.length - 1, "G is the last glyph, Neovim-clamped");
   await b.key("g");
   await b.key("g");
-  assert.equal((await state()).caret, 0, "gg is the start");
+  // gg goes to the FIRST line but keeps the column (Neovim's default
+  // startofline=false), clamped to the shorter line: from col 4 on "three",
+  // line "one" clamps to col 2 -> caret 2. This is stock Neovim, not a gryce
+  // keymap; "0gg" is what reaches column 0.
+  const afterGG = await state();
+  assert.equal(afterGG.caret, 2, "gg keeps the column, clamped to the line");
+  await b.key("0");
+  assert.equal((await state()).caret, 0, "0 is the line start");
 });
 
 test("normal mode: i returns to insert, and typing goes in", async () => {
@@ -620,13 +657,13 @@ test("normal mode: x deletes the character under the caret", async () => {
 
 // --- clipboard ------------------------------------------------------------
 
-test("yank copies the block, and paste inserts it at the caret", async () => {
+test("ctrl+c copies the block, and ctrl+v inserts it at the caret", async () => {
   await reset();
   await b.type("clip me");
   await b.key("Escape");
-  await b.key("y"); // yank the block to the clipboard
+  await b.key("c", { ctrl: true }); // gryce's copy (Neovim registers are M6)
   await b.eval("new Promise(r => setTimeout(r, 50))");
-  assert.equal(await b.clipboardText(), "clip me", "yank put the block on the clipboard");
+  assert.equal(await b.clipboardText(), "clip me", "ctrl+c put the block on the clipboard");
   // paste into a fresh block, so we can tell the two apart
   await b.key("i"); // back to insert
   await b.click(300, 300, { ctrl: true });
@@ -678,7 +715,7 @@ test("ctrl+s writes the document to a file, with a visible toast", async () => {
     };
   })()`);
   await b.type("saved via chord");
-  await b.key("s", { ctrl: true });
+  await b.gryce("s");
   await b.eval("new Promise(r => setTimeout(r, 80))");
   assert.equal(await b.eval("window.__dl"), "gryce.json", "the chord downloads the document");
   assert.equal(await b.eval("document.querySelector('#toast').textContent"), "saved", "and says so");
@@ -718,13 +755,15 @@ test("loading a document replaces the block set", async () => {
 // ":" only reaches the command line from *normal* mode, so drop out of insert
 // first if we are in it (a person would press Escape the same way).
 async function ex(line) {
-  // ":" only reaches the command line from normal mode. Escape out of insert
-  // (or a stale command line) first, as a person would.
+  // gryce's command line is behind the prefix now (keymap-proposal §3): bare ":"
+  // is Neovim's own, and "C-b :" is gryce's. Drop to Neovim's normal mode first,
+  // as a person would -- the tests assert normal mode is where a command leaves
+  // you, and gryce's line is local chrome that never changes Neovim's mode.
   if ((await state()).mode !== "normal") {
     await b.key("Escape");
     await frame();
   }
-  await b.key(":");
+  await b.gryce(":");
   await b.type(line);
   await b.key("Enter");
   await frame();
@@ -733,12 +772,12 @@ async function ex(line) {
 // the sandbox dir the file API is rooted at, for reading back what ":w" wrote
 const SANDBOX = process.env.GRYCE_SANDBOX || "";
 
-test("':' in normal mode opens the command line, and Escape closes it", async () => {
+test("C-b : opens gryce's command line, and Escape closes it", async () => {
   await reset();
   await b.key("Escape"); // insert -> normal
   await frame();
   assert.equal((await state()).mode, "normal");
-  await b.key(":"); // normal -> command
+  await b.gryce(":"); // the prefix reaches gryce's line
   await frame();
   const open = await state();
   assert.equal(open.mode, "command", "in command mode");
@@ -751,10 +790,24 @@ test("':' in normal mode opens the command line, and Escape closes it", async ()
   assert.ok(!(await b.eval("document.querySelector('#cmdline').hasAttribute('data-show')")), "and hides the line");
 });
 
-test("typing on the ':' line edits it, and a command runs on Enter", async () => {
+test("a bare ':' is Neovim's, not gryce's", async () => {
+  // keymap-proposal §3: ":" forwards to Neovim; gryce's own line is C-b :.
+  await reset();
+  await b.key("Escape"); // insert -> normal, where ":" means command mode
+  await frame();
+  await b.key(":");
+  await frame();
+  const s = await state();
+  assert.equal(s.cmdline.open, false, "gryce's line did not open");
+  assert.equal(s.nvimMode, "c", "Neovim is on its command line");
+  await b.key("Escape");
+  await frame();
+});
+
+test("typing on gryce's command line edits it", async () => {
   await reset();
   await b.key("Escape");
-  await b.key(":");
+  await b.gryce(":");
   await b.type("e hello.c");
   const typed = await state();
   assert.equal(typed.cmdline.line, "e hello.c", "the line holds what was typed");
@@ -784,8 +837,8 @@ test(":w writes the buffer to a file by name", async () => {
   await reset();
   const name = "written-by-gryce.txt";
   await b.type("written on the balloon");
-  await b.key("Escape"); // to normal, so ":" works
-  await b.key(":");
+  await b.key("Escape"); // to normal
+  await b.gryce(":"); // gryce's line (bare ":" is Neovim's now)
   await b.type(`w ${name}`);
   await b.key("Enter");
   await b.eval("new Promise(r => setTimeout(r, 200))");
@@ -868,6 +921,95 @@ test(":q clears the buffer; :q! discards a dirty one", async () => {
   const gone = await state();
   assert.equal(gone.blocks[0].text, "", "forced quit clears it");
   assert.equal(gone.blocks[0].path, null, "and forgets the file name");
+});
+
+// --- the keymap refactor: prefix, Neovim by default, Electron menu ----------
+
+test("a plain key goes to Neovim (the bridge is the editor)", async () => {
+  await reset(); // leaves us in insert mode
+  await b.type("hi");
+  const s = await state();
+  assert.equal(s.text, "hi", "Neovim received the keys");
+  assert.equal(s.mode, "insert", "and is in insert mode");
+});
+
+test("a font step keeps the text's on-screen size (proportional compensation)", async () => {
+  await reset();
+  await b.type("measure");
+  await settle();
+  const before = await state();
+  const b0 = before.blocks[before.active];
+  const size0 = b0.ratio * before.view.camZoom; // apparent size
+  await b.gryce("+"); // grow the font
+  const after = await state();
+  const b1 = after.blocks[after.active];
+  const size1 = b1.ratio * after.view.camZoom;
+  assert.ok(b1.ratio > b0.ratio, "the font grew");
+  assert.ok(after.view.camZoom < before.view.camZoom, "the camera zoomed out to compensate");
+  assert.ok(Math.abs(size0 - size1) < 1e-9, `the apparent size held (${size0} vs ${size1})`);
+  // and it is reversible
+  await b.gryce("-");
+  const back = await state();
+  assert.ok(Math.abs(back.blocks[back.active].ratio - b0.ratio) < 1e-12, "font back");
+  assert.ok(Math.abs(back.view.camZoom - before.view.camZoom) < 1e-9, "zoom back");
+});
+
+test("alt+wheel steps the font like the prefix does", async () => {
+  await reset();
+  await b.type("x");
+  const before = await state();
+  await b.wheel(-100, { alt: true }); // wheel up = grow
+  const after = await state();
+  assert.ok(after.blocks[after.active].ratio > before.blocks[before.active].ratio, "the font grew");
+});
+
+test("the prefix creates and deletes blocks without touching Neovim's text", async () => {
+  await reset();
+  await b.type("keep me");
+  await b.gryce("c"); // a new, empty block
+  let s = await state();
+  assert.equal(s.blocks.length, 2, "a second block");
+  assert.equal(s.active, 1, "and it is active");
+  assert.equal(s.blocks[1].text, "", "starting empty");
+  await b.gryce("d"); // take it back
+  s = await state();
+  assert.equal(s.blocks.length, 1, "the empty block is gone");
+  assert.equal(s.blocks[0].text, "keep me", "the first block is untouched");
+});
+
+test("the prefix does not leak into Neovim (C-b c, not a typed c)", async () => {
+  await reset();
+  await b.gryce("c"); // C-b then c: a block, not the character c
+  const s = await state();
+  assert.equal(s.blocks.length, 2, "a block was made");
+  assert.equal(s.blocks[1].text, "", "and nothing was typed into it");
+});
+
+test("shift+drag selects in Neovim instead of rotating the balloon", async () => {
+  await reset();
+  await b.type("hello world");
+  await settle();
+  const before = await state();
+  // a point near the block's start, and a drag to the right along the line
+  const at = await projectPoint(before.blocks[0].origin.lon, before.blocks[0].origin.lat);
+  // shift hands the drag to Neovim (keymap-proposal §4): a visual selection, and
+  // the balloon must not rotate. The modifier has to travel on the mouse events.
+  await b.drag(Math.round(at.x), Math.round(at.y), Math.round(at.x) + 14, Math.round(at.y), 5, { shift: true });
+  await frame();
+  const after = await state();
+  assert.equal(after.nvimMode, "v", "Neovim is in visual mode");
+  assert.equal(after.view.lon0, before.view.lon0, "the balloon did not rotate");
+});
+
+test("shift+double-click word-selects in Neovim", async () => {
+  await reset();
+  await b.type("alpha beta");
+  await settle();
+  const before = await state();
+  const at = await projectPoint(before.blocks[0].origin.lon, before.blocks[0].origin.lat);
+  await b.dblclick(Math.round(at.x), Math.round(at.y), { shift: true });
+  await frame();
+  assert.equal((await state()).nvimMode, "v", "Neovim is in visual mode over the word");
 });
 
 // count pixels brighter than the background but dimmer than the text: the grid

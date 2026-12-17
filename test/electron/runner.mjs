@@ -43,7 +43,10 @@ async function main() {
     throw e;
   }
 
-  const test = spawn(process.execPath, ["--test", "test/electron/app.test.mjs"], {
+  // A per-test timeout, so a future hang fails loudly instead of silently
+  // wedging the run (node:test has no default timeout; a wedged RPC call once
+  // produced exactly that -- no output, forever).
+  const test = spawn(process.execPath, ["--test", "--test-timeout=60000", "test/electron/app.test.mjs"], {
     cwd: ROOT,
     stdio: "inherit",
     env: { ...process.env, GRYCE_CDP_PORT: String(PORT), GRYCE_SANDBOX: sandbox },
