@@ -293,8 +293,44 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
-// Reap the Neovim child on the way out, whatever ends the app.
-app.on("before-quit", () => { quitting = true; logNote("app quitting"); nvim?.close(); });
+// Reap the Neovim child on the way out, whatever ends the app -- and, first,
+// pull the last of the input log out of the renderer. The renderer batches its
+// flushes on a short timer, so quitting right after a keystroke would otherwise
+// lose exactly the input a report is about. The quit is held (preventDefault)
+// until the renderer's un-flushed tail is written, then let through once.
+let logDrained = false;
+app.on("before-quit", (e) => {
+  quitting = true;
+  if (logDrained || !sink) { nvim?.close(); return; } // the drain already noted the quit
+  e.preventDefault();
+  const wins = BrowserWindow.getAllWindows();
+  Promise.all(
+    wins.map((w) =>
+      w.webContents
+        .executeJavaScript("typeof gryceInputDrain === 'function' ? gryceInputDrain() : []")
+        .catch(() => []),
+    ),
+  )
+    .then((lists) => sink.append(lists.flat()))
+    .catch(() => {})
+    // Note the quit on the SAME chain as the drained lines, and do not let the
+    // process go until that write has resolved -- otherwise app.quit() races the
+    // final append and the transcript loses its closing line.
+    .then(() => sink.append([formatEntry({ seq: 0, t: Date.now(), ...logEntry("app quitting") })]))
+    .catch(() => {})
+    .then(() => {
+      logDrained = true;
+      nvim?.close();
+      app.quit();
+    });
+});
+
+// A signal (SIGTERM/SIGINT, e.g. from a supervisor or a test runner) skips
+// before-quit unless we route it there, so turn it into a graceful quit -- which
+// is what runs the input-log drain above.
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, () => app.quit());
+}
 
 // A note for whoever is on Linux/Wayland: if Chromium logs a Vulkan/ozone
 // warning on your compositor (it does on some), launch with an explicit

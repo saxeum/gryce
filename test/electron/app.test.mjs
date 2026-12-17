@@ -1197,6 +1197,23 @@ test("a wheel turn is recorded with its delta", async () => {
   assert.match(line, /wheel dy= +120/, "the wheel delta is in the log");
 });
 
+test("an un-flushed tail can be drained on demand", async () => {
+  // The renderer batches its flushes on a timer, so on quit the main process
+  // calls gryceInputDrain() to pull the last events out before the process dies.
+  // It must return plain, formatted lines for whatever has not been written yet.
+  await reset();
+  await b.type("q");
+  const drained = await b.eval("gryceInputDrain()");
+  assert.ok(Array.isArray(drained), "the drain returns an array of lines");
+  assert.ok(drained.some((l) => l.includes("key   q")), "the just-typed key is in the tail");
+  // and it only hands back the un-written tail, so a second call is empty
+  assert.deepEqual(await b.eval("gryceInputDrain()"), [], "a second drain has nothing left");
+  // The drain marks the tail as taken, so the caller owns it -- exactly as the
+  // main process does on quit. Write it, so this test does not punch a hole in
+  // the session file the disk test reads.
+  await b.eval(`gryceLog.append(${JSON.stringify(drained)})`);
+});
+
 test("the log is flushed to the session file on disk", async () => {
   await reset();
   await b.type("xyz");

@@ -108,7 +108,7 @@ export function formatEntry(r) {
   }
   if (r.kind === "key") {
     const mods = modString(r);
-    const key = r.key === " " ? "Space" : r.key;
+    const key = displayKey(r.key);
     const route = r.route ? ` route=${r.route}` : "";
     const nvim = r.nvim != null ? ` nvim=${JSON.stringify(r.nvim)}` : "";
     return `${t} key   ${key.padEnd(8)} ${(r.code || "").padEnd(8)} ${mods.padEnd(8)}${route}${nvim}`;
@@ -122,6 +122,27 @@ export function formatEntry(r) {
   const to = r.nvim ? " ->nvim" : "";
   const route = r.route ? ` route=${r.route}` : "";
   return `${t} mouse ${String(r.action).padEnd(8)} (${String(r.x).padStart(4)},${String(r.y).padStart(4)})${btn} mods=${mods}${to}${route}`;
+}
+
+// A key name safe to print on ONE line. A printable key is itself (a space
+// shown as "Space"); a control character or anything non-printing is escaped,
+// because a raw newline in `e.key` (Enter, and Control-J) would otherwise split
+// the record across two lines. Named keys ("Enter", "Escape", "ArrowLeft") pass
+// through untouched.
+function displayKey(key) {
+  const k = String(key ?? "");
+  if (k === " ") return "Space";
+  if (k === "\n") return "Enter";
+  if (k === "\t") return "Tab";
+  if (k === "\r") return "CR";
+  // Any other control char (e.g. <C-j> delivers "\n" too, but a raw 0x01 can
+  // arrive for Control-A): show it as \xNN so the line survives intact.
+  let out = "";
+  for (const ch of k) {
+    const c = ch.codePointAt(0);
+    out += c < 0x20 || c === 0x7f ? `\\x${c.toString(16).padStart(2, "0")}` : ch;
+  }
+  return out;
 }
 
 // epoch ms -> HH:MM:SS.mmm, local time. Only the time of day: the session file

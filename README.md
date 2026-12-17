@@ -220,6 +220,22 @@ file itself. `renderer/inputlog.js` is pure (the caller injects the clock), and
 `main/logsink.js` serialises every append through one promise chain, so the file
 is an ordered transcript even though IPC is not ordered.
 
+Two details the transcript depends on:
+
+- **A key is escaped onto one line.** Enter arrives in `e.key` as a raw newline;
+  printed plainly it would split the record across two lines and every parser
+  (human or test) would mis-count. So the key column names it (`Enter`, `Tab`,
+  `CR`) and shows any other control character as `\xNN`.
+- **The tail is drained on quit.** Flushes are batched on a short timer, so a
+  session that quits right after a keystroke would lose exactly the input a
+  report is about. `before-quit` asks the renderer for its un-written tail
+  (`gryceInputDrain`), writes it, and only then lets the app go -- a SIGTERM is
+  routed to a graceful quit for the same reason.
+
+The file is a record of what the app *received*, which is not always what was
+sent: a pointer event outside the window (a click at a negative coordinate, say)
+is never delivered by the browser, so it is rightly absent.
+
 ## Layout
 
 The code sits under `src/`, split the way Electron splits a process:

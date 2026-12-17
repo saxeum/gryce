@@ -119,6 +119,24 @@ test("formatEntry names the space key rather than showing a blank", () => {
   assert.match(formatEntry(r), /key {3}Space/);
 });
 
+test("formatEntry escapes a control-character key so the record stays one line", () => {
+  // Enter arrives as "\n" in e.key; a raw newline would split the record in two
+  // and corrupt the transcript. It must be named, and no line may contain a
+  // literal newline of its own.
+  for (const [key, shown] of [["\n", "Enter"], ["\t", "Tab"], ["\r", "CR"]]) {
+    const line = formatEntry({ seq: 1, t: 0, ...keyEvent({ key }, { route: "nvim" }) });
+    assert.equal(line.includes("\n"), false, `${JSON.stringify(key)} did not split the line`);
+    assert.match(line, new RegExp(`key {3}${shown} `), `${JSON.stringify(key)} is shown as ${shown}`);
+  }
+});
+
+test("formatEntry shows any other control char as \\xNN", () => {
+  // <C-a> can arrive as a raw 0x01; it must not survive as a control byte
+  const line = formatEntry({ seq: 1, t: 0, ...keyEvent({ key: "\x01" }) });
+  assert.match(line, /key {3}\\x01 /);
+  assert.equal(/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(line), false, "no raw control byte in the line");
+});
+
 test("formatEntry renders a mouse line with its action and coords", () => {
   const r = { seq: 1, t: 0, ...mouseEvent("down", { offsetX: 12, offsetY: 34, button: 0 }) };
   const line = formatEntry(r);

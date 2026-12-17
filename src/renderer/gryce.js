@@ -132,6 +132,12 @@ export async function run(canvas, ui = {}) {
   // read it as text (the same text the file holds, minus dropped old entries).
   globalThis.gryceInputLog = () => inputLog.text();
   globalThis.gryceInputCount = () => inputLog.size();
+  // Drain the un-flushed tail as formatted lines, marking them taken. The main
+  // process calls this on the way out (before-quit), so the last keystrokes of a
+  // session reach the file even when the batched timer has not fired yet --
+  // exactly the input a "it froze right after I..." report is about. Returns
+  // plain strings, so it survives the IPC/Javascript boundary intact.
+  globalThis.gryceInputDrain = () => inputLog.takePending().map(inputlog.formatEntry);
 
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
   if (!gl) throw new Error("no WebGL2 context");
