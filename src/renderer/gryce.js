@@ -57,7 +57,7 @@
  * is bright and carries the caret; the others are dimmed.
  */
 
-import { buildAtlas, FONT_PX } from "./atlas.js";
+import { buildAtlas, FONT_PX, rasterScaleFor, shouldRebuild } from "./atlas.js";
 import * as text from "./text.js";
 import * as view from "./view.js";
 import * as geometry from "./geometry.js";
@@ -93,7 +93,7 @@ export async function run(canvas, ui = {}) {
   const dpr = Math.min(devicePixelRatio || 1, 2);
   await document.fonts.load(`${FONT_PX}px "Monofur Nerd Font"`);
 
-  const atlas = buildAtlas(gl, dpr);
+  let atlas = buildAtlas(gl, dpr); // replaced on a re-raster (rescaleAtlas)
   const prog = link(gl, ...(await shaders()));
 
   const vbo = gl.createBuffer();
@@ -155,7 +155,39 @@ export async function run(canvas, ui = {}) {
   const m = () => metricsFor(bk()); // the active block's metrics
   const size = () => ({ w: Math.floor(innerWidth * dpr), h: Math.floor(innerHeight * dpr) });
   const radius = () => view.balloonRadiusPx(size().w, size().h, cam);
-  const allCells = atlas.cellFor;
+  const allCells = (ch) => atlas.cellFor(ch); // read the CURRENT atlas: it is replaced on a re-raster
+
+  // Re-rasterise the atlas when the glyphs on screen have drifted far enough
+  // from the current texel density. The atlas is built once at startup, but the
+  // camera can magnify a glyph up to LIMITS.camMax; sampling that fixed bitmap
+  // up to ~9x is the aliasing the eye catches when you zoom into small text.
+  // Policy (atlas.js): rasterise so a cell is as wide as the glyph is drawn, so
+  // a texel maps ~1:1 to a pixel. The layout ratio is fixed by the base size, so
+  // a re-raster changes only the texel density -- never the text's shape or line
+  // spacing -- and a re-aim/z/zstep never re-flows the block. Cheap when nothing
+  // moved: one ratio compare, no GL work, so calling it every frame is fine.
+  let maxTexSizeCache = 0;
+  const maxTexSize = () => (maxTexSizeCache ||= gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096);
+  function rescaleAtlas() {
+    const { w, h } = size();
+    const rPx = view.balloonRadiusPx(w, h, cam);
+    // the active block's on-screen advance, in device px (ratio is rad/glyph)
+    const advanceDev = bk().ratio * rPx;
+    let wanted = rasterScaleFor(advanceDev, atlas.unitAdvanceDevicePx);
+    // Keep the whole atlas within the driver's texture limit at this scale: the
+    // atlas grows linearly with the scale, so cap it by the base dimensions.
+    const maxTex = maxTexSize();
+    const baseW = atlas.width / atlas.scale;
+    const baseH = atlas.height / atlas.scale;
+    const cap = Math.min(maxTex / baseW, maxTex / baseH);
+    wanted = Math.min(wanted, cap);
+    if (!shouldRebuild(atlas.scale, wanted)) return;
+    const old = atlas;
+    atlas = buildAtlas(gl, dpr, wanted);
+    // the new texture is now bound (buildAtlas binds it); drop the old one
+    if (old.texture !== atlas.texture) gl.deleteTexture(old.texture);
+    dirty = true; // the uv cells changed: rebuild the block buffers
+  }
 
   // --- input ---------------------------------------------------------------
   // --- keys ----------------------------------------------------------------
@@ -833,6 +865,9 @@ export async function run(canvas, ui = {}) {
         glyphs: text.glyphs(k.text, metricsFor(k), k.origin),
       })),
       view: { ...cam },
+      // the glyph raster: which texel density the atlas was built at, so a test
+      // can assert it re-rasterises when the camera magnifies the glyphs.
+      atlas: { scale: atlas.scale, cellW: atlas.cellW, cellH: atlas.cellH, lineRatio: atlas.lineRatio },
       w,
       h,
       radiusPx: radius(),
@@ -916,6 +951,7 @@ export async function run(canvas, ui = {}) {
     const dt = (now - lastT) / 1000;
     lastT = now;
     view.stepAim(cam, dt); // ease the camera towards its aim (the block's field)
+    rescaleAtlas(); // keep the glyph raster matched to the on-screen size
     const { w, h } = size();
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;

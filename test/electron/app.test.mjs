@@ -522,6 +522,36 @@ test("the size steps are finer once the camera is zoomed in", async () => {
   assert.ok(wheelFrac < 1.1, `but gently (${wheelFrac.toFixed(3)})`);
 });
 
+test("the glyph atlas re-rasterises as you zoom, so text is not magnified", async () => {
+  // The complaint this fixes: zooming in on small text left it aliased, because
+  // the atlas was rasterised once at startup and only the camera uniform changed.
+  // Now the atlas is rebuilt when the on-screen glyph size drifts far enough from
+  // the rasterised one, so a cell stays ~1:1 with the drawn glyph.
+  await reset();
+  await b.type("Wg");
+  await settle();
+  const atRest = await state();
+  // at the reading zoom the atlas is near scale 1, and the cell tracks the glyph
+  assert.ok(near(atRest.atlas.scale, 1, 0.2), `near 1:1 at rest (scale ${atRest.atlas.scale})`);
+  const cellFor = (s) => s.atlas.cellW; // cell width in texels
+  const advanceDev = (s) => s.blocks[0].ratio * s.radiusPx; // on-screen advance, device px
+  assert.ok(Math.abs(cellFor(atRest) - advanceDev(atRest)) / advanceDev(atRest) < 0.5, "cell ~ the drawn glyph at rest");
+  // zoom in hard: the atlas must grow with the glyph, not stay fixed
+  for (let i = 0; i < 15; i++) await b.wheel(-300, { ctrl: true });
+  await frame();
+  const zoomed = await state();
+  assert.ok(zoomed.view.camZoom > atRest.view.camZoom * 3, "we are zoomed in a long way");
+  assert.ok(zoomed.atlas.scale > atRest.atlas.scale * 2, `the atlas scaled up (${zoomed.atlas.scale.toFixed(2)} > ${atRest.atlas.scale})`);
+  // and the texel density still tracks the drawn size, so no big magnification
+  const ratio = cellFor(zoomed) / advanceDev(zoomed);
+  assert.ok(ratio > 0.5 && ratio < 2, `cell stays near the drawn glyph (ratio ${ratio.toFixed(2)})`);
+  // zomming back out returns the atlas towards 1:1, so it is not a one-way ratchet
+  for (let i = 0; i < 30; i++) await b.wheel(+300, { ctrl: true });
+  await frame();
+  const back = await state();
+  assert.ok(back.atlas.scale < zoomed.atlas.scale, `shrinks back down (${back.atlas.scale.toFixed(2)})`);
+});
+
 test("only the active block carries the caret; all blocks are drawn", async () => {
   await reset();
   await b.type("AAA");

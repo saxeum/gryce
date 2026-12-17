@@ -71,3 +71,50 @@ test("the inset is half a texel on every side", () => {
   assert.equal(raw.v0, cy / height + 0.5 / height);
   assert.equal(raw.v1, (cy + p.cellH) / height - 0.5 / height);
 });
+
+// --- re-rasterisation policy -------------------------------------------------
+// The atlas is now built at the size the glyphs are drawn at, and rebuilt when
+// that size drifts. These guard the two pure decisions, so a zoom cannot ship a
+// bitmap sampled far from 1:1 (the aliasing the eye catches on small text).
+import { rasterScaleFor, shouldRebuild, REBUILD_RATIO } from "../src/renderer/atlas.js";
+
+test("rasterScaleFor: an on-screen advance equal to the unit advance is scale 1", () => {
+  assert.equal(rasterScaleFor(10, 10), 1);
+  assert.equal(rasterScaleFor(25, 10), 2.5);
+  assert.equal(rasterScaleFor(5, 10), 0.5);
+});
+
+test("rasterScaleFor: clamps so a tiny or huge balloon stays sane", () => {
+  assert.equal(rasterScaleFor(1e9, 10), 16, "a huge advance is capped");
+  assert.equal(rasterScaleFor(0.0001, 10), 0.35, "a tiny advance is floored");
+  assert.equal(rasterScaleFor(0, 10), 1, "no advance: leave the atlas alone");
+  assert.equal(rasterScaleFor(10, 0), 1, "no unit: leave the atlas alone");
+});
+
+test("rasterScaleFor: a 1:1 target keeps the glyph near texel-per-pixel", () => {
+  // Within the clamp range the wanted cell width tracks the drawn advance 1:1.
+  // (Outside it the floor/ceiling take over, which the previous test pins.)
+  for (const advance of [8, 20, 80, 300]) {
+    const s = rasterScaleFor(advance, 20);
+    const drawnCell = 20 * s; // unit advance * scale
+    assert.ok(Math.abs(drawnCell - advance) < 1e-9, `advance ${advance} -> cell ${drawnCell}`);
+  }
+});
+
+test("shouldRebuild: a small drift is left alone, a real step rebuilds", () => {
+  assert.equal(shouldRebuild(1, 1), false);
+  assert.equal(shouldRebuild(1, 1.05), false, "5% drift: not worth a re-raster");
+  assert.equal(shouldRebuild(1, REBUILD_RATIO * 1.01), true, "past the ratio: rebuild");
+  assert.equal(shouldRebuild(2, 1), true, "halving is more than the ratio");
+});
+
+test("shouldRebuild: the test is symmetric in the two directions", () => {
+  assert.equal(shouldRebuild(1, 2), shouldRebuild(2, 1));
+  assert.equal(shouldRebuild(1, 1.1), shouldRebuild(1.1, 1));
+});
+
+test("shouldRebuild: a missing or non-positive scale always rebuilds", () => {
+  assert.equal(shouldRebuild(0, 1), true);
+  assert.equal(shouldRebuild(1, 0), true);
+  assert.equal(shouldRebuild(NaN, 1), true);
+});
