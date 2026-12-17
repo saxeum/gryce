@@ -161,6 +161,23 @@ export function rotateByPixels(view, dx, dy, radiusPx) {
 // move ~16%) while the wheel still crosses the range in a couple of dozen
 // turns. It is a smooth function of camZoom alone, so opposite steps still
 // cancel while the zoom stands still.
+// A font step must keep the text's on-screen size. The text's apparent size is
+// proportional to ratio * camZoom (a glyph is `ratio` degrees of sphere, and the
+// camera draws the sphere at camZoom), so to hold it while the font scales we
+// scale the camera by the inverse: the new zoom is camZoom * oldRatio / newRatio.
+// This is "proportional" compensation (docs/keymap-proposal.md §4a): it keeps a
+// manual zoom, and reduces to the comfort zoom in the common case, since the app
+// opens at comfortZoom(ratio) and nothing else moves the camera.
+//
+// The scale is exact (not damped) so the size really is held; the *step* it
+// accompanies is damped (view.stepDamp), which is what decides how far the font
+// moves per press. Clamped to the camera limits: at an extreme the font can
+// outrun the zoom and the text does change size, which is the honest thing.
+export function compensateFont(camZoom, oldRatio, newRatio) {
+  if (!oldRatio || !newRatio) return camZoom;
+  return clamp((camZoom * oldRatio) / newRatio, LIMITS.camMin, LIMITS.camMax);
+}
+
 export function stepDamp(camZoom) {
   return Math.min(1, Math.sqrt(START_ZOOM / camZoom));
 }

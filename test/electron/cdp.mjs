@@ -47,6 +47,21 @@ export async function launch({ port = 9333 } = {}) {
       await send("Page.navigate", { url });
       await loaded;
     },
+    // Wait until the app has booted far enough that it will accept input: the
+    // renderer publishes gryceState and installs its keydown listener in run().
+    // Sampling gryceState alone can still beat the listener, so also require the
+    // synchronous key generation counter to exist -- gryce sets it at startup.
+    async ready() {
+      for (let i = 0; i < 400; i++) {
+        const r = await send("Runtime.evaluate", {
+          expression: "typeof gryceState !== 'undefined' && typeof globalThis.gryceGen !== 'undefined'",
+          returnByValue: true,
+        });
+        if (r.result?.result?.value === true) return;
+        await new Promise((r2) => setTimeout(r2, 5));
+      }
+      throw new Error("app never became ready");
+    },
     async eval(expression) {
       const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
       if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.text);
@@ -95,6 +110,10 @@ export async function launch({ port = 9333 } = {}) {
       const code = named ? named.code : key === " " ? "Space" : key;
       const vk = named ? named.vk : key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0;
       const text = key.length === 1 && !ctrl ? key : undefined;
+      // Sample the app's synchronous key counter BEFORE dispatching, so the wait
+      // below can tell "this key" apart from an already-resolved previous one.
+      const g0r = await send("Runtime.evaluate", { expression: "globalThis.gryceGen || 0", returnByValue: true });
+      const g0 = g0r.result?.result?.value || 0;
       await send("Input.dispatchKeyEvent", {
         type: text ? "keyDown" : "rawKeyDown",
         key,
@@ -105,41 +124,76 @@ export async function launch({ port = 9333 } = {}) {
         unmodifiedText: text,
         modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0),
       });
+      // Keys now go out to Neovim and the state comes back asynchronously, so
+      // wait for the app's in-flight round-trip before the caller reads state.
+      // CDP's dispatch resolves before the page's keydown listener has run, so
+      // first wait for the handler to fire (a synchronous generation counter it
+      // bumps in the listener), THEN await the round-trip. Without the counter we
+      // could await an already-resolved *previous* round-trip and read stale
+      // state. No-op when the app has no bridge (the fallback keymap).
+      // Wait until the app has handled THIS key (its handler bumps gryceGen
+      // synchronously) and finished the resulting Neovim round-trip. The handler
+      // normally runs during the dispatch, so the counter has already moved; the
+      // loop is the safety net for the case where it has not.
+      await send("Runtime.evaluate", {
+        expression: `(async () => {
+          for (let i = 0; i < 250 && (globalThis.gryceGen || 0) === ${g0}; i++) {
+            await new Promise((r) => setTimeout(r, 1));
+          }
+          await Promise.resolve(globalThis.gryceIdle);
+        })()`,
+        awaitPromise: true,
+        returnByValue: true,
+      });
     },
     async type(s, opts) {
       for (const ch of s) await this.key(ch, opts);
     },
-    async wheel(deltaY, { ctrl = false } = {}) {
+    // A gryce command: press the prefix, then the command key. Reads at the
+    // command level ("next block") rather than the old chord, so the suite
+    // follows the map in docs/keymap-proposal.md.
+    async gryce(cmd) {
+      await this.key("b", { ctrl: true });
+      if (cmd.length === 1) await this.key(cmd);
+      else await this.key(cmd); // named keys (e.g. ArrowLeft) go through too
+    },
+    // modifiers: 1 alt, 2 ctrl, 4 meta, 8 shift (Electron's bitmask)
+    async wheel(deltaY, { ctrl = false, shift = false, alt = false } = {}) {
       await send("Input.dispatchMouseEvent", {
         type: "mouseWheel",
         x: 10,
         y: 10,
         deltaX: 0,
         deltaY,
-        modifiers: ctrl ? 2 : 0,
+        modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0) | (alt ? 1 : 0),
       });
     },
-    async drag(x0, y0, x1, y1, steps = 5) {
-      await send("Input.dispatchMouseEvent", { type: "mousePressed", x: x0, y: y0, button: "left", clickCount: 1 });
+    async drag(x0, y0, x1, y1, steps = 5, { ctrl = false, shift = false, alt = false } = {}) {
+      // modifiers: 1 alt, 2 ctrl, 4 meta, 8 shift (Electron's bitmask) -- shift
+      // is what hands the drag to Neovim (keymap-proposal §4), so a test must be
+      // able to hold it, exactly as click()/dblclick() already allow.
+      const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0) | (alt ? 1 : 0);
+      await send("Input.dispatchMouseEvent", { type: "mousePressed", x: x0, y: y0, button: "left", clickCount: 1, modifiers });
       for (let i = 1; i <= steps; i++) {
         await send("Input.dispatchMouseEvent", {
           type: "mouseMoved",
           x: x0 + ((x1 - x0) * i) / steps,
           y: y0 + ((y1 - y0) * i) / steps,
           button: "left",
+          modifiers,
         });
       }
-      await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x1, y: y1, button: "left", clickCount: 1 });
+      await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x1, y: y1, button: "left", clickCount: 1, modifiers });
     },
-    async click(x, y, { ctrl = false } = {}) {
-      const modifiers = ctrl ? 2 : 0;
+    async click(x, y, { ctrl = false, shift = false } = {}) {
+      const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0);
       await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1, modifiers });
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1, modifiers });
     },
     // a double click, as the browser would synthesise it: two press/release
     // pairs with a rising clickCount, which is what fires the dblclick event
-    async dblclick(x, y, { ctrl = false } = {}) {
-      const modifiers = ctrl ? 2 : 0;
+    async dblclick(x, y, { ctrl = false, shift = false } = {}) {
+      const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0);
       for (const n of [1, 2]) {
         await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: n, modifiers });
         await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: n, modifiers });

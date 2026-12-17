@@ -1,0 +1,180 @@
+/* bridge.js - the Neovim-shaped API the main process exposes, on top of a raw
+ * RPC client. This is where the two conversions live that the whole milestone
+ * exists to prove:
+ *
+ *   - read  (sync): buffer text + cursor + mode out of Neovim
+ *   - write (caret): a screen-derived (line, col) pushed back with set_cursor
+ *   - byte <-> code unit: Neovim counts BYTES; text.js indexes UTF-16 code
+ *     units. Get this wrong and the caret drifts by one for every multibyte
+ *     glyph to its left ("héllo☃" is 9 bytes but 6 glyphs).
+ *
+ * One Neovim buffer per gryce block (plan §4, fork A). Milestone 1 uses a
+ * single buffer; the id is threaded through so multi-block slots in later.
+ */
+const enc = new TextEncoder();
+
+// UTF-16 code-unit index within `line` -> Neovim byte column.
+export function codeUnitToByte(line, cu) {
+  return enc.encode(line.slice(0, cu)).length;
+}
+
+// Neovim byte column -> UTF-16 code-unit index within `line`. Walk code points
+// until the byte budget is spent, so a surrogate pair is never split.
+export function byteToCodeUnit(line, byte) {
+  let b = 0;
+  let cu = 0;
+  for (const cp of line) {
+    const n = enc.encode(cp).length;
+    if (b + n > byte) break;
+    b += n;
+    cu += cp.length; // 1 for BMP, 2 for a surrogate pair
+  }
+  return cu;
+}
+
+/* Wrap a raw client into the buffer-level API the IPC surface needs. `open`
+ * attaches a buffer and returns a small handle; the handle's methods are what
+ * preload.cjs exposes. */
+export function createBridge(client, { buf = 0 } = {}) {
+  const listeners = new Set();
+  let attached = false;
+
+  // Drive sync from the change notification, never from the nvim_input call
+  // (spike #6): input is processed asynchronously, so a read right after races
+  // it. We attach for events and let callers wait on `settled()`.
+  client.onNotify("nvim_buf_lines_event", () => {
+    for (const fn of listeners) fn();
+  });
+
+  // The one method Neovim answers even mid-command. A normal-mode prefix key
+  // (`g`, `f`, `r`, `"`, `[`, `]`, `z`, `<C-w>`, `m`, ...) leaves the editor
+  // OPERATOR-PENDING: nvim_get_mode reports `blocking: true` and Neovim DEFERS
+  // every other RPC method until the command finishes. Issuing a deferred call
+  // then wedges the pipe -- the request is never answered, because the pending
+  // command needs more input to complete (spike #6's "readback races the input"
+  // was the same wall). So we always ask nvim_get_mode first and treat a
+  // blocking editor as "no state read yet" rather than deadlocking on it; the
+  // next keystroke completes the command and unblocks.
+  async function editorMode() {
+    const m = await client.request("nvim_get_mode");
+    return { mode: m.mode, blocking: !!m.blocking };
+  }
+
+  // changedtick advances on any edit but not on a caret-only move; used to tell
+  // "did my input change the text" without a full compare. Deferred while the
+  // editor is operator-pending, so callers must gate on editorMode first.
+  function changedtick() {
+    return client.request("nvim_buf_get_changedtick", buf);
+  }
+
+  // Wait until the buffer settles: an edit raises the changedtick, a pure motion
+  // (h/l, w) leaves it flat. An operator-pending prefix (`g`) blocks the editor,
+  // where changedtick itself is deferred -- so ask the mode first and return at
+  // once, never deadlocking on a call Neovim will not answer until more input.
+  async function settled(afterTick) {
+    for (let i = 0; i < 40; i++) {
+      const em = await editorMode();
+      if (em.blocking) return; // a prefix key is waiting for more input
+      if ((await changedtick()) !== afterTick) return;
+      if (i >= 3) return; // a motion with no edit: the tick stays flat
+      await new Promise((r) => setTimeout(r, 1));
+    }
+  }
+
+  async function attach() {
+    if (attached) return;
+    await client.request("nvim_buf_attach", buf, false, {});
+    attached = true;
+  }
+
+  // read Neovim -> gryce, in gryce's own units (text line = "buffer text up to row").
+  async function sync() {
+    // Ask the mode FIRST: if a prefix key left the editor operator-pending, the
+    // text/cursor calls below would never be answered. Report the mode alone and
+    // let the caller keep the text it already has -- the next key completes the
+    // command and the following sync reads it.
+    const em = await editorMode();
+    if (em.blocking) return { blocking: true, mode: em.mode, modeName: em.mode };
+    const [lines, cur] = await Promise.all([
+      client.request("nvim_buf_get_lines", buf, 0, -1, false),
+      client.request("nvim_win_get_cursor", 0),
+    ]);
+    const [row, col] = cur; // row 1-based, col a BYTE offset into that line
+    const text = lines.join("\n");
+    const line = lines[row - 1] ?? "";
+    const cu = byteToCodeUnit(line, col);
+    let caret = 0;
+    for (let i = 0; i < row - 1; i++) caret += lines[i].length + 1;
+    caret += cu;
+    return { text, caret, row, byteCol: col, mode: em.mode, modeName: em.mode, blocking: false };
+  }
+
+  // write gryce -> Neovim: a (line, codeUnitCol) pushed as a byte column.
+  async function caret(line0, cuCol) {
+    const em = await editorMode();
+    if (em.blocking) return { blocking: true, mode: em.mode }; // cannot read/edit now
+    const [line] = await client.request("nvim_buf_get_lines", buf, line0, line0 + 1, false);
+    const col = codeUnitToByte(line ?? "", cuCol);
+    await client.request("nvim_win_set_cursor", 0, [line0 + 1, col]);
+    return { line: line0 + 1, byteCol: col };
+  }
+
+  async function input(keys) {
+    await client.request("nvim_input", keys);
+  }
+
+  // The whole key round-trip in one call: send the keys, wait for the edit to
+  // land, and read the fresh state. This is the ONE place that talks to Neovim
+  // per keystroke, and it is deliberately mode-aware -- snapshotting the tick
+  // before, then bailing to a mode-only result if the key left the editor
+  // operator-pending (see editorMode). Doing this in the main process means the
+  // renderer never has to issue a changedtick/sync that could defer.
+  async function press(keys) {
+    // A tick snapshot is itself deferred while blocking, so only take one when
+    // the editor is free; if it is already blocking, the mode result is enough.
+    const em = await editorMode();
+    const before = em.blocking ? 0 : await changedtick();
+    await input(keys);
+    if (!em.blocking) await settled(before);
+    return sync();
+  }
+
+  // Drive Neovim's pointer over the buffer: a press/drag/release in visual mode,
+  // a wheel to scroll. `nvim_input_mouse` operates on the grid WITHOUT a
+  // ui_attach (spike, keymap-proposal §2): grid 0 (row, col) is the buffer cell
+  // 1:1, so no window/gutter offset is needed. `col` is a BYTE column; callers
+  // pass a code-unit caret and we convert, so the two never disagree on a
+  // multibyte line. The method is hidden (absent from nvim_get_api_info), so it
+  // is called by name and pinned by a test.
+  async function mouse(action, line0, cuCol, { button = "left", mod = "" } = {}) {
+    const em = await editorMode();
+    if (em.blocking) return { blocking: true, mode: em.mode };
+    const [line] = await client.request("nvim_buf_get_lines", buf, line0, line0 + 1, false);
+    const col = codeUnitToByte(line ?? "", cuCol);
+    await client.request("nvim_input_mouse", button, action, mod, 0, line0, col);
+    return { line: line0 + 1, byteCol: col };
+  }
+
+  // Replace the whole buffer (a load, or a fresh block's initial text).
+  async function setLines(arr) {
+    const em = await editorMode();
+    if (em.blocking) return { blocking: true, mode: em.mode };
+    await client.request("nvim_buf_set_lines", buf, 0, -1, false, arr);
+  }
+
+
+  return {
+    attach,
+    sync,
+    caret,
+    input,
+    press,
+    mouse,
+    setLines,
+    changedtick,
+    settled,
+    onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+    get bufferId() { return buf; },
+    client,
+  };
+}
