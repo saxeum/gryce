@@ -69,6 +69,7 @@ import * as commands from "./commands.js";
 import * as files from "./files.js";
 import * as polarClip from "./polarClip.js";
 import * as inputlog from "./inputlog.js";
+import { textColour, backgroundColour } from "./gridcolour.js";
 import { screenToLonLat, isVisible, formatAngle } from "./sphere.js";
 
 const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
@@ -88,6 +89,11 @@ export async function run(canvas, ui = {}) {
   // embedded Neovim and this is how keys go out and state comes back. Absent in
   // a plain browser run, where gryce falls back to its own (old) keymap.
   const nv = globalThis.gryceNvim || null;
+  // The grid bridge: Neovim as a UI (docs/grid-mode.md). When present, the active
+  // block is drawn from Neovim's grid cells -- with Neovim's own colours and its
+  // selection -- rather than from the block's text. Absent in a browser run, or
+  // before the attach resolves, and then the text path below draws as before.
+  const ngrid = globalThis.gryceGrid || null;
 
   // --- the input log: one record per key and pointer event, per session -----
   // gryceState shows the RESULT of an input, not the input itself, so "I pressed
@@ -152,10 +158,13 @@ export async function run(canvas, ui = {}) {
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
   gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  const VSTRIDE = geometry.STRIDE * 4; // bytes per vertex: 8 floats
   gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, VSTRIDE, 0); // aLonLat
   gl.enableVertexAttribArray(1);
-  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, VSTRIDE, 8); // aUV
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 4, gl.FLOAT, false, VSTRIDE, 16); // aTint
   gl.bindVertexArray(null);
 
   gl.useProgram(prog);
@@ -220,6 +229,48 @@ export async function run(canvas, ui = {}) {
   const size = () => ({ w: Math.floor(innerWidth * dpr), h: Math.floor(innerHeight * dpr) });
   const radius = () => view.balloonRadiusPx(size().w, size().h, cam);
   const allCells = (ch) => atlas.cellFor(ch); // read the CURRENT atlas: it is replaced on a re-raster
+
+  // --- the grid (Neovim's screen) ------------------------------------------
+  // The last cells Neovim pushed, plus the defaults and cursor that go with
+  // them. `null` until the first fetch resolves; while null the active block is
+  // drawn from its own text, so a slow attach is not a blank canvas.
+  let grid = null; // { cells, cursor, defaults }
+  let gridBusy = false; // a fetch is in flight
+  let gridAgain = null; // lines to re-fetch with once it lands (coalesced)
+
+  // Pull the grid for a buffer. The main process sizes the grid to the lines,
+  // redraws, and returns the cells -- one round-trip, and the redraw! it sends
+  // is a flush, so the cells are whole when this resolves (measured: no sleep
+  // needed). Colours are resolved here, where geometry lives.
+  //
+  // A keypress can arrive mid-fetch; rather than drop it (which would leave the
+  // screen one edit stale), remember the latest `lines` and run once more when
+  // the current fetch lands. So at most one extra round-trip per burst.
+  async function fetchGrid(lines) {
+    if (!ngrid) return;
+    if (gridBusy) { gridAgain = lines; return; }
+    gridBusy = true;
+    try {
+      let want = lines;
+      do {
+        gridAgain = null;
+        const r = want ? await ngrid.fit(want) : await ngrid.read();
+        if (r && r.ok && Array.isArray(r.cells)) {
+          grid = {
+            cells: r.cells,
+            cursor: r.cursor,
+            defaults: r.defaultColors || {},
+            mode: r.mode,
+            t: performance.now(),
+          };
+          dirty = true;
+        }
+        want = gridAgain;
+      } while (want !== null);
+    } finally {
+      gridBusy = false;
+    }
+  }
 
   // Re-rasterise the atlas when the glyphs on screen have drifted far enough
   // from the current texel density. The atlas is built once at startup, but the
@@ -521,6 +572,11 @@ export async function run(canvas, ui = {}) {
     if (typeof st.modified === "boolean") b.dirty = st.modified;
     keys.mode = gryceMode(nvimMode);
     dirty = true;
+    // Refresh the grid from the same buffer text, so the surface draws what
+    // Neovim just showed. `fit` with the lines sizes the grid to them; the
+    // session skips the resize when the size has not changed, so this is cheap
+    // on a keystroke that does not grow the buffer.
+    fetchGrid(b.text.split("\n"));
   }
 
   // Make Neovim's single buffer match the active block: replace its text, then
@@ -1153,6 +1209,20 @@ export async function run(canvas, ui = {}) {
   // --- render --------------------------------------------------------------
   let carryKey = "";
   let blockBufs = []; // one vertex buffer per block
+  let cellBuf = new Float32Array(0); // the active block drawn from the grid
+  let cellBgBuf = new Float32Array(0); // its highlight backgrounds (a selection)
+  let cellBufKey = "";
+
+  // The colour a grid cell's glyph is drawn in, and the colour drawn behind it.
+  // Bound to the current grid's defaults; a cell with no colour of its own takes
+  // the surface's text colour, so plain text looks as it did before.
+  function gridColourFns() {
+    const defaults = (grid && grid.defaults) || {};
+    return {
+      fg: (cell) => textColour(cell, defaults, COLOR_TEXT),
+      bg: (cell) => backgroundColour(cell, defaults),
+    };
+  }
   let lastT = performance.now();
 
   // build the vertex buffer for the clipboard cap: each polar glyph becomes a
@@ -1173,7 +1243,7 @@ export async function run(canvas, ui = {}) {
     gl.uniform1f(U.Fade, fade);
     gl.uniform4fv(U.Color, colour);
     gl.bufferData(gl.ARRAY_BUFFER, buf, gl.DYNAMIC_DRAW);
-    gl.drawArrays(gl.TRIANGLES, 0, buf.length / 4);
+    gl.drawArrays(gl.TRIANGLES, 0, buf.length / geometry.STRIDE);
   }
 
   function render() {
@@ -1205,7 +1275,7 @@ export async function run(canvas, ui = {}) {
       gl.uniform1f(U.Solid, 1);
       gl.uniform1f(U.Fade, 1);
       gl.uniform4fv(U.Color, COLOR_GRID);
-      gl.drawArrays(gl.TRIANGLES, 0, gridBuf.length / 4);
+      gl.drawArrays(gl.TRIANGLES, 0, gridBuf.length / geometry.STRIDE);
     }
 
     // rebuild the block buffers when any text, origin or the ratio changed
@@ -1215,9 +1285,29 @@ export async function run(canvas, ui = {}) {
       carryKey = key;
       dirty = false;
     }
-    // every block is drawn; the one being edited is bright, the rest dim
+    // the active block, if Neovim's grid is available, is drawn from the grid --
+    // per-cell colour, and the selection as highlight backgrounds. An inactive
+    // block is frozen text (Neovim is not showing it), so it stays on the text
+    // path, dim. A block whose text the atlas cannot fully draw still falls back
+    // to the text path, so a glyph the grid would skip is not lost.
+    const useGrid = grid && buffers.count(bufs) >= 1 && !nvimBuftype;
+    const active = bufs.active;
     bufs.blocks.forEach((b, i) => {
-      draw(blockBufs[i], { colour: i === bufs.active ? COLOR_TEXT : COLOR_TEXT_DIM, solid: 0, fade: 1 });
+      const isActive = i === active;
+      if (isActive && useGrid && grid.cells.length) {
+        const ck = `${key}|${grid.t}|${b.origin.lon},${b.origin.lat}`;
+        if (ck !== cellBufKey) {
+          const { fg, bg } = gridColourFns();
+          const origin = b.origin;
+          cellBgBuf = geometry.gridBackgrounds(grid.cells, metricsFor(b), origin, bg, grid.defaults.bg);
+          cellBuf = geometry.gridBuffer(grid.cells, metricsFor(b), allCells, origin, fg);
+          cellBufKey = ck;
+        }
+        if (cellBgBuf.length) draw(cellBgBuf, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
+        if (cellBuf.length) draw(cellBuf, { colour: [1, 1, 1, 1], solid: 0, fade: 1 });
+        return;
+      }
+      draw(blockBufs[i], { colour: isActive ? COLOR_TEXT : COLOR_TEXT_DIM, solid: 0, fade: 1 });
     });
 
     // the clipboard cap, if shown: the yanked text wound around the north pole
@@ -1258,6 +1348,15 @@ export async function run(canvas, ui = {}) {
     queue(async () => {
       const r = await nv.open(bk().text.split("\n"));
       if (r && r.ok) { applyNvimState(r); dirty = true; hud(); }
+    });
+  }
+  // Attach the grid (Neovim as a UI) once, so the active block can be drawn from
+  // Neovim's cells. Independent of the bridge: if it fails, the text path stays
+  // and the app is exactly as it was before grid mode.
+  if (ngrid) {
+    queue(async () => {
+      const r = await ngrid.attach();
+      if (r && r.ok) fetchGrid(bk().text.split("\n"));
     });
   }
 

@@ -1,35 +1,107 @@
 /* geometry.js - turn the pure model into vertex buffers. Pure functions:
- * given the model, return Float32Arrays of interleaved (lon, lat, u, v).
+ * given the model, return Float32Arrays of interleaved
+ * (lon, lat, u, v, r, g, b, a).
+ *
+ * Colour is per-vertex. It is the one attribute the grid needs and the model
+ * does not have: Neovim's grid carries an hl id per cell (docs/grid-mode.md §3),
+ * so a glyph is not one colour but its own. Every builder takes an optional
+ * rgba (default white, [1,1,1,1]); the shader multiplies it by the draw's
+ * uniform uColor, so a caller that wants one flat colour passes white vertices
+ * and sets uColor, exactly as before.
  */
-
 import { glyphs } from "./text.js";
+
+export const STRIDE = 8; // floats per vertex: lon, lat, u, v, r, g, b, a
+export const WHITE = [1, 1, 1, 1];
 
 // One textured quad, given its top-left (lon, lat) and its angular size. `lat`
 // decreases downwards, so the cell's top edge sits at `lat`. uv comes from the
 // atlas cell; the atlas already has its top row at v=0, so no flip.
-export function glyphQuad(lon, lat, w, h, cell) {
+export function glyphQuad(lon, lat, w, h, cell, rgba = WHITE) {
   const { u0, v0, u1, v1 } = cell;
-  const a = [lon, lat, u0, v0];
-  const b = [lon + w, lat, u1, v0];
-  const c = [lon, lat - h, u0, v1];
-  const d = [lon + w, lat - h, u1, v1];
-  return new Float32Array([...a, ...c, ...b, ...b, ...c, ...d]);
+  const [r, g, b, a] = rgba;
+  const tl = [lon, lat, u0, v0, r, g, b, a];
+  const tr = [lon + w, lat, u1, v0, r, g, b, a];
+  const bl = [lon, lat - h, u0, v1, r, g, b, a];
+  const br = [lon + w, lat - h, u1, v1, r, g, b, a];
+  return new Float32Array([...tl, ...bl, ...tr, ...tr, ...bl, ...br]);
 }
 
 // A solid quad (no texture), from four (lon, lat) corners.
-export function solidQuad(p0, p1, p2, p3) {
-  const a = [p0[0], p0[1], 0, 0];
-  const b = [p1[0], p1[1], 1, 0];
-  const c = [p2[0], p2[1], 0, 1];
-  const d = [p3[0], p3[1], 1, 1];
-  return new Float32Array([...a, ...c, ...b, ...b, ...c, ...d]);
+export function solidQuad(p0, p1, p2, p3, rgba = WHITE) {
+  const [r, g, b, a] = rgba;
+  const v = ([x, y]) => [x, y, 0, 0, r, g, b, a];
+  return new Float32Array([...v(p0), ...v(p2), ...v(p1), ...v(p1), ...v(p2), ...v(p3)]);
 }
 
 // The text as one vertex buffer. `cellFor(ch)` returns an atlas cell; `origin`
 // is where line 0 sits on the balloon.
-export function textBuffer(text, m, cellFor, origin) {
-  const quads = glyphs(text, m, origin).map((g) => glyphQuad(g.lon, g.lat, m.advance, m.lineH, cellFor(g.ch)));
+export function textBuffer(text, m, cellFor, origin, rgba = WHITE) {
+  const quads = glyphs(text, m, origin).map((g) => glyphQuad(g.lon, g.lat, m.advance, m.lineH, cellFor(g.ch), rgba));
   return concat(quads);
+}
+
+// A block painted from Neovim's GRID rather than from its own text. `cells` is
+// rows of cells (src/main/grid.js: { ch, hl, ... } or null for blank); `colour(h)`
+// maps an hl id to an rgba. This is how the surface shows Neovim's text and its
+// highlighting: (row, col) is a glyph slot on the balloon exactly as
+// text.js maps (line, col), because the grid is sized to the buffer and does not
+// wrap (docs/grid-mode.md §3) -- so col is the glyph's longitude offset, row its
+// latitude. Cells the atlas cannot draw (a tab, a wide char's trailing space)
+// are skipped; the advance is still consumed, so columns stay aligned.
+export function gridBuffer(cells, m, cellFor, origin, colour = () => WHITE) {
+  const quads = [];
+  for (let row = 0; row < cells.length; row++) {
+    const line = cells[row];
+    if (!line) continue;
+    for (let col = 0; col < line.length; col++) {
+      const cell = line[col];
+      if (!cell || !cell.ch) continue; // blank, or a double-width continuation
+      const cellUV = cellFor(cell.ch);
+      if (!cellUV) continue; // not in the atlas (a tab, a control char)
+      const lon = origin.lon + col * m.advance;
+      const lat = origin.lat - row * m.lineH;
+      quads.push(glyphQuad(lon, lat, m.advance, m.lineH, cellUV, colour(cell)));
+    }
+  }
+  return concat(quads);
+}
+
+// The solid quads BEHIND grid glyphs: one per cell whose highlight has a
+// background other than the editor's default. That is what makes a selection
+// visible -- Neovim's Visual highlight is a background -- and any other
+// background highlight (a search hit, a diff line) with it.
+export function gridBackgrounds(cells, m, origin, colour = () => null, defaultBg = null) {
+  const quads = [];
+  for (let row = 0; row < cells.length; row++) {
+    const line = cells[row];
+    if (!line) continue;
+    for (let col = 0; col < line.length; col++) {
+      const cell = line[col];
+      if (!cell) continue;
+      const bg = cell.background;
+      if (bg === undefined || bg === null || bg === defaultBg) continue;
+      const rgba = colour(cell);
+      if (!rgba) continue;
+      const lon = origin.lon + col * m.advance;
+      const lat = origin.lat - row * m.lineH;
+      quads.push(solidQuad(
+        [lon, lat],
+        [lon + m.advance, lat],
+        [lon, lat - m.lineH],
+        [lon + m.advance, lat - m.lineH],
+        rgba,
+      ));
+    }
+  }
+  return concat(quads);
+}
+
+// A Neovim colour is a 24-bit int; the shader wants 0..1 floats. Returns null for
+// "no colour" (undefined), so a caller can fall back to the default.
+export function rgbaFromInt(n, alpha = 1) {
+  if (typeof n !== "number" || !Number.isFinite(n)) return null;
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, alpha];
 }
 
 // Every text block in one buffer: the active block draws in the text colour,
@@ -40,7 +112,7 @@ export function textBuffers(blocks, m, cellFor) {
 }
 
 // A thin quad between two (lon, lat) points; `half` is the half-width in radians.
-export function rung(lonA, latA, lonB, latB, half) {
+export function rung(lonA, latA, lonB, latB, half, rgba = WHITE) {
   const dx = lonB - lonA;
   const dy = latB - latA;
   const len = Math.hypot(dx, dy) || 1;
@@ -51,31 +123,34 @@ export function rung(lonA, latA, lonB, latB, half) {
     [lonA + nx, latA + ny],
     [lonB - nx, latB - ny],
     [lonB + nx, latB + ny],
+    rgba,
   );
 }
 
 // The graticule: latitude circles and meridians every `stepDeg` degrees, as
 // hairline strips. `halfRad` sets the line width.
-export function graticule({ stepDeg = 15, halfRad = 0.0012, seg = 180 } = {}) {
+export function graticule({ stepDeg = 15, halfRad = 0.0012, seg = 180, rgba = WHITE } = {}) {
   const strips = [];
   const s = (stepDeg * Math.PI) / 180;
   for (let latD = -90 + stepDeg; latD <= 90 - stepDeg; latD += stepDeg) {
     const lat = (latD * Math.PI) / 180;
     for (let i = 0; i < seg; i++) {
-      strips.push(rung(-Math.PI + (2 * Math.PI * i) / seg, lat, -Math.PI + (2 * Math.PI * (i + 1)) / seg, lat, halfRad));
+      strips.push(rung(-Math.PI + (2 * Math.PI * i) / seg, lat, -Math.PI + (2 * Math.PI * (i + 1)) / seg, lat, halfRad, rgba));
     }
   }
   for (let lonD = -180; lonD < 180; lonD += stepDeg) {
     const lon = (lonD * Math.PI) / 180;
     for (let i = 0; i < seg; i++) {
-      strips.push(rung(lon, -Math.PI / 2 + (Math.PI * i) / seg, lon, -Math.PI / 2 + (Math.PI * (i + 1)) / seg, halfRad));
+      strips.push(rung(lon, -Math.PI / 2 + (Math.PI * i) / seg, lon, -Math.PI / 2 + (Math.PI * (i + 1)) / seg, halfRad, rgba));
     }
   }
   return concat(strips);
 }
 
+// A flat sequence of quads. Each quad is 6 vertices of STRIDE floats, so the
+// output grows in step with the input.
 export function concat(quads) {
-  const out = new Float32Array(quads.length * 24);
+  const out = new Float32Array(quads.length * 6 * STRIDE);
   let o = 0;
   for (const q of quads) {
     out.set(q, o);

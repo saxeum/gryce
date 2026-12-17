@@ -7,12 +7,14 @@
 
 in vec2 aLonLat;   // (longitude, latitude), radians
 in vec2 aUV;       // atlas uv; line vertices point at a solid white cell
+in vec4 aTint;     // per-vertex colour; the grid's per-cell highlight
 uniform float uLon0;
 uniform float uLat0;
 uniform float uRadius;   // balloon size: screen px per radian at zoom 1
 uniform float uZoom;
 uniform vec2 uRes;
 out vec2 vUV;
+out vec4 vTint;
 out float vNz;     // view-space depth: > 0 is the front hemisphere
 
 void main() {
@@ -29,5 +31,6 @@ void main() {
   vec2 screen = (uZoom * uRadius) * P.xy;   // orthographic projection
   gl_Position = vec4(screen * 2.0 / uRes, 0.0, 1.0);
   vUV = aUV;
+  vTint = aTint;
   vNz = P.z;
 }

@@ -5,7 +5,7 @@ import * as g from "../src/renderer/geometry.js";
 import { metrics } from "../src/renderer/text.js";
 
 const cell = { u0: 0, v0: 0, u1: 1, v1: 1 };
-const stride = 4; // floats per vertex: lon, lat, u, v
+const stride = g.STRIDE; // floats per vertex: lon, lat, u, v, r, g, b, a
 // buffers are Float32Array: compare with a float32-sized tolerance
 const EPS = 1e-6;
 const near = (a, b) => Math.abs(a - b) < EPS;
@@ -85,4 +85,71 @@ test("concat packs quads with no gaps", () => {
   const c = g.concat([a, b]);
   assert.equal(c.length, a.length + b.length);
   assert.deepEqual([...c.slice(0, a.length)], [...a]);
+});
+
+test("per-vertex colour: default is white, and a tint is carried on all 6 verts", () => {
+  const white = g.glyphQuad(0, 0, 1, 1, cell);
+  for (let i = 4; i < white.length; i += stride) {
+    assert.deepEqual([white[i], white[i + 1], white[i + 2], white[i + 3]], g.WHITE);
+  }
+  const tinted = g.glyphQuad(0, 0, 1, 1, cell, [1, 0, 0.5, 1]);
+  for (let i = 4; i < tinted.length; i += stride) {
+    assert.ok(near(tinted[i], 1) && near(tinted[i + 1], 0) && near(tinted[i + 2], 0.5));
+  }
+});
+
+test("gridBuffer lays cells out as (row, col) glyph slots", () => {
+  const m = metrics(0.05, 1.5);
+  const cells = [
+    [{ ch: "a", hl: 0 }, { ch: "b", hl: 0 }],
+    [{ ch: "c", hl: 0 }, null],
+  ];
+  const buf = g.gridBuffer(cells, m, () => cell, { lon: 0, lat: 0 });
+  assert.equal(buf.length, 3 * 6 * stride, "3 non-blank cells draw");
+  const v = verts(buf);
+  // the first vertex of each quad: quad 0 'a', quad 1 'b', quad 2 'c'
+  const topLeft = [v[0], v[6], v[12]];
+  // 'b' is one advance right of 'a'; 'c' is one line height below 'a'
+  assert.ok(near(topLeft[1][0] - topLeft[0][0], m.advance), "col 1 is one advance along");
+  assert.ok(near(topLeft[2][1], -m.lineH), "row 1 is one line height below");
+});
+
+test("gridBuffer maps each cell's hl to a colour", () => {
+  const m = metrics(0.05, 1.5);
+  const colours = { 1: [1, 0, 0, 1], 2: [0, 1, 0, 1] };
+  const cells = [[{ ch: "x", hl: 1 }, { ch: "y", hl: 2 }]];
+  const buf = g.gridBuffer(cells, m, () => cell, { lon: 0, lat: 0 }, (cell) => colours[cell.hl] || g.WHITE);
+  const v = verts(buf);
+  const vc = (i) => { const o = i * stride; return [buf[o + 4], buf[o + 5], buf[o + 6]]; };
+  assert.deepEqual(vc(0), [1, 0, 0], "the first cell takes hl 1's red");
+  assert.deepEqual(vc(6), [0, 1, 0], "the second takes hl 2's green");
+});
+
+test("gridBuffer skips cells the atlas cannot draw but keeps columns aligned", () => {
+  const m = metrics(0.05, 1.5);
+  // a tab the atlas lacks, then 'z': the tab still consumes a column
+  const cells = [[{ ch: "\t", hl: 0 }, { ch: "z", hl: 0 }]];
+  const buf = g.gridBuffer(cells, m, (ch) => (ch === "\t" ? null : cell), { lon: 0, lat: 0 });
+  assert.equal(buf.length, 6 * stride, "only 'z' draws");
+  assert.ok(near(buf[0], m.advance), "'z' sits at col 1, not col 0");
+});
+
+test("rgbaFromInt unpacks a Neovim 24-bit colour", () => {
+  assert.deepEqual(g.rgbaFromInt(0xff0000), [1, 0, 0, 1]);
+  assert.deepEqual(g.rgbaFromInt(0x00ff00), [0, 1, 0, 1]);
+  const c = g.rgbaFromInt(10198692); // a Comment fg
+  assert.equal(c.length, 4);
+  assert.ok(c[0] > 0 && c[0] < 1);
+  assert.equal(g.rgbaFromInt(undefined), null, "no colour -> null, so the caller can fall back");
+});
+
+test("gridBackgrounds draws a quad only where a cell sets a background", () => {
+  const m = metrics(0.05, 1.5);
+  const cells = [[
+    { ch: "a", hl: 0 },                            // default bg: no quad
+    { ch: "b", hl: 49, background: 0x00ff00 },     // selected: a quad
+  ]];
+  const buf = g.gridBackgrounds(cells, m, { lon: 0, lat: 0 }, () => [0, 1, 0, 1], null);
+  assert.equal(buf.length, 6 * stride, "one background quad for the selected cell");
+  assert.ok(near(buf[0], m.advance), "the quad sits at the selected cell's column");
 });
