@@ -1,0 +1,26 @@
+Copyright (c) 2026 George Treacy. All rights reserved.
+
+This software, including its source code, documentation, assets and any
+accompanying files (the "Software"), is proprietary and confidential, and is
+owned exclusively by George Treacy.
+
+No licence is granted, express or implied. You may not use, run, copy, modify,
+merge, publish, distribute, sublicense, sell, rent, lease, or create derivative
+works from the Software, in whole or in part, in source or binary form, and you
+may not remove or alter this notice, without the prior written permission of
+George Treacy.
+
+No patent, trademark, or other intellectual property right is granted, whether
+by implication, estoppel or otherwise.
+
+Third-party components keep their own licences. In particular the bundled fonts
+(fonts/*.ttf) are patched Nerd Fonts builds of Monofur and remain under the SIL
+Open Font License 1.1, and Electron and its dependencies remain under their own
+licences.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

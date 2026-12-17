@@ -303,3 +303,8 @@ renderer used, and they sample the real composited pixels
 are driven through the same `navigator.clipboard` calls the app makes, with a
 controllable stand-in behind them (`stubClipboard`), so the tests do not touch
 the OS clipboard.
+
+## Licence
+
+Proprietary, all rights reserved. Copyright (c) 2026 George Treacy; see
+[LICENSE](LICENSE).
