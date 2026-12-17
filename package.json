@@ -8,9 +8,10 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test \"test/*.test.js\"",
-    "test:electron": "node test/electron/runner.mjs",
+    "test:electron": "node test/spike/preflight.mjs && node test/electron/runner.mjs",
     "test:all": "npm test && npm run test:electron",
-    "test:spike": "node test/spike/sync.mjs"
+    "test:spike": "node test/spike/sync.mjs",
+    "preflight": "node test/spike/preflight.mjs"
   },
   "devDependencies": {
     "electron": "^45.0.0"
