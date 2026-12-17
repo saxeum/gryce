@@ -9,7 +9,8 @@
     "start": "electron .",
     "test": "node --test \"test/*.test.js\"",
     "test:electron": "node test/electron/runner.mjs",
-    "test:all": "npm test && npm run test:electron"
+    "test:all": "npm test && npm run test:electron",
+    "test:spike": "node test/spike/sync.mjs"
   },
   "devDependencies": {
     "electron": "^45.0.0"
