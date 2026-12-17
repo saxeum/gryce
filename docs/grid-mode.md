@@ -65,11 +65,32 @@ probe (`src/main/nvim.js`):
   ~3.8k cells, ~11 KB; at 80x24, ~7 messages, ~968 cells. The cost is in the
   cells painted, not the grid size.
 - **One channel, one UI.** A second `nvim_ui_attach` on the same channel is
-  refused ("UI already attached to channel"). Several grids need either
-  `ext_multigrid` (see below) or one channel per UI.
-- **`ext_multigrid` gives one grid per window.** With it on, a 3-way split
-  produced grids 2/4/5, each sized by `win_pos` (`[grid, win, row, col, w, h]`)
-  and painted independently -- the natural home for gryce's blocks (§5).
+  refused ("UI already attached to channel").
+- **A single grid is the whole LAYOUT, not the buffer.** gryce's engine keeps a
+  spare `vsplit` open so a `:q` closes a window instead of killing the process
+  (`src/main/nvim/gryce.lua`). With one grid that spare paints a split into the
+  screen -- a `|` divider and `@@@` fillers in the middle of the text. There is no
+  way to point a single grid at just the active window, so "the grid is the
+  buffer" is false in single-grid mode. **This reverses the plan's G1-G4-single /
+  G5-multi split: multigrid is the start, not the end.**
+- **`ext_multigrid` gives one grid per window**, and the active window's grid IS
+  its buffer -- no split bleed. A spare split gets its own grid; `win_pos`
+  (`[grid, win, row, col, w, h]`) says which is which, and `win_viewport`'s second
+  field ties a grid to a window.
+- **A grid can be sized independently of its window.** `nvim_ui_try_resize_grid`
+  sizes one grid; measured, a 75-column grid inside a 38-column window still
+  paints all 75 columns on row 0, with the cursor at column 70 and **no
+  horizontal scroll**. This is the property the wide-line model needs (§3) and it
+  is only available in multigrid.
+- **In multigrid the message/cmdline is its own grid.** `msg_set_pos` targets a
+  separate grid (grid 3 in the probe), so the window grid is pure data: a 2-line
+  buffer in a 2-row grid shows exactly two rows, and a third row would be a `~`
+  filler. (The first cut added a row for the message line -- true in single-grid,
+  wrong here.)
+- **`grid_resize` does not clear.** It changes dimensions and Neovim sends only
+  the deltas -- after growing a 70-wide grid it repainted from column 39,
+  assuming 0..38 survived. A decoder that clears on resize (ours did) loses that
+  content, which showed up as a line silently shifting right.
 - **Chrome is in the grid, and strippable.** A default attach paints the
   statusline and ruler into the bottom rows; `laststatus=0 noshowcmd noruler`
   removes them, leaving data rows plus one blank.
@@ -86,8 +107,10 @@ paint the grid as-is, a line longer than the grid is silently clipped and the
 window scrolls under the cursor: exactly the wrap-like breakage the old rule was
 dodging.
 
-**Resolution: make the grid the logical buffer.** Size the grid to the buffer
-(`maxLineLen` columns by `lineCount` rows) and `set nowrap`. Then:
+**Resolution: give each window its own grid, and size it to the buffer.** With
+`ext_multigrid`, `nvim_ui_try_resize_grid` sizes the active window's grid to
+(`maxLineLen` columns by `lineCount` rows) *independent of the window*, and
+`set nowrap`. Then:
 
 - every cell of every line is painted (measured: a 300-char line fits a 300-col
   grid entirely);
@@ -111,10 +134,10 @@ paint). A cap keeps a pathological line from asking for a 100k-wide grid:
 │ spawns nvim --embed --headless -u NONE                      │
 │   + (grid mode) nvim_ui_attach(ext_linegrid, rgb)           │
 │ owns GRYCE_ROOT; speaks msgpack-RPC on nvim's stdio         │
-│ DECODES the redraw stream into a live grid:                 │
-│   grid_line (with repeats), grid_clear, grid_scroll,        │
-│   hl_attr_define, grid_cursor_goto, mode_info_set,          │
-│   win_viewport, flush                                       │
+│ DECODES the redraw stream into a SET of grids (multigrid):  │
+│   grid_line (repeats, hl inheritance), grid_clear,          │
+│   grid_scroll (moves), grid_resize (keeps), hl_attr_define, │
+│   grid_cursor_goto, win_pos (grid<->window), mode_*, flush  │
 │ exposes over IPC (preload.cjs):                             │
 │   nv:input(keys)    keystrokes -> nvim_input                │
 │   nv:grid()         the current cells + cursor + mode       │
@@ -131,17 +154,19 @@ paint). A cap keeps a pathological line from asking for a 100k-wide grid:
 ┌─ Renderer (gryce.js, sandboxed) ────────────────────────────┐
 │ KEEPS  sphere, view, atlas, geometry, blocks, serialize     │
 │ DROPS  the line-based sync path; excmd.js; keymap.js        │
-│ NEW    glyph colour from the cell's hl id; selection from   │
-│        the hl split; cmdline from the grid's bottom row     │
+│ DONE   glyph colour from the cell's hl id; selection from   │
+│        the hl backgrounds                                   │
+│ TODO   cmdline from the message grid; one window per block  │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-Two attach modes, one code path in the renderer:
-
-- **single grid** (G1-G4): one `nvim_ui_attach`, sized to the active buffer.
-- **multigrid** (G5): `ext_multigrid: true`; each window is a grid, each grid is
-  a block. `win_pos` places the block on the balloon (its own origin), so the
-  renderer learns block geometry from Neovim rather than carrying it.
+One attach mode: **multigrid** (`ext_multigrid: true`). Each window is a grid;
+the active window's grid is sized to its buffer independently of the window
+(`nvim_ui_try_resize_grid`), which is what lets a wide line stay on one row.
+`win_pos`/`win_viewport` tie a grid to a window, so the renderer picks the
+active one. Later (G5), each block is its own window and `win_pos` also places
+the block on the balloon (its own origin), so the renderer learns block geometry
+from Neovim rather than carrying it.
 
 ## 5. Multi-block: this is what makes it correct
 
@@ -167,22 +192,32 @@ fork A is the right model; multigrid is how it is spelled in grid mode.
 
 ## 6. Milestones
 
-1. **G1 -- decode the grid.** Attach with `ext_linegrid:true, rgb:true`; decode
-   `redraw` into a live grid (repeats, scroll applied not cleared, hl attrs,
-   cursor, mode). Unit-test the decoder against captured payloads. No renderer
-   change yet.
-2. **G2 -- grid sizing.** `nvim_ui_try_resize(maxCols, maxRows)` on buffer
-   change (debounced), `wrap=false`, chrome off. Cap at `MAX_COLS`.
-3. **G3 -- render from the grid.** The renderer draws glyphs + per-cell colour
-   from the grid; caret from `grid_cursor_goto`; selection from the hl split.
-   Retire the `get_lines` geometry path.
-4. **G4 -- cmdline from the grid.** Show the bottom row's `:` / `/` line;
-   retire `excmd.js`.
-5. **G5 -- multigrid, one window per block.** `ext_multigrid:true`; `win_pos` ->
-   block origin; focus = window; blocks stop sharing a buffer.
+1. **G1 -- decode the grid. DONE.** `src/main/grid.js`: a pure decoder for the
+   deltaed `redraw` stream -- repeats, hl inheritance, scroll-that-moves, and (in
+   multigrid) a SET of grids routed per window. `test/grid.test.js`.
+2. **G2 -- attach and size. DONE.** `src/main/gridsession.js`: attach the UI
+   (`ext_linegrid`, `ext_multigrid`, `rgb`), strip chrome, and size the active
+   window's grid to the buffer with `nvim_ui_try_resize_grid`. A no-op resize is
+   skipped, so fitting on every keystroke is cheap. `test/gridsession.test.js`.
+3. **G3 -- render from the grid. DONE (active block).** Per-vertex colour
+   (`geometry.STRIDE = 8`, a `aTint` attribute, `uColor * vTint` in the shader),
+   `gridBuffer`/`gridBackgrounds`, and `src/renderer/gridcolour.js` mapping an hl
+   id to an rgba. The active block draws from the grid when available; inactive
+   blocks stay on the text path. `test/geometry.test.js`, `test/gridcolour.test.js`.
+4. **G4 -- cmdline from the grid.** Show the message/`:`/`/` line. In multigrid
+   that is the `msg_set_pos` grid, not the window grid, so it needs its own
+   decoder route; retire `excmd.js`.
+5. **G5 -- one window per block.** Blocks stop sharing a buffer (the current
+   `focusActiveBlock` overwrites it, losing undo): one window per block, focus =
+   window, `win_pos` -> block origin.
 6. **G6 -- retire the dead half.** Delete `keymap.js`, `excmd.js`, the
    line-based sync, and their tests; update the README controls table; update
    `neovim-plan.md` §3 to point here.
+
+**Order changed by measurement.** The plan first put multigrid last (G5). The
+single-grid split bleed (§2) makes single-grid mode unusable *now*, so multigrid
+is in G1-G3 from the start. The later milestones are unchanged; they just no
+longer include "switch to multigrid".
 
 ## 7. Risks
 
