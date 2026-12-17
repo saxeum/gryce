@@ -55,6 +55,9 @@ export const COMMANDS = {
   ":": "commandLine",
   "?": "help",
   h: "help",
+  // leave Terminal-JOB mode (gryce's terminal): the stock <C-\><C-n> is not
+  // reachable over nvim_input, so this is the surface's exit affordance.
+  t: "exitTerminal",
   q: "quit",
 };
 

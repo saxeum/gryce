@@ -57,7 +57,7 @@
  * is bright and carries the caret; the others are dimmed.
  */
 
-import { buildAtlas, FONT_PX } from "./atlas.js";
+import { buildAtlas, FONT_PX, rasterScaleFor, shouldRebuild } from "./atlas.js";
 import * as text from "./text.js";
 import * as view from "./view.js";
 import * as geometry from "./geometry.js";
@@ -78,7 +78,7 @@ const COLOR_CLIP = [0.55, 0.75, 0.9, 1.0]; // the clipboard cap, so it reads as 
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 export async function run(canvas, ui = {}) {
-  const { picker, toastEl, cmdEl } = ui;
+  const { picker, toastEl, cmdEl, completeEl } = ui;
   // The preload exposes a sandboxed filesystem bridge; install it as the file
   // backend, so ":e" / ":w" name real files. This is the one line where the app
   // touches its host -- everything downstream sees only files.js's read/write.
@@ -93,7 +93,7 @@ export async function run(canvas, ui = {}) {
   const dpr = Math.min(devicePixelRatio || 1, 2);
   await document.fonts.load(`${FONT_PX}px "Monofur Nerd Font"`);
 
-  const atlas = buildAtlas(gl, dpr);
+  let atlas = buildAtlas(gl, dpr); // replaced on a re-raster (rescaleAtlas)
   const prog = link(gl, ...(await shaders()));
 
   const vbo = gl.createBuffer();
@@ -139,12 +139,24 @@ export async function run(canvas, ui = {}) {
   // is true while the line is up; `line` is the text being typed; `error` is the
   // last complaint. (Milestone 4 hands ":" to Neovim; until then gryce runs it.)
   const cmdline = { open: false, line: "", error: "" };
+  // Neovim's OWN command line ("/" or ":" typed in normal mode), streamed back
+  // in sync(). gryce draws it as chrome along the bottom, like vim's, so the
+  // user sees the line Neovim is editing. `pos` is a 1-based caret column.
+  const nvimCmdline = { open: false, type: "", line: "", pos: 1 };
+  // The file completions for the current command line: Neovim offers them (it
+  // paints a wildmenu), but the embed reads only the line, so gryce fetches and
+  // draws them. `matches` are relative paths; `forLine` is the line they answer,
+  // so a stale fetch cannot clobber a newer one.
+  const completion = { matches: [], forLine: null, sel: 0 };
 
   // The prefix cheat-sheet, shown by C-b ? / C-b h.
-  const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- font, C-b g grid, C-b [/] cap, C-b : command, C-b q quit";
+  const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- font, C-b g grid, C-b [/] cap, C-b t exit terminal, C-b : command, C-b q quit";
   // The editor's live state, read from Neovim. Milestone 1 keeps a single
   // buffer; the active block's text/caret are a read-only cache of this.
   let nvimMode = "n";
+  // The active buffer's Neovim type ("", "terminal", "nofile", ...). A terminal
+  // buffer is not text to lay out as glyphs, so the renderer needs to know.
+  let nvimBuftype = "";
   // "dirty" means "there are unsaved changes worth losing". An empty block is
   // not that: the app already treats an empty block as disposable (Escape takes
   // it back), so there is nothing for ":e" or ":q" to protect. Only a block
@@ -155,7 +167,39 @@ export async function run(canvas, ui = {}) {
   const m = () => metricsFor(bk()); // the active block's metrics
   const size = () => ({ w: Math.floor(innerWidth * dpr), h: Math.floor(innerHeight * dpr) });
   const radius = () => view.balloonRadiusPx(size().w, size().h, cam);
-  const allCells = atlas.cellFor;
+  const allCells = (ch) => atlas.cellFor(ch); // read the CURRENT atlas: it is replaced on a re-raster
+
+  // Re-rasterise the atlas when the glyphs on screen have drifted far enough
+  // from the current texel density. The atlas is built once at startup, but the
+  // camera can magnify a glyph up to LIMITS.camMax; sampling that fixed bitmap
+  // up to ~9x is the aliasing the eye catches when you zoom into small text.
+  // Policy (atlas.js): rasterise so a cell is as wide as the glyph is drawn, so
+  // a texel maps ~1:1 to a pixel. The layout ratio is fixed by the base size, so
+  // a re-raster changes only the texel density -- never the text's shape or line
+  // spacing -- and a re-aim/z/zstep never re-flows the block. Cheap when nothing
+  // moved: one ratio compare, no GL work, so calling it every frame is fine.
+  let maxTexSizeCache = 0;
+  const maxTexSize = () => (maxTexSizeCache ||= gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096);
+  function rescaleAtlas() {
+    const { w, h } = size();
+    const rPx = view.balloonRadiusPx(w, h, cam);
+    // the active block's on-screen advance, in device px (ratio is rad/glyph)
+    const advanceDev = bk().ratio * rPx;
+    let wanted = rasterScaleFor(advanceDev, atlas.unitAdvanceDevicePx);
+    // Keep the whole atlas within the driver's texture limit at this scale: the
+    // atlas grows linearly with the scale, so cap it by the base dimensions.
+    const maxTex = maxTexSize();
+    const baseW = atlas.width / atlas.scale;
+    const baseH = atlas.height / atlas.scale;
+    const cap = Math.min(maxTex / baseW, maxTex / baseH);
+    wanted = Math.min(wanted, cap);
+    if (!shouldRebuild(atlas.scale, wanted)) return;
+    const old = atlas;
+    atlas = buildAtlas(gl, dpr, wanted);
+    // the new texture is now bound (buildAtlas binds it); drop the old one
+    if (old.texture !== atlas.texture) gl.deleteTexture(old.texture);
+    dirty = true; // the uv cells changed: rebuild the block buffers
+  }
 
   // --- input ---------------------------------------------------------------
   // --- keys ----------------------------------------------------------------
@@ -173,7 +217,7 @@ export async function run(canvas, ui = {}) {
   // actually been handled (the Neovim round-trip that follows is async).
   globalThis.gryceGen = 0;
   // Pull Neovim's mode string ("n", "i", "v", ...) into gryce's HUD vocabulary.
-  const gryceMode = (m) => (cmdline.open ? "command" : m && m.startsWith("i") ? "insert" : "normal");
+  const gryceMode = (m) => (cmdline.open || nvimCmdline.open ? "command" : m && m.startsWith("i") ? "insert" : "normal");
 
   // the yanked text, laid out as a small cap around the north pole. ctrl+shift+p
   // toggles it; the scale steps with ctrl+shift+[ and ].
@@ -325,6 +369,18 @@ export async function run(canvas, ui = {}) {
         flash(HELP);
         done(false);
         return;
+      case "exitTerminal":
+        // leave Terminal-JOB mode through the bridge (the stock chord does not
+        // work over nvim_input); a no-op outside a terminal.
+        if (nv && nv.exitTerm) {
+          queue(async () => {
+            const r = await nv.exitTerm();
+            if (r && r.ok) applyNvimState(r);
+            done(false);
+          });
+        }
+        done(false);
+        return;
       case "quit":
         window.close();
         return;
@@ -375,8 +431,27 @@ export async function run(canvas, ui = {}) {
     if (typeof st.text === "string") b.text = st.text;
     if (typeof st.caret === "number") b.caret = text.clampCaret(b.text, st.caret);
     nvimMode = st.mode || nvimMode;
+    // Neovim's command line (":" / "/" in normal mode): mirror it so drawCmdline
+    // can show it. Absent in the payload (no line open) clears it.
+    if (st.cmdline) {
+      nvimCmdline.open = true;
+      nvimCmdline.type = st.cmdline.type || ":";
+      nvimCmdline.line = st.cmdline.line || "";
+      nvimCmdline.pos = st.cmdline.pos || (nvimCmdline.line.length + 1);
+    } else {
+      nvimCmdline.open = false;
+      nvimCmdline.line = "";
+    }
+    // Fetch the file completions for this line (Neovim's wildmenu, surfaced).
+    refreshCompletion();
+    // The buffer's file and its modified flag, now that Neovim owns :e/:w.
+    // "dirty" used to be gryce's own guess, but with :e/:w/:wq all Neovim's the
+    // only honest source is Neovim itself: &modified is true iff the buffer
+    // differs from its file, and it is exactly what a write clears. Mirror both.
+    if ("path" in st) b.path = st.path ?? null;
+    if (typeof st.buftype === "string") nvimBuftype = st.buftype;
+    if (typeof st.modified === "boolean") b.dirty = st.modified;
     keys.mode = gryceMode(nvimMode);
-    b.dirty = true; // Neovim is authoritative; the block is unsaved
     dirty = true;
   }
 
@@ -504,7 +579,14 @@ export async function run(canvas, ui = {}) {
       queue(async () => {
         const r = await nv.open(String(contents).split("\n"));
         if (r && r.ok) applyNvimState(r);
-        block.dirty = false; // it now matches the file on disk, whatever applyNvimState said
+        // Name the buffer after the file, so Neovim owns the path and the next
+        // sync reports it (gryce no longer guesses the name).
+        if (nv.name) {
+          const nr = await nv.name(path);
+          if (nr && nr.ok) applyNvimState(nr);
+        }
+        block.path = path;
+        block.dirty = false; // it now matches the file on disk
         settleView(true);
         hud();
       });
@@ -534,6 +616,10 @@ export async function run(canvas, ui = {}) {
       queue(async () => {
         const r = await nv.open([""]);
         if (r && r.ok) applyNvimState(r);
+        if (nv.name) {
+          const nr = await nv.name("");
+          if (nr && nr.ok) applyNvimState(nr);
+        }
         settleView(true);
         hud();
       });
@@ -818,7 +904,15 @@ export async function run(canvas, ui = {}) {
       // mode would lag behind. gryceMode() folds cmdline.open in.
       mode: gryceMode(nvimMode), // "insert" | "normal" | "command"
       nvimMode, // the raw Neovim mode string ("n", "i", "v", ...)
-      cmdline: { open: cmdline.open, line: cmdline.line, error: cmdline.error },
+      buftype: nvimBuftype, // "", "terminal", ... -- the active buffer's type
+      cmdline: {
+        open: cmdline.open, line: cmdline.line, error: cmdline.error,
+        // Neovim's own line (a bare ":" / "/" in normal mode), so a test can see
+        // exactly what the bottom line shows and where its caret is.
+        nvim: { open: nvimCmdline.open, type: nvimCmdline.type, line: nvimCmdline.line, pos: nvimCmdline.pos },
+        // the file completions shown above the line (discovery made visible)
+        completion: completion.matches.slice(),
+      },
       clip: { shown: clip.shown, scale: clip.scale, text: clip.text, glyphs: clip.shown && clip.text ? polarClip.layout(clip.text, { scale: clip.scale, poleLon: cam.lon0 }).glyphs.length : 0 },
       pending: keys.pending,
       hasNvim: !!nv,
@@ -833,6 +927,9 @@ export async function run(canvas, ui = {}) {
         glyphs: text.glyphs(k.text, metricsFor(k), k.origin),
       })),
       view: { ...cam },
+      // the glyph raster: which texel density the atlas was built at, so a test
+      // can assert it re-rasterises when the camera magnifies the glyphs.
+      atlas: { scale: atlas.scale, cellW: atlas.cellW, cellH: atlas.cellH, lineRatio: atlas.lineRatio },
       w,
       h,
       radiusPx: radius(),
@@ -847,6 +944,7 @@ export async function run(canvas, ui = {}) {
   function hud() {
     publish();
     drawCmdline();
+    drawCompletion();
     const el = document.querySelector("#hud");
     if (el) {
       el.textContent =
@@ -856,32 +954,117 @@ export async function run(canvas, ui = {}) {
     }
   }
 
-  // Show or hide the ":" line, with its text and a block caret. It is DOM text,
-  // not on the balloon -- a command line is chrome, and it wants to be crisp and
-  // legible at any camera zoom, which the surface is not. Text is set via
-  // textContent on child spans, never innerHTML, so a path with "<" is safe.
+  // The command line's file argument, if it is a file command we can complete.
+  // Returns { cmd, arg } or null. ":e", ":w", ":r", ":edit" ... all take a path;
+  // the argument is everything after the first space.
+  function fileCommandArg(line) {
+    const m = /^([a-zA-Z]+)\s+(.*)$/.exec(line);
+    if (!m) return null;
+    const cmd = m[1].toLowerCase();
+    if (!["e", "edit", "w", "write", "r", "read", "saveas", "sp", "split", "vsp", "vsplit", "tabedit", "tabe"].includes(cmd)) return null;
+    return { cmd, arg: m[2] };
+  }
+
+  // Ask the bridge for the completions of the current line, and remember them.
+  // Cheap and idempotent: skips when the line has not changed or is not a file
+  // command. A stale result is dropped (it answers an older line).
+  function refreshCompletion() {
+    if (!nv || !nv.complete || !nvimCmdline.open) {
+      completion.matches = [];
+      completion.forLine = null;
+      return;
+    }
+    const fa = fileCommandArg(nvimCmdline.line);
+    if (!fa) {
+      completion.matches = [];
+      completion.forLine = null;
+      return;
+    }
+    const line = nvimCmdline.line;
+    completion.forLine = line;
+    nv.complete(fa.arg).then((r) => {
+      if (!r || !r.ok || completion.forLine !== line) return; // stale
+      completion.matches = Array.isArray(r.matches) ? r.matches : [];
+      completion.sel = Math.min(completion.sel, Math.max(0, completion.matches.length - 1));
+      dirty = true;
+      hud(); // redraw now that the list arrived (the fetch is async)
+    });
+  }
+
+  // Rename function placeholder: drawCmdline defined below.
+
+  // Show or hide the command line, with its text and a block caret. It is DOM
+  // text, not on the balloon -- a command line is chrome, and it wants to be
+  // crisp and legible at any camera zoom, which the surface is not. Text is set
+  // via textContent on child spans, never innerHTML, so a path with "<" is safe.
+  //
+  // Two lines can be up, and both look the same:
+  //   - Neovim's own ":" / "/" (normal mode): streamed live in sync(), with a
+  //     caret at the real command-line position. This is what a bare ":" gives.
+  //   - gryce's small line (C-b :): still gryce's own until the ":e/:w" commands
+  //     it carries migrate to Neovim, so it is drawn from `cmdline`.
   function drawCmdline() {
     if (!cmdEl) return;
-    const show = cmdline.open;
+    const show = cmdline.open || nvimCmdline.open;
     if (show) cmdEl.dataset.show = "";
     else delete cmdEl.dataset.show;
     if (!show) return;
     cmdEl.textContent = "";
-    const prompt = document.createElement("span");
-    prompt.textContent = ":";
-    cmdEl.append(prompt);
-    const body = document.createElement("span");
-    body.textContent = cmdline.line;
-    cmdEl.append(body);
-    const caret = document.createElement("span");
-    caret.className = "caret";
-    caret.textContent = " ";
-    cmdEl.append(caret);
-    if (cmdline.error) {
-      const err = document.createElement("span");
-      err.className = "err";
-      err.textContent = `  ${cmdline.error}`;
-      cmdEl.append(err);
+
+    const append = (text, cls) => {
+      const span = document.createElement("span");
+      if (cls) span.className = cls;
+      span.textContent = text;
+      cmdEl.append(span);
+      return span;
+    };
+
+    if (cmdline.open) {
+      // gryce's own line: text, then a caret block, then any error.
+      append(":");
+      append(cmdline.line);
+      append(" ", "caret");
+      if (cmdline.error) append(`  ${cmdline.error}`, "err");
+      return;
+    }
+
+    // Neovim's line: prompt, text, and the caret drawn IN the text at `pos`
+    // (1-based). A block caret sits before the character it would insert at, so
+    // the text is split at pos-1. The trailing space keeps the caret visible at
+    // end-of-line.
+    const prompt = nvimCmdline.type === ":" ? ":" : nvimCmdline.type; // "/", "?", "=" ...
+    const line = nvimCmdline.line;
+    const at = Math.max(0, Math.min(line.length, nvimCmdline.pos - 1));
+    append(prompt);
+    append(line.slice(0, at));
+    append(line.charAt(at) || " ", "caret");
+    append(line.slice(at + 1));
+  }
+
+  // Draw the file-completion list above the command line: the matches Neovim
+  // would show in its wildmenu. Shown only while a file command line is open and
+  // there are matches; the first is highlighted (Neovim's Tab would take it).
+  // A genuine tab-completion the user pressed Tab for is Neovim's own behaviour;
+  // this is the LIST, which the embed otherwise loses.
+  function drawCompletion() {
+    if (!completeEl) return;
+    const show = nvimCmdline.open && completion.matches.length > 0;
+    if (show) completeEl.dataset.show = "";
+    else delete completeEl.dataset.show;
+    if (!show) return;
+    completeEl.textContent = "";
+    const max = 10; // show a bounded window; the rest are still reachable by typing
+    for (let i = 0; i < completion.matches.length && i < max; i++) {
+      const name = completion.matches[i];
+      const span = document.createElement("span");
+      span.className = i === completion.sel ? "sel" : "";
+      span.textContent = (i === completion.sel ? "> " : "  ") + name + "\n";
+      completeEl.append(span);
+    }
+    if (completion.matches.length > max) {
+      const more = document.createElement("span");
+      more.textContent = `  … ${completion.matches.length - max} more\n`;
+      completeEl.append(more);
     }
   }
 
@@ -916,6 +1099,7 @@ export async function run(canvas, ui = {}) {
     const dt = (now - lastT) / 1000;
     lastT = now;
     view.stepAim(cam, dt); // ease the camera towards its aim (the block's field)
+    rescaleAtlas(); // keep the glyph raster matched to the on-screen size
     const { w, h } = size();
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;

@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld("gryceFiles", {
   // { ok: true }        | { ok: false, error }        (write)
   read: (path) => ipcRenderer.invoke("gryce:read", String(path)),
   write: (path, text) => ipcRenderer.invoke("gryce:write", String(path), String(text)),
+  // list a directory inside the root, so the file chooser can show what is here
+  list: (dir) => ipcRenderer.invoke("gryce:list", String(dir || "")),
 });
 
 /* The editing bridge: the renderer has no editor, so the main process owns the
@@ -40,4 +42,11 @@ contextBridge.exposeInMainWorld("gryceNvim", {
   // Drive Neovim's pointer: a press/drag/release selects (visual mode), a wheel
   // scrolls. `line`/`col` are a buffer cell; the bridge converts to a byte col.
   mouse: (action, line, col) => ipcRenderer.invoke("gryce:nv:mouse", String(action), Number(line), Number(col)),
+  // name the buffer after a file, so Neovim owns the block's path
+  name: (name) => ipcRenderer.invoke("gryce:nv:name", String(name ?? "")),
+  // the file completions Neovim would offer for a command-line argument, so the
+  // surface can show them (Neovim paints a wildmenu; the embed cannot)
+  complete: (arg) => ipcRenderer.invoke("gryce:nv:complete", String(arg ?? "")),
+  // leave Terminal-JOB mode (the stock chord does not work over nvim_input)
+  exitTerm: () => ipcRenderer.invoke("gryce:nv:exitTerm"),
 });

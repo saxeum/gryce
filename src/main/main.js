@@ -21,7 +21,7 @@
  *      one local directory.
  */
 import { app, BrowserWindow, ipcMain, protocol, net, Menu } from "electron";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { safePath } from "./servePath.js";
@@ -126,6 +126,48 @@ ipcMain.handle("gryce:nv:mouse", async (_e, action, line, col) => {
   }
 });
 
+ipcMain.handle("gryce:nv:name", async (_e, name) => {
+  try {
+    return { ok: true, ...(await bridge.setName(String(name ?? ""))) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle("gryce:nv:complete", async (_e, arg) => {
+  try {
+    return { ok: true, matches: await bridge.complete(String(arg ?? "")) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle("gryce:nv:exitTerm", async () => {
+  try {
+    return { ok: true, ...(await bridge.exitTerminal()) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+// List the files a user could :e, relative to GRYCE_ROOT, so gryce can show a
+// chooser. One level (with a trailing "/" marking directories) -- deep enough to
+// discover what is here, cheap, and bounded. `dir` is a relative subdir.
+ipcMain.handle("gryce:list", async (_e, dir) => {
+  try {
+    const full = safePath(dir || ".", FILE_ROOT);
+    if (!full) return { ok: false, error: "refused: outside the file root" };
+    const entries = await readdir(full, { withFileTypes: true });
+    const files = entries
+      .filter((e) => !e.name.startsWith("."))
+      .map((e) => ({ name: e.name, dir: e.isDirectory() }))
+      .sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
+    return { ok: true, files };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
 ipcMain.handle("gryce:nv:open", async (_e, lines) => {
   try {
     await bridge.attach();
@@ -161,19 +203,42 @@ function createWindow() {
 }
 
 // --- the editing engine: one long-lived Neovim -------------------------------
-// Spawned once and shared by every window. A crash rejects in-flight calls and
-// flips `nvim.exited`; the renderer sees a failed sync and can recover.
+// Spawned once and shared by every window. The engine is the KERNEL of the
+// editor, not the application: gryce owns the process, so the engine must not be
+// able to exit itself out from under a running session. Two things keep it alive
+// (see src/main/nvim/gryce.lua for the first):
+//   - a spare window, re-armed whenever one closes, so `:q` / `:q!` / `ZZ` /
+//     `:wq` close a window and leave the engine running (those are Neovim's own
+//     commands now, so they must be safe);
+//   - auto-restart: `:qa!` genuinely quits, and a crash is possible, so if the
+//     process exits while gryce is running we start it again. The renderer
+//     re-reads its blocks from Neovim on the next sync, so a restart is visible
+//     but not fatal (plan §10: "restart on crash and re-read blocks").
 let nvim = null;
 let bridge = null;
+let restarting = false;
+const GRYCE_LUA = resolve(HERE, "nvim/gryce.lua");
 function startNeovim() {
   // Hand Neovim a cwd inside the file root, so a bare ":e name" lands there.
   // (This is NOT confinement -- see the confinement spike; bwrap is the real
   // guard and lands in the Files milestone.)
-  nvim = createClient({ cwd: FILE_ROOT });
-  bridge = createBridge(nvim);
-  nvim.onExit((info) => console.error("gryce: nvim exited", info));
+  nvim = createClient({ cwd: FILE_ROOT, args: ["--embed", "--headless", "-u", "NONE", "-c", `luafile ${GRYCE_LUA}`] });
+  bridge = createBridge(nvim, { root: FILE_ROOT });
+  nvim.onExit((info) => {
+    console.error("gryce: nvim exited", info);
+    // Restart if the app is still running and this was not a deliberate close
+    // (before-quit sets `restarting` false via the close() path). A crash or a
+    // `:qa!` lands here; the next sync sees a live engine again.
+    if (!quitting) {
+      restarting = true;
+      setTimeout(() => { try { startNeovim(); if (onRestart) onRestart(); } catch (e) { console.error("gryce: nvim restart failed", e); } restarting = false; }, 50);
+    }
+  });
   return bridge;
 }
+let quitting = false;
+let onRestart = null; // set by the window: re-attach and resync the renderer
+
 
 app.whenReady().then(() => {
   // No application menu. gryce is a canvas with no menu bar, and Electron's
@@ -196,7 +261,7 @@ app.on("window-all-closed", () => {
 });
 
 // Reap the Neovim child on the way out, whatever ends the app.
-app.on("before-quit", () => { nvim?.close(); });
+app.on("before-quit", () => { quitting = true; nvim?.close(); });
 
 // A note for whoever is on Linux/Wayland: if Chromium logs a Vulkan/ozone
 // warning on your compositor (it does on some), launch with an explicit

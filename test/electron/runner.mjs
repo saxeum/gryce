@@ -46,7 +46,13 @@ async function main() {
   // A per-test timeout, so a future hang fails loudly instead of silently
   // wedging the run (node:test has no default timeout; a wedged RPC call once
   // produced exactly that -- no output, forever).
-  const test = spawn(process.execPath, ["--test", "--test-timeout=60000", "test/electron/app.test.mjs"], {
+  // Two suites share one app instance: app.test.mjs (feature units) and
+  // journey.test.mjs (timed, user-simulating journeys). Running them in one
+  // process keeps the engine warm and the startup cost out of the timing.
+  const suites = ["test/electron/app.test.mjs", "test/electron/journey.test.mjs"];
+  // --test-concurrency=1: both suites drive the ONE app over CDP, so they must
+  // run one file at a time, not interleaved, or their keystrokes collide.
+  const test = spawn(process.execPath, ["--test", "--test-concurrency=1", "--test-timeout=90000", ...suites], {
     cwd: ROOT,
     stdio: "inherit",
     env: { ...process.env, GRYCE_CDP_PORT: String(PORT), GRYCE_SANDBOX: sandbox },

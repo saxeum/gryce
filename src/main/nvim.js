@@ -123,8 +123,17 @@ export function createClient({ nvim = "nvim", args = ["--embed", "--headless", "
     });
   }
 
+  // Call a Neovim function by name. Some state -- the command line -- is only
+  // reachable as a VimL function (getcmdline/getcmdpos/getcmdtype), not as an
+  // api method, and these are NOT deferred while a command line is open, so they
+  // answer mid-edit.
+  function callFunction(name, args = []) {
+    return request("nvim_call_function", name, args);
+  }
+
   return {
     request,
+    callFunction,
     notify: (method, ...params) => write([2, method, params]),
     onNotify: (method, fn) => {
       if (!notifs.has(method)) notifs.set(method, []);
