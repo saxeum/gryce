@@ -70,6 +70,7 @@ import * as files from "./files.js";
 import * as polarClip from "./polarClip.js";
 import * as inputlog from "./inputlog.js";
 import { textColour, backgroundColour } from "./gridcolour.js";
+import { messageLine } from "./messageline.js";
 import { screenToLonLat, isVisible, formatAngle } from "./sphere.js";
 
 const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
@@ -261,9 +262,13 @@ export async function run(canvas, ui = {}) {
             cursor: r.cursor,
             defaults: r.defaultColors || {},
             mode: r.mode,
+            // The message grid (cmdline, messages, :echo). In multigrid it is a
+            // separate grid, so it arrives beside the window cells.
+            message: r.message || null,
             t: performance.now(),
           };
           dirty = true;
+          drawCmdline(); // the grid just changed: refresh the bottom line now
         }
         want = gridAgain;
       } while (want !== null);
@@ -1143,15 +1148,26 @@ export async function run(canvas, ui = {}) {
   //     it carries migrate to Neovim, so it is drawn from `cmdline`.
   function drawCmdline() {
     if (!cmdEl) return;
-    const show = cmdline.open || nvimCmdline.open;
+    // What the bottom line shows, in priority order:
+    //   1. gryce's own ":" line (C-b :), still gryce's until milestone 6;
+    //   2. the grid's message grid (G4): the cmdline Neovim is editing, a
+    //      message it just printed, or an error -- with Neovim's own colours;
+    //   3. the getCmdline() readback, as before (the fallback with no grid).
+    // Neovim reports the cmdline as a distinct mode ("cmdline_normal" for ":",
+    // "cmdline_insert" for a search), so the caret is drawn only then -- a message
+    // leaves the cursor at 0,0 and would otherwise grow a stray block.
+    const cmdlineOpen = String((grid && grid.mode) || "").startsWith("cmdline");
+    const msg = grid ? messageLine(grid.message, { cmdlineOpen }) : { lines: [], caret: null };
+    const show = cmdline.open || msg.lines.length > 0 || nvimCmdline.open;
     if (show) cmdEl.dataset.show = "";
     else delete cmdEl.dataset.show;
     if (!show) return;
     cmdEl.textContent = "";
 
-    const append = (text, cls) => {
+    const append = (text, cls, colour) => {
       const span = document.createElement("span");
       if (cls) span.className = cls;
+      if (colour) span.style.color = `rgba(${colour.map((c) => Math.round(c * 255)).join(",")})`;
       span.textContent = text;
       cmdEl.append(span);
       return span;
@@ -1166,10 +1182,38 @@ export async function run(canvas, ui = {}) {
       return;
     }
 
-    // Neovim's line: prompt, text, and the caret drawn IN the text at `pos`
-    // (1-based). A block caret sits before the character it would insert at, so
-    // the text is split at pos-1. The trailing space keeps the caret visible at
-    // end-of-line.
+    // The grid's message line: runs of Neovim's own coloured text, joined with
+    // newlines for a multi-line message, with the caret IN the row Neovim put it.
+    if (msg.lines.length > 0) {
+      msg.lines.forEach((line, i) => {
+        if (i) append("\n");
+        const caretCol = msg.caret && msg.caret.line === i ? msg.caret.col : -1;
+        // Walk the runs, splitting the one that holds the caret so a block sits
+        // at the exact column (a caret before the char it would insert at). One
+        // caret per line: if the split already drew it, do not draw a second.
+        let col = 0;
+        let drew = false;
+        for (const run of line.runs) {
+          if (caretCol < 0 || caretCol < col || caretCol > col + run.text.length) {
+            append(run.text, null, run.colour);
+          } else {
+            const at = caretCol - col;
+            append(run.text.slice(0, at), null, run.colour);
+            append(run.text.charAt(at) || " ", "caret");
+            append(run.text.slice(at + 1), null, run.colour);
+            drew = true;
+          }
+          col += run.text.length;
+        }
+        if (caretCol >= 0 && !drew) append(" ", "caret"); // caret past the text
+      });
+      return;
+    }
+
+    // Neovim's line from the readback: prompt, text, and the caret drawn IN the
+    // text at `pos` (1-based). A block caret sits before the character it would
+    // insert at, so the text is split at pos-1. The trailing space keeps the
+    // caret visible at end-of-line.
     const prompt = nvimCmdline.type === ":" ? ":" : nvimCmdline.type; // "/", "?", "=" ...
     const line = nvimCmdline.line;
     const at = Math.max(0, Math.min(line.length, nvimCmdline.pos - 1));
