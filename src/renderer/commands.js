@@ -69,6 +69,40 @@ export const COMMANDS = {
   q: "quit",
 };
 
+// The key helper: what each prefix key does, as rows, so the on-screen cheat
+// sheet and the table above cannot drift -- a key's label lives next to its
+// binding. Order is the order you want to read them, not the order above.
+// `key` is shown as-is; the prefix itself is shown once, as the heading.
+export const HELP_ROWS = [
+  { key: "n / p", what: "next / previous block" },
+  { key: "c", what: "new block at the view centre" },
+  { key: "d", what: "delete (take back) the active block" },
+  { key: "s / o", what: "save / open the document (JSON)" },
+  { key: "+ / -", what: "zoom the camera in / out" },
+  { key: "=", what: "comfort zoom: a whole sheet across the frame" },
+  { key: "g", what: "toggle the graticule" },
+  { key: "v", what: "show / hide the other sheets (float one alone)" },
+  { key: ", / .", what: "sheet flatter / rounder" },
+  { key: "[ / ]", what: "polar cap smaller / larger" },
+  { key: "arrows", what: "nudge the camera (the pointer is the primary way)" },
+  { key: ":", what: "gryce command line (block list, etc.)" },
+  { key: "? / h", what: "this helper" },
+  { key: "C-b", what: "send a literal C-b to Neovim" },
+  { key: "q", what: "quit" },
+];
+
+// The pointer's own map, shown under the keyboard rows: bare pointer drives the
+// surface, a modifier hands it to Neovim (keymap-proposal §4).
+export const HELP_POINTER = [
+  { key: "drag", what: "rotate the balloon" },
+  { key: "wheel", what: "scroll the sheet; ctrl/alt+wheel zoom" },
+  { key: "click", what: "pick the block, place the caret" },
+  { key: "ctrl+click", what: "new block where you clicked" },
+  { key: "double-click", what: "pick the block, comfort-zoom it" },
+  { key: "shift+drag", what: "select in Neovim (visual)" },
+  { key: "shift+wheel", what: "scroll the buffer in Neovim" },
+];
+
 // A literal prefix: pressing the prefix twice sends the prefix chord itself on
 // to Neovim (tmux's `C-b C-b`). Returns the command name or null.
 export function commandFor(e) {

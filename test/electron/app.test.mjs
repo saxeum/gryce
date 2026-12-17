@@ -250,7 +250,7 @@ test("beyond the limb the sheet is not drawn: no text pixels after panning away"
   await b.type("HELLO");
   // hide the overlay chrome (hud, toast): it is DOM text, not the sheet,
   // and its bright pixels would be mistaken for drawn glyphs
-  await b.eval("for (const id of ['hud','toast']) document.querySelector('#'+id).style.display='none'");
+  await b.eval("for (const id of ['hud','toast','cheat']) document.querySelector('#'+id).style.display='none'");
   const front = await brightPixels();
   assert.ok(front > 0, "text is drawn when the sheet faces us");
   for (let i = 0; i < 60; i++) await b.gryce("ArrowRight");
@@ -291,6 +291,37 @@ test("C-b = is the comfort zoom: the sheet across the frame", async () => {
   // is just the comfort zoom.
   assert.ok(sheetFitsFrame(s, s.blocks[s.active]), "the whole sheet fits the frame");
   assert.equal(s.blocks[s.active].fontDeg, font, "the font is untouched (it is not a reset)");
+});
+
+/* The key helper. It pops up when the prefix is armed, and STAYS on C-b ? until
+ * the next key. Chrome (DOM), so a test can read its text and visibility. */
+test("C-b ? shows the key helper and the next key dismisses it", async () => {
+  await reset();
+  await b.gryce("?"); // the help command, reached through the prefix
+  await frame();
+  const shown = await b.eval(`(() => {
+    const el = document.querySelector("#cheat");
+    return { hidden: el.hidden, text: el.textContent };
+  })()`);
+  assert.equal(shown.hidden, false, "the helper is up");
+  assert.match(shown.text, /comfort zoom/, "and lists the prefix commands");
+  assert.match(shown.text, /\bs \/ o\b/, "including save / open");
+  assert.match(shown.text, /pointer/, "and the pointer map");
+  // the next key dismisses it
+  await b.key("x");
+  await frame();
+  assert.equal(await b.eval("document.querySelector('#cheat').hidden"), true, "a key dismisses it");
+});
+
+test("arming the prefix shows the helper without pressing anything else", async () => {
+  await reset();
+  assert.equal(await b.eval("document.querySelector('#cheat').hidden"), true, "hidden to start");
+  await b.key("b", { ctrl: true }); // arm the prefix
+  await frame();
+  assert.equal(await b.eval("document.querySelector('#cheat').hidden"), false, "shown on arm");
+  await b.key("g"); // run a prefix command (toggle grid)
+  await frame();
+  assert.equal(await b.eval("document.querySelector('#cheat').hidden"), true, "hidden once the command lands");
 });
 
 test("a bare r types an r after the prefix refactor", async () => {
@@ -1238,7 +1269,7 @@ async function gridPixels() {
 async function brightPixels() {
   // The overlay chrome (hud, toast) is DOM text, not the balloon; its bright
   // pixels would be counted as drawn glyphs, so hide it first.
-  await b.eval("for (const id of ['hud','toast']) { const el=document.querySelector('#'+id); if (el) el.style.display='none'; }");
+  await b.eval("for (const id of ['hud','toast','cheat']) { const el=document.querySelector('#'+id); if (el) el.style.display='none'; }");
   const p = await b.pixels();
   let n = 0;
   for (let i = 0; i < p.data.length; i += 4) if (p.data[i + 1] > 140) n++;

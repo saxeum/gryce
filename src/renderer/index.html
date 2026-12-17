@@ -98,6 +98,31 @@
     background: #6ab56a;
     color: #0a120a;
   }
+  /* The key helper: the prefix map, in the corner. It pops up when the prefix is
+     armed (so you can see the options without pressing anything) and on C-b ?,
+     where it stays until you dismiss it. Chrome, not document text, so it wants
+     to be crisp and legible at any camera zoom -- DOM, like the command line. */
+  #cheat {
+    position: fixed;
+    left: 0.6rem;
+    bottom: 0.6rem;
+    right: 0.6rem;
+    padding: 0.4rem 0.6rem;
+    background: #0a120aee;
+    border: 1px solid #21331f;
+    color: #cfe6cf;
+    font-size: 0.85em;
+    line-height: 1.35;
+    white-space: pre-wrap;
+    user-select: none;
+    pointer-events: none;
+  }
+  #cheat[hidden] {
+    display: none;
+  }
+  #cheat .k {
+    color: #9fd89f;
+  }
 </style>
 <input id="pick" type="file" accept="application/json,.json" hidden />
 <canvas></canvas>
@@ -106,6 +131,7 @@
 <div id="cmdline"></div>
 <div id="clip" hidden aria-hidden="true"></div>
 <div id="hud"></div>
+<div id="cheat" hidden></div>
 <script type="module">
   import { run } from "./gryce.js";
   await run(document.querySelector("canvas"), {
@@ -113,5 +139,6 @@
     toastEl: document.querySelector("#toast"),
     cmdEl: document.querySelector("#cmdline"),
     completeEl: document.querySelector("#complete"),
+    cheatEl: document.querySelector("#cheat"),
   });
 </script>

@@ -90,7 +90,7 @@ const COLOR_CLIP = [0.55, 0.75, 0.9, 1.0]; // the clipboard cap, so it reads as 
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 export async function run(canvas, ui = {}) {
-  const { picker, toastEl, cmdEl, completeEl } = ui;
+  const { picker, toastEl, cmdEl, completeEl, cheatEl } = ui;
   // The preload exposes a sandboxed filesystem bridge; install it as the file
   // backend, so ":e" / ":w" name real files. This is the one line where the app
   // touches its host -- everything downstream sees only files.js's read/write.
@@ -291,8 +291,42 @@ export async function run(canvas, ui = {}) {
   // so a stale fetch cannot clobber a newer one.
   const completion = { matches: [], forLine: null, sel: 0 };
 
-  // The prefix cheat-sheet, shown by C-b ? / C-b h.
-  const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- zoom, C-b = sheet, C-b g grid, C-b v sheets, C-b [/] cap, C-b t exit terminal, C-b : command, C-b q quit";
+  // The key helper panel: the prefix map (commands.HELP_ROWS), shown in the
+  // corner. Two ways in -- it appears the moment the prefix is armed (so the
+  // options are visible without pressing anything, and fades a beat later), and
+  // it stays while C-b ? is held open (dismissed by the next key). Attempting a
+  // dialogue, not a dialogue box: it never takes the keyboard.
+  let cheatSticky = false;
+  let cheatTimer = 0;
+  function cheatHTML() {
+    const line = (r) => `  <span class="k">${r.key}</span>  ${r.what}`;
+    return (
+      "gryce  ·  prefix " + prefixLabel() + "\n" +
+      commands.HELP_ROWS.map(line).join("\n") +
+      "\npointer\n" +
+      commands.HELP_POINTER.map(line).join("\n")
+    );
+  }
+  function prefixLabel() {
+    const p = commands.PREFIX;
+    return (p.ctrl ? "C-" : "") + (p.alt ? "M-" : "") + (p.shift ? "S-" : "") + p.key;
+  }
+  // Show the helper; `sticky` keeps it up (C-b ?) until the next key, else it
+  // fades after a beat (the prefix was armed).
+  function showCheat(sticky) {
+    if (!cheatEl) return;
+    cheatEl.textContent = cheatHTML();
+    cheatEl.hidden = false;
+    cheatSticky = sticky;
+    clearTimeout(cheatTimer);
+    if (!sticky) cheatTimer = setTimeout(() => { if (!cheatSticky) cheatEl.hidden = true; }, 1800);
+  }
+  function hideCheat() {
+    if (!cheatEl) return;
+    cheatSticky = false;
+    clearTimeout(cheatTimer);
+    cheatEl.hidden = true;
+  }
   // The editor's live state, read from Neovim. Milestone 1 keeps a single
   // buffer; the active block's text/caret are a read-only cache of this.
   let nvimMode = "n";
@@ -422,6 +456,9 @@ export async function run(canvas, ui = {}) {
     // suite needs a signal that this handler has run. A plain assignment is
     // synchronous, so it lands during the dispatch itself.
     globalThis.gryceGen = (globalThis.gryceGen || 0) + 1;
+    // A sticky key helper (C-b ?) is dismissed by the next key, whatever it is.
+    // This runs before any branch, so the key that raised it cannot lower it.
+    if (cheatSticky) hideCheat();
     const ctrl = e.ctrlKey || e.metaKey;
     const b = bk();
     // Record the key before deciding anything, and keep the record so each
@@ -436,6 +473,9 @@ export async function run(canvas, ui = {}) {
     if (prefixArmed) {
       e.preventDefault();
       prefixArmed = false;
+      // the armed map was a hint; once the key lands it has done its job. A
+      // sticky one (C-b ?) is handled below and stays.
+      if (!cheatSticky) hideCheat();
       if (commands.isPrefix(e)) { rec.route = "prefix-literal"; return; } // C-b C-b is Neovim's page-up (a literal)
       const name = commands.commandFor(e);
       if (!name) { rec.route = "prefix-unknown"; flash(`no gryce command: ${e.key}`); done(false); return; }
@@ -447,6 +487,7 @@ export async function run(canvas, ui = {}) {
       e.preventDefault();
       rec.route = "prefix-armed";
       prefixArmed = true;
+      showCheat(false); // the moment you arm the prefix, show the map
       return;
     }
 
@@ -586,7 +627,9 @@ export async function run(canvas, ui = {}) {
         done(false);
         return;
       case "help":
-        flash(HELP);
+        // C-b ? is the reference: keep it up until dismissed (any key).
+        showCheat(true);
+        flash("prefix keys: press any key to dismiss");
         done(false);
         return;
       case "exitTerminal":
