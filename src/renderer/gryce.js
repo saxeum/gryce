@@ -1471,6 +1471,13 @@ export async function run(canvas, ui = {}) {
   let frames = 0;
   globalThis.gryceFrames = () => frames;
   globalThis.gryceRenderError = () => globalThis.__gryceRenderError || null;
+  // Draw one frame now, synchronously, and report what went wrong. The suite
+  // uses this instead of waiting on requestAnimationFrame, which throttles when
+  // the window is not presenting: a frame that throws is the failure that
+  // matters, and it is visible without a live loop.
+  globalThis.gryceRenderOnce = () => {
+    try { renderFrame(); return null; } catch (e) { return String((e && e.stack) || e); }
+  };
   function render() {
     if (globalThis.__GREEN_NO_LOOP__) { renderFrame(); return; }
     try { renderFrame(); } catch (e) { globalThis.__gryceRenderError = String(e && e.stack || e); throw e; }

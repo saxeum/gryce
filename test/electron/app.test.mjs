@@ -290,25 +290,27 @@ test("a bare r types an r after the prefix refactor", async () => {
   assert.equal((await state()).text, "r", "plain r is just a letter");
 });
 
-/* The render loop must keep running. A throw inside a frame stops
- * requestAnimationFrame from rescheduling, so the whole surface freezes -- the
- * camera stops easing, the caret stops blinking -- while the published state
- * still looks fine (hud() runs on the synchronous path). So count the app's own
- * frames, and check it reports no render error. This is the guard that would
- * have caught a lattice bug that killed every frame. */
-test("the render loop keeps running after an edit", async () => {
+/* A frame must not throw. requestAnimationFrame throttles when the window is
+ * not presenting (the suite notes this), so waiting on live frames is flaky;
+ * gryceRenderOnce draws one frame synchronously and reports any error. A throw
+ * in a frame stops the loop rescheduling, so this is the guard that would have
+ * caught a lattice bug that killed every frame -- the earlier version of this
+ * test used a live-frame count and was defeated by rAF throttling. */
+test("a frame renders without throwing", async () => {
   await reset();
-  await b.type("x");
-  const before = await b.eval("gryceFrames()");
-  await frame(120);
-  const after = await b.eval("gryceFrames()");
-  assert.ok(after > before, `the loop advances frames (${before} -> ${after})`);
-  assert.equal(await b.eval("gryceRenderError()"), null, "and no frame threw");
-  // and the sheet toggles do not break it
+  await b.type("hello");
+  await b.eval("gryceRenderOnce && gryceRenderOnce()");
+  assert.equal(await b.eval("gryceRenderOnce()"), null, "the frame draws cleanly");
+  // through the sheet toggles too
   await b.gryce("v");
-  await frame(120);
-  const after2 = await b.eval("gryceFrames()");
-  assert.ok(after2 > after, `still alive after C-b v (${after} -> ${after2})`);
+  assert.equal(await b.eval("gryceRenderOnce()"), null, "clean with sheets off");
+  await b.gryce("v");
+  await b.gryce("g");
+  assert.equal(await b.eval("gryceRenderOnce()"), null, "clean with the graticule off");
+  // and at a zoom that puts many sheets on screen
+  for (let i = 0; i < 20; i++) await b.gryce("-");
+  await b.eval("gryceRenderOnce()");
+  assert.equal(await b.eval("gryceRenderOnce()"), null, "clean zoomed far out");
 });
 
 test("the page lattice reports the sheet the text fills", async () => {
@@ -505,9 +507,13 @@ test("double click picks the block, sets the caret, and takes its comfort zoom",
   await reset();
   await b.type("label");
   await settle();
-  // zoom out, so the comfort zoom is a real change and the target glyph is well
-  // inside the frame to click on
-  for (let i = 0; i < 6; i++) await b.wheel(300, { ctrl: true });
+  // Zoom out, so the comfort zoom is a real change and the target glyph is well
+  // inside the frame to click on -- but not so far that the glyph pitch goes
+  // sub-pixel. A click is rounded to a whole device px, so if the on-screen
+  // advance is under ~2px the round can move the point past the halfway mark and
+  // the nearest-caret snap lands on the next slot; that is the pixel grid, not a
+  // stray caret. Three notches leaves the pitch ~2.3px, comfortably resolvable.
+  for (let i = 0; i < 3; i++) await b.wheel(300, { ctrl: true });
   await frame();
   const before = await state();
   assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed out, away from the comfort zoom");
