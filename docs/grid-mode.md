@@ -192,10 +192,15 @@ registers are destroyed every time you Tab away and back, because the buffer
 that held them was overwritten. It is also the reason `neovim-plan.md` §4's
 "fork A" (one buffer per block) kept coming up.
 
-**Multigrid resolves it**: one window per block, each window a stable grid over
-its own buffer. Switching blocks stops being "rewrite the buffer" and becomes
-"which window is focused", so undo, marks and registers survive. The plan's
-fork A is the right model; multigrid is how it is spelled in grid mode.
+**Multigrid makes it cheap**: each block gets its own buffer, and switching is
+`nvim_set_current_buf` -- focus, not a rewrite -- so undo, marks and registers
+survive. The plan's fork A is the right model. (The plan first said "one window
+per block"; measured, one *buffer* per block is enough -- see G5 below.)
+
+One consequence: a buffer id is only meaningful within one engine process. A
+restart reuses the small integer ids, so a stale id could name the WRONG buffer.
+So every sync carries an engine generation, and the renderer drops every block's
+handle when it changes.
 
 ## 6. Milestones
 
@@ -218,9 +223,18 @@ fork A is the right model; multigrid is how it is spelled in grid mode.
    closes a real gap: gryce previously showed **no Neovim messages at all**
    (`E492: ...`, `:s` reports, `:echo`), because they never appear on the window
    grid. `excmd.js` still runs gryce's own `C-b :` line (retiring it is G6).
-5. **G5 -- one window per block.** Blocks stop sharing a buffer (the current
-   `focusActiveBlock` overwrites it, losing undo): one window per block, focus =
-   window, `win_pos` -> block origin.
+5. **G5 -- one buffer per block. DONE (the window part dropped).** The plan said
+   "one window per block". Measured, that is more than the bug needs: the undo
+   loss is caused by blocks SHARING a buffer, and one *buffer* per block fixes it
+   with no window per block at all. Switching a block is `nvim_set_current_buf`
+   (the window shows whatever buffer is current); a block's undo, marks and
+   registers stay its own. Verified in the app: type in block A, make block B
+   (`C-b c`), type there, come back to A, `u` -- A's edit is undone and B is
+   untouched. Under the shared buffer the same `u` found nothing of A's.
+   `win_pos` -> block origin is not needed either: gryce still owns each block's
+   origin on the balloon (it is not Neovim's layout), so Neovim only ever has to
+   show the ACTIVE block. Buttons per block would buy nothing Gryce does not
+   already do with `buffers.js`.
 6. **G6 -- retire the dead half.** Delete `keymap.js`, `excmd.js`, the
    line-based sync, and their tests; update the README controls table; update
    `neovim-plan.md` §3 to point here.
