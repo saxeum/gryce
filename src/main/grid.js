@@ -1,0 +1,274 @@
+/* grid.js - the live screen grid, decoded from Neovim's `redraw` stream.
+ *
+ * In grid mode (`nvim_ui_attach` with `ext_linegrid`) Neovim stops being asked
+ * "what is in the buffer?" and starts *pushing* its screen: a stream of `redraw`
+ * events, each a list of `[name, ...batches]`. The events are DELTAED -- they
+ * say what changed, not the whole screen -- so a correct decoder must keep
+ * running state and apply each event in order:
+ *
+ *   grid_line          paint a run of cells: [grid, row, colStart, cells, wrap]
+ *   grid_clear         forget every cell (grid_resize also clears)
+ *   grid_scroll        move a band of cells, then blank what scrolled in
+ *   grid_cursor_goto   where the cursor is now
+ *   hl_attr_define     map an hl id -> attributes (fg/bg, bold, ...)
+ *   default_colors_set the fallback fg/bg
+ *   mode_info_set /
+ *   mode_change        the mode name (normal/insert/...) for the cursor/HUD
+ *   win_viewport       which buffer range the window shows; MUST be the top
+ *   flush              end of a batch -- the point at which the screen is whole
+ *
+ * Field layouts are Neovim's own (`nvim_get_api_info().ui_events`), NOT guessed
+ * from a sample -- two of them are easy to misread, so they are quoted here:
+ *
+ *   grid_line      (grid, row, col_start, data, wrap)
+ *   grid_scroll    (grid, top, bot, left, right, rows, cols)
+ *   grid_cursor_goto(grid, row, col)
+ *   win_viewport   (grid, win, topline, botline, curline, curcol, line_count,
+ *                   scroll_delta)
+ *
+ * THREE THINGS ARE EASY TO GET WRONG, and all are pinned by tests:
+ *
+ *  1. `grid_line` cells are [text, hlId, repeat]. The repeat is a RUN LENGTH:
+ *     [" ", 0, 40] is forty spaces, not one cell. Ignoring it makes every wide
+ *     line look one character long.
+ *
+ *  2. `grid_line` cells INHERIT the last hl id seen in the same event. A cell
+ *     is often just ["e"] -- same highlight, one char. Treating a missing id as
+ *     0 strips the colour from the middle of every highlighted run.
+ *
+ *  3. `grid_scroll` MOVES cells (a scroll up reuses the rows below); it is not
+ *     "clear and repaint". Applying it as a clear loses the body of a file the
+ *     moment you scroll.
+ *
+ * gryce is a wide-logical-line editor, so it sizes the grid to the buffer and
+ * keeps `wrap` off. Then the grid IS the buffer: every cell painted, no wrap,
+ * and `win_viewport` sits at topline 0 -- the one place where a scrolled window
+ * would mean the screen silently disagrees with the buffer.
+ *
+ * Pure and DOM-free: `apply` takes already-decoded batches. nvim.js owns the
+ * pipe and hands them here, so this module is unit-tested against captured
+ * payloads with no process to spawn.
+ */
+
+// A cell is { ch, hl }. An empty cell is null. Rows are sparse maps col->cell,
+// so a wide grid a line does not reach costs nothing.
+const EMPTY_ROW = () => new Map();
+
+export function createGrid() {
+  const rows = new Map(); // row -> Map(col -> { ch, hl })
+  const hl = new Map(); // hl id -> { fg, bg, bold, italic, ... }
+  let cursor = { row: 0, col: 0 };
+  let mode = "normal";
+  let modeIdx = 0;
+  let modeInfo = [];
+  let defaultColors = { fg: null, bg: null };
+  let viewport = { topline: 0, botline: 0, curline: 0, curcol: 0, lineCount: 0 };
+  let width = 0;
+  let height = 0;
+  let flushed = false;
+
+  const row = (r) => {
+    let m = rows.get(r);
+    if (!m) rows.set(r, (m = EMPTY_ROW()));
+    return m;
+  };
+
+  // Paint one grid_line run, honouring the repeat length and the hl-id
+  // inheritance ("If hl_id is not present the most recently seen hl_id in the
+  // same call should be used").
+  function paintLine(batch) {
+    const [, r, colStart, cells] = batch;
+    const m = row(r);
+    let col = colStart;
+    let lastHl = 0;
+    for (const cell of cells) {
+      const [ch, hlId, repeat = 1] = cell;
+      if (hlId !== undefined && hlId !== null) lastHl = hlId;
+      for (let k = 0; k < repeat; k++) m.set(col++, { ch, hl: lastHl });
+    }
+  }
+
+  // grid_scroll: [grid, top, bot, left, right, rows, cols]. Copy a rectangle of
+  // cells to a shifted position, then blank what scrolled in from outside the
+  // region. `dRows`/`dCols` are deltas (negative = up/left); the spec's sign
+  // convention gives `src = dst + delta`.
+  function scroll(batch) {
+    const [, top, bot, left, right, dRows, dCols = 0] = batch;
+    if (dRows === 0 && dCols === 0) return;
+    // snapshot the region first: dst and src overlap, so a naive in-place copy
+    // would read already-overwritten cells.
+    const snap = new Map();
+    for (let r = top; r < bot; r++) {
+      const src = rows.get(r);
+      if (!src) continue;
+      const cut = new Map();
+      for (const [c, cell] of src) if (c >= left && c < right) cut.set(c, cell);
+      if (cut.size) snap.set(r, cut);
+    }
+    for (let r = top; r < bot; r++) {
+      const m = rows.get(r) || new Map();
+      for (let c = left; c < right; c++) m.delete(c);
+      rows.set(r, m);
+    }
+    for (const [sr, cut] of snap) {
+      const dr = sr - dRows;
+      if (dr < top || dr >= bot) continue;
+      const dm = row(dr);
+      for (const [sc, cell] of cut) {
+        const dc = sc - dCols;
+        if (dc >= left && dc < right) dm.set(dc, cell);
+      }
+    }
+  }
+
+  return {
+    // Apply one redraw event: [name, ...batches].
+    apply([name, ...batches]) {
+      switch (name) {
+        case "grid_resize": {
+          const [grid, w, h] = batches[0];
+          width = w;
+          height = h;
+          rows.clear(); // a resize is a fresh screen
+          break;
+        }
+        case "grid_clear":
+          rows.clear();
+          break;
+        case "grid_line":
+          for (const b of batches) paintLine(b);
+          break;
+        case "grid_scroll":
+          scroll(batches[0]);
+          break;
+        case "grid_cursor_goto": {
+          const [, r, c] = batches[0];
+          cursor = { row: r, col: c };
+          break;
+        }
+        case "hl_attr_define":
+          for (const [id, rgb] of batches) hl.set(id, rgb || {});
+          break;
+        case "default_colors_set": {
+          const [fg, bg] = batches[0];
+          defaultColors = { fg, bg };
+          break;
+        }
+        case "mode_info_set": {
+          const [, info] = batches[0];
+          modeInfo = info || [];
+          break;
+        }
+        case "mode_change": {
+          const [name2, idx] = batches[0];
+          mode = name2;
+          modeIdx = idx;
+          break;
+        }
+        case "win_viewport": {
+          // (grid, win, topline, botline, curline, curcol, line_count,
+          //  scroll_delta) -- note: no horizontal offset is reported here.
+          const [, , topline, botline, curline, curcol, lineCount] = batches[0];
+          viewport = { topline, botline, curline, curcol, lineCount };
+          break;
+        }
+        case "flush":
+          flushed = true; // a whole screen; the caller clears this after a sync
+          break;
+        default:
+          break; // grid_destroy, mouse_on, busy_*, etc: nothing to draw with
+      }
+    },
+
+    // Apply a whole `redraw` notification payload (a list of events).
+    applyRedraw(events) {
+      for (const e of events) this.apply(e);
+    },
+
+    // The viewport must not be scrolled vertically: a non-zero topline means
+    // the window shows only part of the buffer, which cannot happen for a
+    // size-to-fit grid. (Neovim reports no horizontal offset in win_viewport;
+    // a wide grid is what keeps the view horizontal-unscrolled, so there is
+    // nothing to assert on that axis here.) Exposed for a caller and a test.
+    scrolled() {
+      return viewport.topline !== 0;
+    },
+
+    // Read the grid as plain rows of text, for tests and for the renderer's
+    // fallback. `ch` of "" (a double-width continuation) is treated as a space.
+    text() {
+      const out = [];
+      // A sized grid has `height` rows even where nothing was painted, so a
+      // caller can rely on the row count; fall back to the last painted row for
+      // an unsized grid.
+      const maxRow = Math.max(rows.size ? Math.max(...rows.keys()) : -1, height - 1);
+      for (let r = 0; r <= maxRow; r++) {
+        const m = rows.get(r);
+        if (!m || m.size === 0) {
+          out.push("");
+          continue;
+        }
+        const maxCol = Math.max(...m.keys());
+        let s = "";
+        for (let c = 0; c <= maxCol; c++) {
+          const cell = m.get(c);
+          s += cell && cell.ch !== "" ? cell.ch : " ";
+        }
+        out.push(s);
+      }
+      return out;
+    },
+
+    // The cells as a renderer wants them: an array of rows, each an array of
+    // { ch, hl, fg, bg, bold, ... } with the hl attributes resolved.
+    cells() {
+      const out = [];
+      const maxRow = Math.max(rows.size ? Math.max(...rows.keys()) : -1, height - 1);
+      for (let r = 0; r <= maxRow; r++) {
+        const m = rows.get(r);
+        if (!m || m.size === 0) {
+          out.push([]);
+          continue;
+        }
+        const maxCol = Math.max(...m.keys());
+        const rowOut = [];
+        for (let c = 0; c <= maxCol; c++) {
+          const cell = m.get(c);
+          if (!cell) {
+            rowOut.push(null);
+            continue;
+          }
+          const a = hl.get(cell.hl) || {};
+          rowOut.push({ ch: cell.ch, hl: cell.hl, ...a });
+        }
+        out.push(rowOut);
+      }
+      return out;
+    },
+
+    get cursor() {
+      return { ...cursor };
+    },
+    get mode() {
+      return mode;
+    },
+    get modeName() {
+      return modeInfo[modeIdx]?.name || mode;
+    },
+    get defaultColors() {
+      return { ...defaultColors };
+    },
+    get viewport() {
+      return { ...viewport };
+    },
+    get size() {
+      return { width, height };
+    },
+    get flushed() {
+      return flushed;
+    },
+    clearFlushed() {
+      flushed = false;
+    },
+  };
+}
