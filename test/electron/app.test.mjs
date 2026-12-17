@@ -455,22 +455,45 @@ test("double click picks the block, sets the caret, and takes its comfort zoom",
 
 test("double click does not zoom out to fit a long block", async () => {
   await reset();
-  await b.type("a very long line of text that would not fit at the reading zoom");
+  // A block longer than the 80-column field, so "fit the whole text" and "the
+  // comfort zoom" are genuinely different zooms: fitting every column would be
+  // less than half the comfort zoom.
+  await b.type("short ".repeat(30).trim());
   await settle();
-  await b.click(300, 300, { ctrl: true }); // a second block to click on
-  await b.type("x");
+  // Zoom in PAST the comfort zoom, so the double-click has to bring the zoom
+  // back to the comfort zoom rather than hold where it is. Without this a
+  // double-click that did nothing would leave the count already correct and the
+  // test would pass while covering nothing.
+  for (let i = 0; i < 5; i++) await b.wheel(-300, { ctrl: true });
   await settle();
   const before = await state();
-  // double click the long block: framing the whole thing would zoom right out
-  const g = before.blocks[0];
-  const at = await projectPoint(g.origin.lon + g.ratio, g.origin.lat);
+  assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed in, past the comfort zoom");
+
+  // Double-click a point that is actually on screen. The view is pinned to the
+  // field centre (column 40, text.fieldAim), so the block's ORIGIN is far off
+  // the left edge of the frame; the field centre is the point under the pointer.
+  // (The old version of this test aimed at origin + ratio, which lands off the
+  // window -- the browser never delivered it, so the handler never ran.)
+  const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat);
+  assert.ok(at.x > 0 && at.x < before.w && at.y > 0 && at.y < before.h, "the target is on screen");
   await b.dblclick(Math.round(at.x), Math.round(at.y));
   await settle();
+
   const after = await state();
-  assert.ok(after.view.camZoom >= before.view.camZoom, "the zoom did not fall to fit the whole block");
   const b0 = after.blocks[after.active];
-  assert.ok(fieldFillsShortSide(after, b0), "still the comfort zoom for that block");
-  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "on the field centre, so the buffer's start is on screen");
+  // It settled on the comfort zoom: the whole 80-column field across the frame.
+  assert.ok(fieldFillsShortSide(after, b0), "the comfort zoom, a field across the frame");
+  // and it did NOT fall to fit the whole block. The zoom that would fit every
+  // glyph on screen is min(w,h) / (glyphs * ratio * radiusPx-per-unit-camZoom);
+  // the block is far longer than the field, so that zoom is well below the
+  // comfort zoom. Assert the actual zoom is above it -- the regression this test
+  // is named for is one that framed the whole thing and zoomed right out.
+  assert.ok(after.glyphs.length > FIELD_COLUMNS, "the block is longer than the field");
+  const radiusPerZoom = after.radiusPx / after.view.camZoom;
+  const fitAllZoom = Math.min(after.w, after.h) / (after.glyphs.length * b0.ratio * radiusPerZoom);
+  assert.ok(after.view.camZoom > fitAllZoom * 1.2, `did not zoom out to fit the block (${after.view.camZoom.toFixed(2)} vs fit ${fitAllZoom.toFixed(2)})`);
+  // and the view sits on the field centre, so the buffer's start is on screen
+  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "on the field centre");
 });
 
 test("Tab lands on the next block at its own comfort zoom", async () => {
