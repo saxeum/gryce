@@ -78,7 +78,7 @@ const COLOR_CLIP = [0.55, 0.75, 0.9, 1.0]; // the clipboard cap, so it reads as 
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 export async function run(canvas, ui = {}) {
-  const { picker, toastEl, cmdEl } = ui;
+  const { picker, toastEl, cmdEl, completeEl } = ui;
   // The preload exposes a sandboxed filesystem bridge; install it as the file
   // backend, so ":e" / ":w" name real files. This is the one line where the app
   // touches its host -- everything downstream sees only files.js's read/write.
@@ -143,12 +143,20 @@ export async function run(canvas, ui = {}) {
   // in sync(). gryce draws it as chrome along the bottom, like vim's, so the
   // user sees the line Neovim is editing. `pos` is a 1-based caret column.
   const nvimCmdline = { open: false, type: "", line: "", pos: 1 };
+  // The file completions for the current command line: Neovim offers them (it
+  // paints a wildmenu), but the embed reads only the line, so gryce fetches and
+  // draws them. `matches` are relative paths; `forLine` is the line they answer,
+  // so a stale fetch cannot clobber a newer one.
+  const completion = { matches: [], forLine: null, sel: 0 };
 
   // The prefix cheat-sheet, shown by C-b ? / C-b h.
-  const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- font, C-b g grid, C-b [/] cap, C-b : command, C-b q quit";
+  const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- font, C-b g grid, C-b [/] cap, C-b t exit terminal, C-b : command, C-b q quit";
   // The editor's live state, read from Neovim. Milestone 1 keeps a single
   // buffer; the active block's text/caret are a read-only cache of this.
   let nvimMode = "n";
+  // The active buffer's Neovim type ("", "terminal", "nofile", ...). A terminal
+  // buffer is not text to lay out as glyphs, so the renderer needs to know.
+  let nvimBuftype = "";
   // "dirty" means "there are unsaved changes worth losing". An empty block is
   // not that: the app already treats an empty block as disposable (Escape takes
   // it back), so there is nothing for ":e" or ":q" to protect. Only a block
@@ -361,6 +369,18 @@ export async function run(canvas, ui = {}) {
         flash(HELP);
         done(false);
         return;
+      case "exitTerminal":
+        // leave Terminal-JOB mode through the bridge (the stock chord does not
+        // work over nvim_input); a no-op outside a terminal.
+        if (nv && nv.exitTerm) {
+          queue(async () => {
+            const r = await nv.exitTerm();
+            if (r && r.ok) applyNvimState(r);
+            done(false);
+          });
+        }
+        done(false);
+        return;
       case "quit":
         window.close();
         return;
@@ -422,8 +442,16 @@ export async function run(canvas, ui = {}) {
       nvimCmdline.open = false;
       nvimCmdline.line = "";
     }
+    // Fetch the file completions for this line (Neovim's wildmenu, surfaced).
+    refreshCompletion();
+    // The buffer's file and its modified flag, now that Neovim owns :e/:w.
+    // "dirty" used to be gryce's own guess, but with :e/:w/:wq all Neovim's the
+    // only honest source is Neovim itself: &modified is true iff the buffer
+    // differs from its file, and it is exactly what a write clears. Mirror both.
+    if ("path" in st) b.path = st.path ?? null;
+    if (typeof st.buftype === "string") nvimBuftype = st.buftype;
+    if (typeof st.modified === "boolean") b.dirty = st.modified;
     keys.mode = gryceMode(nvimMode);
-    b.dirty = true; // Neovim is authoritative; the block is unsaved
     dirty = true;
   }
 
@@ -551,7 +579,14 @@ export async function run(canvas, ui = {}) {
       queue(async () => {
         const r = await nv.open(String(contents).split("\n"));
         if (r && r.ok) applyNvimState(r);
-        block.dirty = false; // it now matches the file on disk, whatever applyNvimState said
+        // Name the buffer after the file, so Neovim owns the path and the next
+        // sync reports it (gryce no longer guesses the name).
+        if (nv.name) {
+          const nr = await nv.name(path);
+          if (nr && nr.ok) applyNvimState(nr);
+        }
+        block.path = path;
+        block.dirty = false; // it now matches the file on disk
         settleView(true);
         hud();
       });
@@ -581,6 +616,10 @@ export async function run(canvas, ui = {}) {
       queue(async () => {
         const r = await nv.open([""]);
         if (r && r.ok) applyNvimState(r);
+        if (nv.name) {
+          const nr = await nv.name("");
+          if (nr && nr.ok) applyNvimState(nr);
+        }
         settleView(true);
         hud();
       });
@@ -865,11 +904,14 @@ export async function run(canvas, ui = {}) {
       // mode would lag behind. gryceMode() folds cmdline.open in.
       mode: gryceMode(nvimMode), // "insert" | "normal" | "command"
       nvimMode, // the raw Neovim mode string ("n", "i", "v", ...)
+      buftype: nvimBuftype, // "", "terminal", ... -- the active buffer's type
       cmdline: {
         open: cmdline.open, line: cmdline.line, error: cmdline.error,
         // Neovim's own line (a bare ":" / "/" in normal mode), so a test can see
         // exactly what the bottom line shows and where its caret is.
         nvim: { open: nvimCmdline.open, type: nvimCmdline.type, line: nvimCmdline.line, pos: nvimCmdline.pos },
+        // the file completions shown above the line (discovery made visible)
+        completion: completion.matches.slice(),
       },
       clip: { shown: clip.shown, scale: clip.scale, text: clip.text, glyphs: clip.shown && clip.text ? polarClip.layout(clip.text, { scale: clip.scale, poleLon: cam.lon0 }).glyphs.length : 0 },
       pending: keys.pending,
@@ -902,6 +944,7 @@ export async function run(canvas, ui = {}) {
   function hud() {
     publish();
     drawCmdline();
+    drawCompletion();
     const el = document.querySelector("#hud");
     if (el) {
       el.textContent =
@@ -910,6 +953,45 @@ export async function run(canvas, ui = {}) {
         ` · cam ${cam.camZoom.toFixed(2)}x · ratio ${((bk().ratio * 180) / Math.PI).toFixed(2)}°/glyph · ${cam.grid ? "grid" : "no grid"}`;
     }
   }
+
+  // The command line's file argument, if it is a file command we can complete.
+  // Returns { cmd, arg } or null. ":e", ":w", ":r", ":edit" ... all take a path;
+  // the argument is everything after the first space.
+  function fileCommandArg(line) {
+    const m = /^([a-zA-Z]+)\s+(.*)$/.exec(line);
+    if (!m) return null;
+    const cmd = m[1].toLowerCase();
+    if (!["e", "edit", "w", "write", "r", "read", "saveas", "sp", "split", "vsp", "vsplit", "tabedit", "tabe"].includes(cmd)) return null;
+    return { cmd, arg: m[2] };
+  }
+
+  // Ask the bridge for the completions of the current line, and remember them.
+  // Cheap and idempotent: skips when the line has not changed or is not a file
+  // command. A stale result is dropped (it answers an older line).
+  function refreshCompletion() {
+    if (!nv || !nv.complete || !nvimCmdline.open) {
+      completion.matches = [];
+      completion.forLine = null;
+      return;
+    }
+    const fa = fileCommandArg(nvimCmdline.line);
+    if (!fa) {
+      completion.matches = [];
+      completion.forLine = null;
+      return;
+    }
+    const line = nvimCmdline.line;
+    completion.forLine = line;
+    nv.complete(fa.arg).then((r) => {
+      if (!r || !r.ok || completion.forLine !== line) return; // stale
+      completion.matches = Array.isArray(r.matches) ? r.matches : [];
+      completion.sel = Math.min(completion.sel, Math.max(0, completion.matches.length - 1));
+      dirty = true;
+      hud(); // redraw now that the list arrived (the fetch is async)
+    });
+  }
+
+  // Rename function placeholder: drawCmdline defined below.
 
   // Show or hide the command line, with its text and a block caret. It is DOM
   // text, not on the balloon -- a command line is chrome, and it wants to be
@@ -957,6 +1039,33 @@ export async function run(canvas, ui = {}) {
     append(line.slice(0, at));
     append(line.charAt(at) || " ", "caret");
     append(line.slice(at + 1));
+  }
+
+  // Draw the file-completion list above the command line: the matches Neovim
+  // would show in its wildmenu. Shown only while a file command line is open and
+  // there are matches; the first is highlighted (Neovim's Tab would take it).
+  // A genuine tab-completion the user pressed Tab for is Neovim's own behaviour;
+  // this is the LIST, which the embed otherwise loses.
+  function drawCompletion() {
+    if (!completeEl) return;
+    const show = nvimCmdline.open && completion.matches.length > 0;
+    if (show) completeEl.dataset.show = "";
+    else delete completeEl.dataset.show;
+    if (!show) return;
+    completeEl.textContent = "";
+    const max = 10; // show a bounded window; the rest are still reachable by typing
+    for (let i = 0; i < completion.matches.length && i < max; i++) {
+      const name = completion.matches[i];
+      const span = document.createElement("span");
+      span.className = i === completion.sel ? "sel" : "";
+      span.textContent = (i === completion.sel ? "> " : "  ") + name + "\n";
+      completeEl.append(span);
+    }
+    if (completion.matches.length > max) {
+      const more = document.createElement("span");
+      more.textContent = `  … ${completion.matches.length - max} more\n`;
+      completeEl.append(more);
+    }
   }
 
   // --- render --------------------------------------------------------------

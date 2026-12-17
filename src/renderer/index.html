@@ -69,6 +69,31 @@
   #cmdline .err {
     color: #d89f6a;
   }
+  /* the completion list, above the command line: what Neovim would offer for a
+     file argument, made visible. A terminal Neovim paints a wildmenu here; the
+     embed reads the line but not the matches, so gryce draws them. */
+  #complete {
+    position: fixed;
+    left: 0.6rem;
+    bottom: 2.1rem;
+    max-height: 40vh;
+    overflow: hidden;
+    padding: 0.25rem 0.5rem;
+    background: #0a120a;
+    border: 1px solid #16211a;
+    color: #9fd89f;
+    font-size: 0.8em;
+    white-space: pre;
+    user-select: none;
+    display: none;
+  }
+  #complete[data-show] {
+    display: block;
+  }
+  #complete .sel {
+    background: #6ab56a;
+    color: #0a120a;
+  }
   #cmdline .caret {
     background: #6ab56a;
     color: #0a120a;
@@ -77,6 +102,7 @@
 <input id="pick" type="file" accept="application/json,.json" hidden />
 <canvas></canvas>
 <div id="toast"></div>
+<div id="complete"></div>
 <div id="cmdline"></div>
 <div id="clip" hidden aria-hidden="true"></div>
 <div id="hud"></div>
@@ -86,5 +112,6 @@
     picker: document.querySelector("#pick"),
     toastEl: document.querySelector("#toast"),
     cmdEl: document.querySelector("#cmdline"),
+    completeEl: document.querySelector("#complete"),
   });
 </script>

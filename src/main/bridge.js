@@ -35,7 +35,18 @@ export function byteToCodeUnit(line, byte) {
 /* Wrap a raw client into the buffer-level API the IPC surface needs. `open`
  * attaches a buffer and returns a small handle; the handle's methods are what
  * preload.cjs exposes. */
-export function createBridge(client, { buf = 0 } = {}) {
+// The buffer's file name as gryce wants it: relative to the file root, or null
+// when the buffer has no name. Neovim returns an absolute path (or "" for an
+// unnamed buffer); gryce's blocks carry a name relative to GRYCE_ROOT, which is
+// what :e/:w and the document use. `root` is that directory.
+export function toBlockPath(name, root) {
+  if (!name) return null;
+  if (!root) return name;
+  const r = root.endsWith("/") ? root : root + "/";
+  return name.startsWith(r) ? name.slice(r.length) : name;
+}
+
+export function createBridge(client, { buf = 0, root } = {}) {
   const listeners = new Set();
   let attached = false;
 
@@ -111,9 +122,12 @@ export function createBridge(client, { buf = 0 } = {}) {
     // command and the following sync reads it.
     const em = await editorMode();
     if (em.blocking) return { blocking: true, mode: em.mode, modeName: em.mode };
-    const [lines, cur] = await Promise.all([
+    const [lines, cur, name, modified, buftype] = await Promise.all([
       client.request("nvim_buf_get_lines", buf, 0, -1, false),
       client.request("nvim_win_get_cursor", 0),
+      client.request("nvim_buf_get_name", buf),
+      client.request("nvim_buf_get_option", buf, "modified"),
+      client.request("nvim_buf_get_option", buf, "buftype"),
     ]);
     const [row, col] = cur; // row 1-based, col a BYTE offset into that line
     const text = lines.join("\n");
@@ -125,7 +139,10 @@ export function createBridge(client, { buf = 0 } = {}) {
     // The command line is only meaningful while Neovim is in mode "c"; ask for it
     // there, and skip the call otherwise (it would return "" and cost a round-trip).
     const cmdline = em.mode === "c" ? await cmdlineState() : null;
-    return { text, caret, row, byteCol: col, mode: em.mode, modeName: em.mode, cmdline, blocking: false };
+    // The buffer's file (Neovim owns :e/:w now), so the block learns its path.
+    // Neovim counts one buffer per block (fork A); this is the active one.
+    const path = toBlockPath(name, root);
+    return { text, caret, row, byteCol: col, mode: em.mode, modeName: em.mode, cmdline, path, modified: !!modified, buftype: buftype || "", blocking: false };
   }
 
   // write gryce -> Neovim: a (line, codeUnitCol) pushed as a byte column.
@@ -155,7 +172,27 @@ export function createBridge(client, { buf = 0 } = {}) {
     const before = em.blocking ? 0 : await changedtick();
     await input(keys);
     if (!em.blocking) await settled(before);
+    await enterTerminalJobMode();
     return sync();
+  }
+
+  // A terminal opened in the embed lands in Terminal-NORMAL mode ("nt"), where a
+  // typed `echo hi` is parsed as normal-mode commands -- so it would run as
+  // motions/operators and never reach the shell. A real `:terminal` opens in
+  // Terminal-JOB mode ("t"). Restore that: when the active buffer is a terminal
+  // we have not yet entered (a fresh one), send `i` to drop into job mode. We
+  // only do it once per terminal buffer, so a deliberate `<C-\><C-n>` back to
+  // terminal-normal mode is respected.
+  const termEntered = new Set();
+  async function enterTerminalJobMode() {
+    const m = await editorMode();
+    if (m.blocking || m.mode !== "nt") return;
+    const bt = await client.request("nvim_buf_get_option", buf, "buftype");
+    if (bt !== "terminal") return;
+    const id = await client.request("nvim_get_current_buf");
+    if (termEntered.has(id)) return;
+    termEntered.add(id);
+    await input("i");
   }
 
   // Drive Neovim's pointer over the buffer: a press/drag/release in visual mode,
@@ -174,6 +211,15 @@ export function createBridge(client, { buf = 0 } = {}) {
     return { line: line0 + 1, byteCol: col };
   }
 
+  // Name the buffer after a file, so Neovim owns the block's path (it resolves a
+  // relative name against its cwd, GRYCE_ROOT). Used by gryce's own load path so
+  // the buffer name, not a gryce-side guess, is the single source of truth.
+  async function setName(name) {
+    const n = String(name ?? "");
+    await client.request("nvim_buf_set_name", buf, n);
+    return sync();
+  }
+
   // Replace the whole buffer (a load, or a fresh block's initial text).
   async function setLines(arr) {
     const em = await editorMode();
@@ -182,8 +228,34 @@ export function createBridge(client, { buf = 0 } = {}) {
   }
 
 
+  // The file completion Neovim would offer for a command line, so gryce can SHOW
+  // it. A terminal Neovim paints a wildmenu when you press Tab; the embed reads
+  // getcmdline() for the text but not the matches, so discovery was invisible
+  // (you had to know the name). `arg` is the text after the command (e.g. after
+  // ":e "); returns relative paths, directories with a trailing "/".
+  async function complete(arg) {
+    const pat = String(arg ?? "");
+    return client.request("nvim_call_function", "getcompletion", [pat, "file"]);
+  }
+
+  // Leave Terminal-JOB mode ("t") for Terminal-NORMAL mode ("nt"). The stock
+  // chord `<C-\><C-n>` works over nvim_input from JOB mode (it is a no-op from
+  // normal mode, which is fine -- you are already out). From normal mode a plain
+  // `:q` then closes the terminal window, and the spare window keeps the engine
+  // alive (src/main/nvim/gryce.lua). Used by gryce's C-b prefix command.
+  async function exitTerminal() {
+    const bt = await client.request("nvim_buf_get_option", buf, "buftype");
+    if (bt !== "terminal") return sync();
+    const m = await editorMode();
+    if (m.mode === "t") await input("<C-\\><C-n>");
+    return sync();
+  }
+
   return {
     attach,
+    setName,
+    complete,
+    exitTerminal,
     sync,
     caret,
     input,
