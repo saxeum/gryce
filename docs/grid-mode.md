@@ -202,6 +202,16 @@ restart reuses the small integer ids, so a stale id could name the WRONG buffer.
 So every sync carries an engine generation, and the renderer drops every block's
 handle when it changes.
 
+A second, subtler one G5 exposed: a queued sync must be applied to the block it
+was READ for, not to whichever block is active when it lands. With one shared
+buffer the two were always the same. With one buffer per block they differ for a
+moment whenever a switch is queued behind an in-flight keystroke -- bk() is the
+new block, Neovim is still on the old one, and the old one's sync is on its way
+back. Writing that sync to bk() moves text between blocks (measured: type, then
+`C-b c` quickly, and the typed text appeared in the new, empty block). So the
+renderer tracks the block whose buffer is current, and every switch goes through
+one helper that updates it.
+
 ## 6. Milestones
 
 1. **G1 -- decode the grid. DONE.** `src/main/grid.js`: a pure decoder for the
