@@ -97,6 +97,22 @@ export function createGridSession(client) {
     return activeGrid === null ? null : set.grids().get(activeGrid) || null;
   }
 
+  // The message grid (cmdline, messages, :echo output), as plain rows of cells.
+  // In multigrid this is NOT the window grid, so the surface reads it separately
+  // -- it is the only place `E492: ...` and other messages appear.
+  function message() {
+    const g = set.messageGrid();
+    if (!g) return { rows: [], cursor: { row: 0, col: 0 }, defaults: {}, row: set.messageRow(), scrolled: false };
+    return {
+      rows: g.cells(),
+      text: g.text(),
+      cursor: g.cursor,
+      defaults: g.defaultColors,
+      row: set.messageRow(),
+      scrolled: set.messageScrolled(),
+    };
+  }
+
   return {
     attach,
     fit,
@@ -110,5 +126,6 @@ export function createGridSession(client) {
     viewport: () => (currentGrid() ? currentGrid().viewport : {}),
     defaults: () => (currentGrid() ? currentGrid().defaultColors : {}),
     gridId: () => activeGrid,
+    message,
   };
 }

@@ -93,6 +93,9 @@ async function gridPayload() {
     mode: gridsession.mode(),
     viewport: gridsession.viewport(),
     defaultColors: gridsession.defaults(),
+    // The message grid: cmdline, messages and :echo output. In multigrid it is
+    // not the window grid, so it travels separately (docs/grid-mode.md, G4).
+    message: gridsession.message(),
   };
 }
 

@@ -215,3 +215,48 @@ test("gridSet applies global events to every grid, including ones seen later", (
   assert.equal(set.grids().get(2).cells()[0][0].foreground, 1122867,
     "a grid created after the hl definition still knows the colour");
 });
+
+// --- the message grid: cmdline, messages, :echo output ----------------------
+test("gridSet names the message grid from msg_set_pos", () => {
+  const { createGridSet } = gridmod;
+  const set = createGridSet();
+  set.apply(["msg_set_pos", [3, 11, false, " ", 200, 1]]);
+  assert.equal(set.messageGridId(), 3);
+  assert.equal(set.messageRow(), 11);
+  assert.equal(set.messageScrolled(), false);
+  assert.ok(set.messageGrid(), "the message grid is reachable");
+});
+
+test("gridSet paints message content onto the message grid", () => {
+  const { createGridSet } = gridmod;
+  const set = createGridSet();
+  set.apply(["msg_set_pos", [3, 11, false, " ", 200, 1]]);
+  set.apply(["grid_line", [3, 0, 0, [["E", 30], ["4"], ["9"], ["2"], [":", 30], [" bad command", 30]], false]]);
+  const g = set.messageGrid();
+  assert.equal(g.text()[0].replace(/\s+$/, ""), "E492: bad command");
+  assert.equal(g.cells()[0][0].foreground, undefined); // hl 30 not defined here
+});
+
+test("msg_clear empties the message grid but leaves the window grid alone", () => {
+  const { createGridSet } = gridmod;
+  const set = createGridSet();
+  set.apply(["win_pos", [2, 1000, 0, 0, 20, 5]]);
+  set.apply(["msg_set_pos", [3, 11, false, " ", 200, 1]]);
+  set.apply(["grid_line", [2, 0, 0, [["buffer", 0]], false]]);
+  set.apply(["grid_line", [3, 0, 0, [["a message", 0]], false]]);
+  set.apply(["msg_clear", []]);
+  assert.equal((set.messageGrid().text()[0] || "").replace(/\s+$/, ""), "", "the message is gone");
+  assert.equal(set.grids().get(2).text()[0].replace(/\s+$/, ""), "buffer", "the buffer is untouched");
+});
+
+test("the message grid is separate from the window grid, and its caret too", () => {
+  const { createGridSet } = gridmod;
+  const set = createGridSet();
+  set.apply(["win_pos", [2, 1000, 0, 0, 20, 5]]);
+  set.apply(["msg_set_pos", [3, 11, false, " ", 200, 1]]);
+  // the cmdline is typed on the message grid; its caret is that grid's cursor
+  set.apply(["grid_line", [3, 0, 0, [[":", 0], ["e foo", 0]], false]]);
+  set.apply(["grid_cursor_goto", [3, 0, 5]]);
+  assert.equal(set.messageGrid().cursor.col, 5, "the cmdline caret lives on the message grid");
+  assert.equal(set.grids().get(2).cursor.col, 0, "the window cursor is untouched");
+});

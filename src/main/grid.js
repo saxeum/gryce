@@ -346,6 +346,14 @@ export function createGridSet() {
   const byId = new Map(); // grid id -> grid
   const winToGrid = new Map(); // window id -> grid id (from win_pos/win_viewport)
   const globalEvents = []; // hl_attr_define, default_colors_set, mode_* replayed
+  // The MESSAGE grid (msg_set_pos): in multigrid the command line, messages and
+  // `:echo` output are not on a window grid, they are here. `row` is where it
+  // sits on the default grid (grid 1); the content is its own row 0. It is the
+  // only place `E492: ...`, `:s` reports and `/`-search prompts appear, so a
+  // surface that ignores it shows an editor that silently swallows errors.
+  let msgGridId = null;
+  let msgRow = 0;
+  let msgScrolled = false;
 
   const at = (id) => {
     let g = byId.get(id);
@@ -381,6 +389,27 @@ export function createGridSet() {
         }
         return;
       }
+      if (name === "msg_set_pos") {
+        // (grid, row, scrolled, sep_char, zindex, compindex): name the message
+        // grid and where it sits. Its content still arrives as ordinary
+        // grid_line/grid_cursor_goto batches naming that grid, so nothing else
+        // is needed to paint it.
+        for (const b of batches) {
+          if (typeof b[0] === "number") {
+            msgGridId = b[0];
+            msgRow = b[1];
+            msgScrolled = !!b[2];
+            at(b[0]).apply([name, b]);
+          }
+        }
+        return;
+      }
+      if (name === "msg_clear") {
+        // No arguments: clear the message grid. (It is the one grid whose
+        // content is not part of the buffer, so clearing it cannot lose data.)
+        if (msgGridId !== null) at(msgGridId).apply(["grid_clear", [msgGridId]]);
+        return;
+      }
       if (GRID_FIRST.has(name)) {
         for (const b of batches) {
           if (typeof b[0] === "number") at(b[0]).apply([name, b]);
@@ -409,6 +438,22 @@ export function createGridSet() {
 
     grids() {
       return byId;
+    },
+
+    // The message grid (cmdline, messages, :echo output), or null before
+    // `msg_set_pos` has named it. `row` is its position on the default grid and
+    // `scrolled` says whether the message area is covering other grids.
+    messageGrid() {
+      return msgGridId === null ? null : byId.get(msgGridId) || null;
+    },
+    messageRow() {
+      return msgRow;
+    },
+    messageScrolled() {
+      return msgScrolled;
+    },
+    messageGridId() {
+      return msgGridId;
     },
   };
 }
