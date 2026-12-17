@@ -91,6 +91,13 @@ probe (`src/main/nvim.js`):
   the deltas -- after growing a 70-wide grid it repainted from column 39,
   assuming 0..38 survived. A decoder that clears on resize (ours did) loses that
   content, which showed up as a line silently shifting right.
+- **Messages and the cmdline are on the message grid, not the window grid.**
+  `msg_set_pos` names it; its content (`E492: ...`, `:echo` output, the `:`/`/`
+  line) arrives as ordinary `grid_line` batches against that grid id, and
+  `msg_clear` empties it. This is the only place a message appears, so a surface
+  that reads only the window grid shows an editor that silently swallows errors.
+  The message grid's cursor is the cmdline caret -- but it sits at (0,0) for a
+  plain message, so a caret is drawn only in a `cmdline_*` mode.
 - **Chrome is in the grid, and strippable.** A default attach paints the
   statusline and ruler into the bottom rows; `laststatus=0 noshowcmd noruler`
   removes them, leaving data rows plus one blank.
@@ -204,15 +211,29 @@ fork A is the right model; multigrid is how it is spelled in grid mode.
    `gridBuffer`/`gridBackgrounds`, and `src/renderer/gridcolour.js` mapping an hl
    id to an rgba. The active block draws from the grid when available; inactive
    blocks stay on the text path. `test/geometry.test.js`, `test/gridcolour.test.js`.
-4. **G4 -- cmdline from the grid.** Show the message/`:`/`/` line. In multigrid
-   that is the `msg_set_pos` grid, not the window grid, so it needs its own
-   decoder route; retire `excmd.js`.
+4. **G4 -- cmdline and messages from the grid. DONE.** `msg_set_pos` names the
+   message grid; `msg_clear` empties it; its content arrives as ordinary
+   `grid_line`/`grid_cursor_goto` batches. `src/renderer/messageline.js` turns its
+   cells into coloured runs plus a caret, and `drawCmdline` shows them. This
+   closes a real gap: gryce previously showed **no Neovim messages at all**
+   (`E492: ...`, `:s` reports, `:echo`), because they never appear on the window
+   grid. `excmd.js` still runs gryce's own `C-b :` line (retiring it is G6).
 5. **G5 -- one window per block.** Blocks stop sharing a buffer (the current
    `focusActiveBlock` overwrites it, losing undo): one window per block, focus =
    window, `win_pos` -> block origin.
 6. **G6 -- retire the dead half.** Delete `keymap.js`, `excmd.js`, the
    line-based sync, and their tests; update the README controls table; update
    `neovim-plan.md` §3 to point here.
+
+   **A confinement gap this exposes.** `excmd.js`'s `:w`/`:e` go through
+   `servePath.js`, which refuses a path outside `GRYCE_ROOT`. Neovim's own `:w`
+   does not: measured, `:w /tmp/x` writes the file, because a plain `:` is already
+   forwarded to the engine and the engine is unconfined (its cwd is `GRYCE_ROOT`
+   only as a convenience -- `main.js` says as much). So retiring `excmd.js` makes
+   Neovim the only writer, and `servePath.js` stops guarding writes. That is fine
+   if the confinement milestone lands bwrap (as `neovim-plan.md` plans); until
+   then, `:w` can leave the root. Not new to this branch -- `master` already
+   forwards `:` -- but retiring `excmd.js` is when it becomes the whole story.
 
 **Order changed by measurement.** The plan first put multigrid last (G5). The
 single-grid split bleed (§2) makes single-grid mode unusable *now*, so multigrid
