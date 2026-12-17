@@ -31,6 +31,39 @@ suite("attach once, and it is idempotent", async () => {
   await c.close();
 });
 
+suite("multigrid: the active window's grid is its buffer, with no split bleed", async () => {
+  const c = await fresh();
+  const s = createGridSession(c);
+  await s.attach();
+  // a spare split, as gryce's engine keeps for :q -- in multigrid it gets its own
+  // grid and must NOT leak into the active window's
+  await c.request("nvim_command", "belowright split");
+  await c.request("nvim_command", "wincmd p");
+  await c.request("nvim_buf_set_lines", 0, 0, -1, false, ["clean buffer", "second"]);
+  await s.fit(["clean buffer", "second"]);
+  await c.request("nvim_command", "redraw!");
+  await sleep(300);
+  const rows = trimmed(s.text());
+  assert.deepEqual(rows.slice(0, 2), ["clean buffer", "second"], "no divider or filler leaked in");
+  assert.ok(!rows.some((r) => r.includes("│")), "no vertical split divider in the active grid");
+  await c.close();
+});
+
+suite("multigrid: a grid wider than the window still shows the whole line", async () => {
+  const c = await fresh();
+  const s = createGridSession(c);
+  await s.attach();
+  const long = "Z".repeat(90);
+  await c.request("nvim_buf_set_lines", 0, 0, -1, false, [long]);
+  await s.fit([long]);
+  await c.request("nvim_command", "redraw!");
+  await sleep(300);
+  const row0 = s.text()[0];
+  assert.equal(row0.length, 90, "the grid holds all 90 columns regardless of window width");
+  assert.equal(row0, long);
+  await c.close();
+});
+
 suite("the grid shows the buffer text, and does not wrap", async () => {
   const c = await fresh();
   const s = createGridSession(c);
@@ -92,17 +125,18 @@ suite("editing through the bridge shows up in the grid", async () => {
   await c.close();
 });
 
-suite("the message row is the last row, and fit reserves it", async () => {
+suite("in multigrid the window grid is pure data: N lines, N rows, no filler", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
-  // 2 buffer lines need 3 grid rows: the last is the message/cmdline row.
+  // Multigrid puts the message/cmdline on its own grid, so the window grid needs
+  // exactly the line count -- one extra row would paint a "~" filler.
   await c.request("nvim_buf_set_lines", 0, 0, -1, false, ["one", "two"]);
   const { rows } = await s.fit(["one", "two"]);
-  assert.equal(rows, 3);
+  assert.equal(rows, 2);
   await c.request("nvim_command", "redraw!");
   await sleep(300);
-  assert.equal(s.size().height, 3);
-  assert.deepEqual(trimmed(s.text()).slice(0, 2), ["one", "two"]);
+  assert.equal(s.size().height, 2);
+  assert.deepEqual(trimmed(s.text()), ["one", "two"], "no filler row below the buffer");
   await c.close();
 });

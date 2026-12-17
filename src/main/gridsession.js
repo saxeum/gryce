@@ -1,44 +1,71 @@
 /* gridsession.js - attach a UI to the embedded Neovim and keep a live grid.
  *
- * This is G2 of docs/grid-mode.md: the bridge from "Neovim is a process we poll"
- * to "Neovim pushes its screen". One UI is attached per client (Neovim refuses a
- * second attach on the same channel: "UI already attached"), so the session owns
- * the single attach and the single grid.
+ * G2 of docs/grid-mode.md: the bridge from "Neovim is a process we poll" to
+ * "Neovim pushes its screen". One UI is attached per client (Neovim refuses a
+ * second attach on the same channel: "UI already attached").
  *
- *   attach()          nvim_ui_attach(ext_linegrid, rgb) + strip chrome; idempotent
- *   fit(lines)        size the grid to a whole buffer (nvim_ui_try_resize)
- *   cells()           the grid as rows of { ch, hl, ... } for the renderer
+ *   attach()          nvim_ui_attach(ext_linegrid, ext_multigrid, rgb); strip chrome
+ *   fit(lines)        size the ACTIVE WINDOW's grid to a whole buffer
+ *   cells()           the current window's grid as rows of { ch, hl, ... }
+ *
+ * MULTIGRID, NOT ONE GRID. The plan first said "single grid for G1-G4, multigrid
+ * for G5". Measurement killed that: gryce's engine keeps a spare `vsplit` open so
+ * a `:q` closes a window instead of killing the process (nvim/gryce.lua), and
+ * with a single grid that spare paints a SPLIT into the one screen -- a "|"
+ * divider and "@@@" fillers. There is no way to point a single grid at just the
+ * active window, so the grid was never "the buffer", it was the whole layout.
+ *
+ * `ext_multigrid` gives each window its own grid. Two measured consequences make
+ * it not just necessary but better:
+ *
+ *   - the active window's grid IS its buffer -- no split bleed;
+ *   - `nvim_ui_try_resize_grid(grid, w, h)` sizes a grid INDEPENDENTLY of the
+ *     window, so a 75-column grid fits a 38-column window and row 0 shows all 75
+ *     columns with NO horizontal scroll (the window still clips a 39-wide slice,
+ *     but the grid does not, which is what gryce reads). That is the property the
+ *     whole wide-line model needs (docs/grid-mode.md §3).
  *
  * The old bridge (`bridge.sync`) keeps working alongside: attaching a UI does not
  * disturb nvim_input / nvim_buf_get_lines. The grid is the *presentation*; the
- * bridge is the *model*. G3 moves the renderer onto the grid; until then both
- * exist, and a test asserts they agree on the text.
- *
- * Chrome is stripped because it would otherwise be painted into grid rows we
- * treat as data: the statusline and ruler are what a default attach shows. The
- * one row we DO keep is the last -- Neovim's message/cmdline line -- which G4
- * reads for ":" and "/".
+ * bridge is the *model*. G3 draws the active block from the grid; a test asserts
+ * the two agree on the text.
  */
-import { createGrid, fitGrid } from "./grid.js";
+import { createGridSet, fitGrid } from "./grid.js";
 
-// The options that must be off for the grid to be the buffer. Sent once at
-// attach. `wrap=false` is the load-bearing one (docs/grid-mode.md §3): without
-// it a long line folds and the (row,col) mapping breaks.
+// The options that must be off for the grid to be the buffer: a statusline and
+// ruler would paint into rows we treat as data. `wrap=false` is the load-bearing
+// one (docs/grid-mode.md §3) -- without it a long line folds and (row,col) breaks.
 const CHROME_OFF = [
   ["wrap", false],
-  ["laststatus", 0], // no statusline row
+  ["laststatus", 0],
   ["showcmd", false],
   ["ruler", false],
 ];
 
 export function createGridSession(client) {
-  const grid = createGrid();
+  const set = createGridSet();
   let attached = false;
-  client.onNotify("redraw", (events) => grid.applyRedraw(events));
+  let activeGrid = null; // the grid id for the window we last fitted
+  let lastFit = null; // the size we last asked for, so a no-op fit is free
+  client.onNotify("redraw", (events) => set.applyRedraw(events));
+
+  // The grid id for the current window, resolving it from Neovim each time: the
+  // window a grid belongs to is only known from `win_pos` (a window hidden and
+  // reshown, or a switch, changes it), so caching the id without the window is
+  // how a UI ends up drawing a stale one.
+  async function currentGridId() {
+    const win = await client.request("nvim_get_current_win");
+    const id = set.gridIdForWindow(win);
+    return { win, id };
+  }
 
   async function attach() {
     if (attached) return { ok: true, already: true };
-    await client.request("nvim_ui_attach", 80, 24, { ext_linegrid: true, rgb: true });
+    await client.request("nvim_ui_attach", 80, 24, {
+      ext_linegrid: true,
+      ext_multigrid: true,
+      rgb: true,
+    });
     for (const [name, value] of CHROME_OFF) {
       await client.request("nvim_set_option_value", name, value, {});
     }
@@ -46,23 +73,42 @@ export function createGridSession(client) {
     return { ok: true };
   }
 
-  // Resize the grid to hold `lines` entirely. Returns the size Neovim settled on
-  // (it may round a narrow request up -- there is a minimum width).
+  // Size the ACTIVE WINDOW's grid to hold `lines` entirely. Returns the size
+  // asked for (the grid is our own; Neovim honours it as long as the process has
+  // space, and gryce's surface is the whole screen). The resize is skipped when
+  // the wanted size has not changed, so a keystroke that does not grow the
+  // buffer costs no resize -- the caller fits on every edit.
   async function fit(lines) {
     const { cols, rows } = fitGrid(lines);
-    await client.request("nvim_ui_try_resize", cols, rows);
+    const { id } = await currentGridId();
+    if (id === null) return { cols, rows, noGrid: true }; // window not announced yet
+    activeGrid = id;
+    if (!lastFit || lastFit.cols !== cols || lastFit.rows !== rows || lastFit.id !== id) {
+      await client.request("nvim_ui_try_resize_grid", id, cols, rows);
+      lastFit = { id, cols, rows };
+    }
     return { cols, rows };
+  }
+
+  // The grid the caller should read: the one we last fitted (the active window's),
+  // or null before any fit. `activeGrid` is the id; the grid object is looked up
+  // live so a re-created grid is not stale.
+  function currentGrid() {
+    return activeGrid === null ? null : set.grids().get(activeGrid) || null;
   }
 
   return {
     attach,
     fit,
-    grid,
-    cells: () => grid.cells(),
-    text: () => grid.text(),
-    cursor: () => grid.cursor,
-    mode: () => grid.mode,
-    size: () => grid.size,
-    viewport: () => grid.viewport,
+    set,
+    grid: () => currentGrid(),
+    cells: () => (currentGrid() ? currentGrid().cells() : []),
+    text: () => (currentGrid() ? currentGrid().text() : []),
+    cursor: () => (currentGrid() ? currentGrid().cursor : { row: 0, col: 0 }),
+    mode: () => (currentGrid() ? currentGrid().mode : "normal"),
+    size: () => (currentGrid() ? currentGrid().size : { width: 0, height: 0 }),
+    viewport: () => (currentGrid() ? currentGrid().viewport : {}),
+    defaults: () => (currentGrid() ? currentGrid().defaultColors : {}),
+    gridId: () => activeGrid,
   };
 }

@@ -29,6 +29,7 @@ import { createSink, newSessionId, logDir } from "./logsink.js";
 import { note as logEntry, formatEntry } from "../renderer/inputlog.js";
 import { createClient } from "./nvim.js";
 import { createBridge } from "./bridge.js";
+import { createGridSession } from "./gridsession.js";
 import { createRestartPolicy } from "./restart.js";
 
 // This file's directory: src/main/. The renderer it serves lives in a sibling,
@@ -81,6 +82,19 @@ ipcMain.handle("gryce:write", async (_e, path, text) => {
     return { ok: false, error: `cannot write: ${err.message}` };
   }
 });
+
+// The grid session's state as a plain object for the renderer: the cells (each
+// { ch, hl, ...hl attrs }) plus where the cursor and the default colours are.
+// Straight JSON -- the renderer resolves colours with geometry.rgbaFromInt.
+async function gridPayload() {
+  return {
+    cells: gridsession.cells(),
+    cursor: gridsession.cursor(),
+    mode: gridsession.mode(),
+    viewport: gridsession.viewport(),
+    defaultColors: gridsession.defaults(),
+  };
+}
 
 // --- the editing bridge: input / sync / caret / attach -----------------------
 // The renderer is sandboxed; these are the only calls that reach Neovim. Each
@@ -171,6 +185,45 @@ ipcMain.handle("gryce:list", async (_e, dir) => {
   }
 });
 
+// --- the grid: attach a UI, size it, read the screen -------------------------
+// G2 of docs/grid-mode.md. The grid is the *presentation* (cells Neovim pushes,
+// with per-cell highlights); the bridge above stays the *model*. Both read the
+// same Neovim, so they cannot diverge -- attaching a UI does not disturb
+// nvim_input / nvim_buf_get_lines (a test asserts the two agree on the text).
+ipcMain.handle("gryce:grid:attach", async () => {
+  try {
+    if (!gridsession) return { ok: false, error: "no engine" };
+    return { ok: true, ...(await gridsession.attach()) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+// Size the grid to a buffer (an array of lines), so every cell is painted and
+// the window never scrolls. Redraws and returns the cells, so one round-trip
+// both tells Neovim the size and reads the result.
+ipcMain.handle("gryce:grid:fit", async (_e, lines) => {
+  try {
+    if (!gridsession) return { ok: false, error: "no engine" };
+    await gridsession.attach();
+    const size = await gridsession.fit(Array.isArray(lines) ? lines.map(String) : []);
+    await nvim.request("nvim_command", "redraw!"); // a flushed, whole screen
+    return { ok: true, size, ...(await gridPayload()) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle("gryce:grid:read", async () => {
+  try {
+    if (!gridsession) return { ok: false, error: "no engine" };
+    await nvim.request("nvim_command", "redraw!");
+    return { ok: true, ...(await gridPayload()) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
 ipcMain.handle("gryce:nv:open", async (_e, lines) => {
   try {
     await bridge.attach();
@@ -246,6 +299,7 @@ function createWindow() {
 //     but not fatal (plan §10: "restart on crash and re-read blocks").
 let nvim = null;
 let bridge = null;
+let gridsession = null; // the UI-attached screen grid (docs/grid-mode.md, G2)
 const restartPolicy = createRestartPolicy();
 const GRYCE_LUA = resolve(HERE, "nvim/gryce.lua");
 function startNeovim() {
@@ -254,6 +308,7 @@ function startNeovim() {
   // guard and lands in the Files milestone.)
   nvim = createClient({ cwd: FILE_ROOT, args: ["--embed", "--headless", "-u", "NONE", "-c", `luafile ${GRYCE_LUA}`] });
   bridge = createBridge(nvim, { root: FILE_ROOT });
+  gridsession = createGridSession(nvim);
   restartPolicy.started();
   logNote("nvim started");
   nvim.onExit((info) => {

@@ -45,6 +45,16 @@
  * and `win_viewport` sits at topline 0 -- the one place where a scrolled window
  * would mean the screen silently disagrees with the buffer.
  *
+ * ONE GRID IS NOT ENOUGH (measured, and it changes the plan): gryce's engine
+ * keeps a spare `vsplit` open at all times so a `:q` closes a window instead of
+ * killing the process (nvim/gryce.lua). With a single grid that spare paints a
+ * SPLIT into the one screen -- a "|" divider and "@@@" fillers -- so the grid is
+ * not the buffer, it is the whole editor layout. `ext_multigrid` gives each
+ * window its own grid, so the active window's grid IS its buffer. So gryce runs
+ * multigrid, and this module decodes a SET of grids (see createGridSet), one per
+ * window, picking the current window's. `createGrid` remains the single-grid
+ * decoder the unit tests drive directly.
+ *
  * Pure and DOM-free: `apply` takes already-decoded batches. nvim.js owns the
  * pipe and hands them here, so this module is unit-tested against captured
  * payloads with no process to spawn.
@@ -54,21 +64,24 @@
 // so a wide grid a line does not reach costs nothing.
 const EMPTY_ROW = () => new Map();
 
-// How wide/tall to make the grid so it holds a whole buffer without scrolling.
+// How wide/tall to make a grid so it holds a whole buffer without scrolling.
 // gryce sizes the grid to the buffer (docs/grid-mode.md §3): every cell painted,
 // no wrap, no window scroll, so grid (row,col) is buffer (line-1,col).
 //
 // Two things are not obvious and are pinned by tests:
 //
-//  1. The last grid row is Neovim's MESSAGE / CMDLINE line, not a data row. So a
-//     grid for N buffer lines needs N + 1 rows -- with N rows the last line has
-//     nowhere to go and is simply not drawn (measured).
+//  1. The grid height is the buffer's LINE COUNT, with no extra row. In MULTIGRID
+//     -- which gryce uses (see the header) -- messages and the command line get
+//     their own grid (`msg_set_pos` targets grid 3, not the window's), so the
+//     window grid is pure data: a 2-line buffer in a 2-row grid shows exactly two
+//     rows. Give it a third row and Neovim paints a "~" filler below the buffer.
+//     (This was "lineCount + 1" in the first cut, from a SINGLE-grid measurement
+//     where the last row really was the message line -- multigrid changed it.)
 //  2. There is a MINIMUM width (12 cols on this Neovim): nvim_ui_try_resize
 //     rounds a request up, so a narrow grid is wider than asked. Harmless, but
 //     it means we never get a one-cell grid.
 export const MAX_COLS = 2000;
 export const MAX_ROWS = 500;
-export const MESSAGE_ROWS = 1; // the cmdline/message line at the bottom
 export const MIN_COLS = 12;
 
 export function fitGrid(lines, { maxCols = MAX_COLS, maxRows = MAX_ROWS } = {}) {
@@ -80,7 +93,7 @@ export function fitGrid(lines, { maxCols = MAX_COLS, maxRows = MAX_ROWS } = {}) 
     if (n > widest) widest = n;
   }
   const cols = Math.max(MIN_COLS, Math.min(widest, maxCols));
-  const rows = Math.max(1, Math.min(lines.length + MESSAGE_ROWS, maxRows));
+  const rows = Math.max(1, Math.min(lines.length, maxRows));
   return { cols, rows };
 }
 
@@ -156,10 +169,22 @@ export function createGrid() {
     apply([name, ...batches]) {
       switch (name) {
         case "grid_resize": {
-          const [grid, w, h] = batches[0];
+          // A resize CHANGES DIMENSIONS; it does not clear. Neovim preserves the
+          // cells and sends only the deltas -- after growing a 70-wide grid it
+          // repainted from column 39, assuming 0..38 were still there. Clearing
+          // here (as this used to) loses that content. Where a clear really is
+          // wanted Neovim sends `grid_clear` itself (it always does in
+          // single-grid mode), so trusting the event is both correct and simpler.
+          //
+          // Cells outside the new bounds are dropped: a shrunk grid must not
+          // keep painting columns/rows it no longer has.
+          const [, w, h] = batches[0];
           width = w;
           height = h;
-          rows.clear(); // a resize is a fresh screen
+          for (const [r, m] of rows) {
+            if (r >= h) { rows.delete(r); continue; }
+            for (const c of m.keys()) if (c >= w) m.delete(c);
+          }
           break;
         }
         case "grid_clear":
@@ -299,6 +324,91 @@ export function createGrid() {
     },
     clearFlushed() {
       flushed = false;
+    },
+  };
+}
+
+
+// --- a SET of grids: one per window (ext_multigrid) -------------------------
+//
+// gryce runs multigrid (see the header): Neovim gives each window its own grid,
+// so the current window's grid is its buffer with no split bleed. This wraps
+// several `createGrid`s and routes each event to the grid it names.
+//
+// Routing, from Neovim's own event arities (nvim_get_api_info().ui_events):
+//   - grid_line / grid_scroll / grid_resize / grid_clear / grid_cursor_goto /
+//     grid_destroy name a grid as their FIRST value in each batch;
+//   - win_pos(grid, win, ...) and win_viewport(grid, win, ...) tie a grid to a
+//     WINDOW, which is how "which grid is the buffer" is answered;
+//   - hl_attr_define, default_colors_set, mode_* are GLOBAL: they hold for every
+//     grid, so they go to all of them (a per-grid copy would fork the map).
+export function createGridSet() {
+  const byId = new Map(); // grid id -> grid
+  const winToGrid = new Map(); // window id -> grid id (from win_pos/win_viewport)
+  const globalEvents = []; // hl_attr_define, default_colors_set, mode_* replayed
+
+  const at = (id) => {
+    let g = byId.get(id);
+    if (!g) {
+      byId.set(id, (g = createGrid()));
+      for (const e of globalEvents) g.apply(e); // so a new grid has the colours
+    }
+    return g;
+  };
+
+  const GRID_FIRST = new Set([
+    "grid_line", "grid_scroll", "grid_resize", "grid_clear",
+    "grid_cursor_goto", "grid_destroy",
+  ]);
+  const GLOBAL = new Set([
+    "hl_attr_define", "default_colors_set", "mode_info_set", "mode_change",
+  ]);
+
+  return {
+    apply([name, ...batches]) {
+      if (GLOBAL.has(name)) {
+        globalEvents.push([name, ...batches]);
+        for (const g of byId.values()) g.apply([name, ...batches]);
+        return;
+      }
+      if (name === "win_pos" || name === "win_viewport") {
+        // (grid, win, ...) -- remember which grid draws which window
+        for (const b of batches) {
+          if (typeof b[0] === "number" && typeof b[1] === "number") {
+            winToGrid.set(b[1], b[0]);
+            at(b[0]).apply([name, b]);
+          }
+        }
+        return;
+      }
+      if (GRID_FIRST.has(name)) {
+        for (const b of batches) {
+          if (typeof b[0] === "number") at(b[0]).apply([name, b]);
+        }
+        return;
+      }
+      // everything else is global-ish or unknown: apply to all, ignore if unused
+      for (const g of byId.values()) g.apply([name, ...batches]);
+    },
+
+    applyRedraw(events) {
+      for (const e of events) this.apply(e);
+    },
+
+    // The grid id drawing `win`, or null if it has not been announced yet.
+    gridIdForWindow(win) {
+      return winToGrid.has(win) ? winToGrid.get(win) : null;
+    },
+
+    // The grid for a window (creating an empty one if unseen, so a caller never
+    // has to null-check mid-render).
+    gridForWindow(win) {
+      const id = winToGrid.get(win);
+      return id === undefined ? null : at(id);
+    },
+
+    grids() {
+      return byId;
     },
   };
 }

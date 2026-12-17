@@ -59,3 +59,20 @@ contextBridge.exposeInMainWorld("gryceNvim", {
   // leave Terminal-JOB mode (the stock chord does not work over nvim_input)
   exitTerm: () => ipcRenderer.invoke("gryce:nv:exitTerm"),
 });
+
+/* The grid: Neovim as a UI. Instead of asking for the buffer (gryceNvim.sync),
+ * the main process attaches a UI and Neovim pushes its screen -- cells carrying
+ * a highlight id each (docs/grid-mode.md). The renderer draws those cells, so it
+ * gets colour and selection the buffer API does not report.
+ *
+ *   attach()        attach the UI (ext_linegrid, rgb) and strip chrome
+ *   fit(lines)      size the grid to a buffer, redraw, return the cells
+ *   read()          redraw and return the current cells
+ *
+ * Each returns { ok: true, cells, cursor, mode, viewport, defaultColors }.
+ */
+contextBridge.exposeInMainWorld("gryceGrid", {
+  attach: () => ipcRenderer.invoke("gryce:grid:attach"),
+  fit: (lines) => ipcRenderer.invoke("gryce:grid:fit", lines),
+  read: () => ipcRenderer.invoke("gryce:grid:read"),
+});

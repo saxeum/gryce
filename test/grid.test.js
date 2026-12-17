@@ -14,7 +14,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createGrid, fitGrid, MAX_COLS, MIN_COLS } from "../src/main/grid.js";
+import { createGrid, createGridSet, fitGrid, MAX_COLS, MIN_COLS } from "../src/main/grid.js";
+import * as gridmod from "../src/main/grid.js";
 
 // The visible rows, trailing blanks trimmed, for a quick compare.
 const trimmed = (g) => g.text().map((s) => s.replace(/\s+$/, ""));
@@ -77,14 +78,28 @@ test("grid_scroll with a region: only the band moves, outside is untouched", () 
   assert.deepEqual(trimmed(g), ["A", "C", "D", "", "E"]);
 });
 
-test("grid_clear and grid_resize forget the screen", () => {
+test("grid_clear forgets the screen; grid_resize does not", () => {
   const g = createGrid();
   g.apply(["grid_resize", [1, 10, 2]]);
   g.apply(["grid_line", [1, 0, 0, [["x", 0]], false]]);
   g.apply(["grid_clear", [1]]);
   assert.deepEqual(trimmed(g), ["", ""]);
-  g.apply(["grid_resize", [1, 10, 2]]);
-  assert.deepEqual(trimmed(g), ["", ""]);
+  // A resize changes dimensions, it does not clear: Neovim preserves cells and
+  // sends only the deltas (measured: after growing a grid it repaints from the
+  // old edge, assuming what was there survives).
+  g.apply(["grid_line", [1, 0, 0, [["y", 0]], false]]);
+  g.apply(["grid_resize", [1, 20, 3]]);
+  assert.deepEqual(trimmed(g), ["y", "", ""], "content survives a grow");
+  assert.deepEqual(g.size, { width: 20, height: 3 });
+});
+
+test("grid_resize drops cells outside the new bounds", () => {
+  const g = createGrid();
+  g.apply(["grid_resize", [1, 20, 3]]);
+  g.apply(["grid_line", [1, 0, 0, [["w", 0], ["x"], ["y"], ["z"]], false]]);
+  g.apply(["grid_line", [1, 2, 0, [["second row", 0]], false]]);
+  g.apply(["grid_resize", [1, 2, 1]]); // shrink to 2 cols, 1 row
+  assert.deepEqual(trimmed(g), ["wx"], "columns and rows past the new size are gone");
 });
 
 test("custom highlights arrive as runs; a non-zero id means colour", () => {
@@ -145,12 +160,12 @@ test("unknown events are ignored, not fatal", () => {
   }
 });
 
-test("fitGrid sizes to the buffer, plus one row for the message line", () => {
-  // N buffer lines need N+1 rows: the last grid row is the cmdline/message line.
-  assert.deepEqual(fitGrid(["abc", "de"]), { cols: MIN_COLS, rows: 3 });
-  assert.deepEqual(fitGrid(["Z".repeat(40), "short"]), { cols: 40, rows: 3 });
-  // a single short line still gets the message row
-  assert.deepEqual(fitGrid(["x"]), { cols: MIN_COLS, rows: 2 });
+test("fitGrid sizes to the buffer: cols = longest line, rows = line count", () => {
+  // In multigrid the message/cmdline is its own grid, so the window grid is pure
+  // data -- N lines need exactly N rows (an extra row paints a "~" filler).
+  assert.deepEqual(fitGrid(["abc", "de"]), { cols: MIN_COLS, rows: 2 });
+  assert.deepEqual(fitGrid(["Z".repeat(40), "short"]), { cols: 40, rows: 2 });
+  assert.deepEqual(fitGrid(["x"]), { cols: MIN_COLS, rows: 1 });
 });
 
 test("fitGrid caps a pathological line and a very tall buffer", () => {
@@ -166,4 +181,37 @@ test("fitGrid counts display cells, not code units", () => {
   assert.equal(cols, MIN_COLS); // 4 cells -> floor at MIN_COLS
   const { cols: c2 } = fitGrid(["a".repeat(20)]);
   assert.equal(c2, 20);
+});
+
+// --- multigrid: one grid per window -----------------------------------------
+test("gridSet routes per-grid events to the grid they name", () => {
+  const { createGridSet } = gridmod;
+  const set = createGridSet();
+  set.apply(["grid_resize", [2, 10, 2]]);
+  set.apply(["grid_resize", [4, 10, 2]]);
+  set.apply(["grid_line", [2, 0, 0, [["a", 0]], false]]);
+  set.apply(["grid_line", [4, 0, 0, [["b", 0]], false]]);
+  assert.equal(set.grids().get(2).text()[0].replace(/\s+$/, ""), "a");
+  assert.equal(set.grids().get(4).text()[0].replace(/\s+$/, ""), "b");
+});
+
+test("gridSet ties a grid to a window via win_pos and answers by window", () => {
+  const { createGridSet } = gridmod;
+  const set = createGridSet();
+  set.apply(["win_pos", [2, 1000, 0, 0, 20, 5]]);
+  set.apply(["win_pos", [4, 1001, 0, 10, 20, 5]]);
+  assert.equal(set.gridIdForWindow(1000), 2);
+  assert.equal(set.gridIdForWindow(1001), 4);
+  assert.equal(set.gridIdForWindow(9999), null, "an unknown window has no grid");
+  assert.equal(set.gridForWindow(1000), set.grids().get(2));
+});
+
+test("gridSet applies global events to every grid, including ones seen later", () => {
+  const { createGridSet } = gridmod;
+  const set = createGridSet();
+  set.apply(["hl_attr_define", [7, { foreground: 1122867 }]]);
+  set.apply(["grid_resize", [2, 10, 1]]);
+  set.apply(["grid_line", [2, 0, 0, [["x", 7]], false]]);
+  assert.equal(set.grids().get(2).cells()[0][0].foreground, 1122867,
+    "a grid created after the hl definition still knows the colour");
 });
