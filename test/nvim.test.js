@@ -179,6 +179,22 @@ suite("a prefix key (operator-pending) does not wedge the bridge", async () => {
   await c.close();
 });
 
+test("a spawn that never becomes a process does not crash, and is reported", async () => {
+  // Before this, a missing/unrunnable nvim emitted 'error' with no listener:
+  // Node rethrows it and takes the whole main process down, and every onExit
+  // callback (the logger, the auto-restart) is skipped. Assert the client
+  // instead settles once, reports the error, and rejects pending requests.
+  const c = createClient({ nvim: "/nonexistent/nvim-gryce-test", cwd: process.cwd() });
+  const exits = [];
+  c.onExit((info) => exits.push(info));
+  await assert.rejects(c.request("nvim_get_api_info"), /failed to start/, "pending request rejects");
+  // onExit fires on the next tick (the spawn error is async)
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(exits.length, 1, "onExit fired exactly once");
+  assert.equal(exits[0].error?.code, "ENOENT", "the error is carried in the exit info");
+  assert.equal(c.exited, true, "the client reports itself exited");
+});
+
 suite("close() reaps the nvim process", async () => {
   const tmp = createClient();
   const pid = tmp.pid;

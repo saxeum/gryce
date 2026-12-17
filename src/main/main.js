@@ -255,15 +255,28 @@ function startNeovim() {
   bridge = createBridge(nvim, { root: FILE_ROOT });
   logNote("nvim started");
   nvim.onExit((info) => {
-    logNote(`nvim exited code=${info?.code ?? "?"}`);
-    console.error("gryce: nvim exited", info);
-    // Restart if the app is still running and this was not a deliberate close
-    // (before-quit sets `restarting` false via the close() path). A crash or a
-    // `:qa!` lands here; the next sync sees a live engine again.
-    if (!quitting) {
-      restarting = true;
-      setTimeout(() => { try { startNeovim(); if (onRestart) onRestart(); } catch (e) { console.error("gryce: nvim restart failed", e); } restarting = false; }, 50);
+    // `quitting` means we asked for this: close() sends SIGTERM, Neovim catches
+    // it and reports `code 1, signal null`. That is the ordinary shutdown, not a
+    // fault, so it is only a log note -- printing it to stderr made every normal
+    // quit look like a crash. A real fault (a crash, :qa!, a failed spawn) still
+    // goes to stderr, where a bug report will find it.
+    const note = info?.error
+      ? `nvim failed to start (${info.error.code || info.error.message})`
+      : `nvim exited code=${info?.code ?? "?"}`;
+    logNote(quitting ? "nvim stopped" : note);
+    if (quitting) return;
+    console.error(`gryce: ${note}`);
+    // A spawn that never became a process (nvim missing, not executable, no
+    // interpreter) cannot be retried into existence: leave the app running
+    // without an engine -- gryce works that way (a plain browser run has no
+    // bridge) -- and say so once, rather than spin restarting it forever.
+    if (info?.error) {
+      logNote("no engine: running without Neovim");
+      return;
     }
+    // Restart: a crash or a `:qa!` lands here. The renderer re-reads its blocks
+    // from Neovim on the next sync, so a restart is visible but not fatal.
+    setTimeout(() => { try { startNeovim(); if (onRestart) onRestart(); } catch (e) { console.error("gryce: nvim restart failed", e); } }, 50);
   });
   return bridge;
 }
