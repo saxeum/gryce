@@ -75,13 +75,30 @@ export function createClient({ nvim = "nvim", args = ["--embed", "--headless", "
   });
   proc.stderr.on("data", () => {}); // nvim is chatty; the RPC surface is the truth
 
-  proc.on("exit", (code, signal) => {
+  // One place to settle the client and tell everyone, whether Neovim ran and
+  // died or never started at all. `exited` guards it: 'exit' fires once, and a
+  // failed spawn fires 'error' then 'close' but NEVER 'exit'.
+  function finish(info, err) {
+    if (exited) return;
     exited = true;
-    exitInfo = { code, signal };
-    const err = new Error(`nvim exited (code ${code} signal ${signal})`);
+    exitInfo = info;
     for (const { reject } of pending.values()) reject(err);
     pending.clear();
     for (const cb of exitCbs) cb(exitInfo);
+  }
+
+  proc.on("exit", (code, signal) => {
+    finish({ code, signal }, new Error(`nvim exited (code ${code} signal ${signal})`));
+  });
+
+  // A spawn that never becomes a process -- nvim missing, not executable, no
+  // interpreter -- emits 'error' and then 'close', and never 'exit'. With no
+  // listener Node rethrows it as an unhandled 'error' event and takes the whole
+  // main process down; and every onExit callback (the logger, the auto-restart)
+  // would be skipped. Turn it into an ordinary, once-only exit carrying the
+  // error, so the caller learns the engine is gone instead of losing the app.
+  proc.on("error", (err) => {
+    finish({ code: null, signal: null, error: err }, new Error(`nvim failed to start: ${err?.code || err?.message || err}`));
   });
 
   function dispatch(m) {
