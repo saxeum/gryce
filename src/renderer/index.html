@@ -23,12 +23,16 @@
     height: 100%;
     cursor: text;
   }
+  /* The status the editor does not own: block count, camera, zoom. It sits to
+     the right of the bottom strip, beside Neovim's message line, so it must be
+     as legible as that line -- it used to be 0.75em and #3f4d3f, which read as
+     near-invisible dots on the dark ground. */
   #hud {
     position: fixed;
     right: 0.6rem;
     bottom: 0.5rem;
-    font-size: 0.75em;
-    color: #3f4d3f;
+    font-size: 0.95em;
+    color: #8fa88f;
     pointer-events: none;
     user-select: none;
   }
