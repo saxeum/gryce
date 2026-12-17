@@ -17,6 +17,12 @@ export function createBlock(origin = ORIGIN, text = "", ratio = RATIO.default) {
     ratio, // font-size : radius, per block (ctrl +/- edits one block)
     path: null, // the file this block was read from / will write to (":e" / ":w")
     dirty: false, // edited since the last read or write, so ":" can refuse to clobber
+    // The Neovim buffer this block owns (G5). One buffer per block, so a block's
+    // undo history survives a switch -- switching is focus (set_current_buf), not
+    // rewriting one shared buffer. null until the renderer creates it (or again
+    // after an engine restart, when the old id is meaningless and forgetBuffers
+    // clears it). NOT part of the saved document: it is a runtime handle.
+    nvBuf: null,
   };
 }
 
@@ -92,4 +98,11 @@ export function resetRatios(bufs) {
 
 export function count(bufs) {
   return bufs.blocks.length;
+}
+
+// Forget every block's Neovim buffer handle. Called when the engine restarts:
+// the old ids belong to a dead process, and the next focus creates fresh ones.
+export function forgetBuffers(bufs) {
+  for (const b of bufs.blocks) b.nvBuf = null;
+  return bufs;
 }

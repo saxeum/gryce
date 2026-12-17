@@ -147,3 +147,20 @@ test("resetRatios puts every block back to the default scale", () => {
   assert.equal(bufs.blocks[0].ratio, RATIO.default);
   assert.equal(bufs.blocks[1].ratio, RATIO.default);
 });
+
+// --- per-block Neovim buffer handles (G5) ------------------------------------
+import { createBuffers, createBlock, addBlock, forgetBuffers } from "../src/renderer/buffers.js";
+
+test("a new block has no Neovim buffer until one is made", () => {
+  assert.equal(createBlock().nvBuf, null);
+});
+
+test("forgetBuffers clears every block's handle (an engine restart)", () => {
+  const bufs = createBuffers();
+  addBlock(bufs, { lon: 0, lat: 0 });
+  bufs.blocks[0].nvBuf = 2;
+  bufs.blocks[1].nvBuf = 3;
+  forgetBuffers(bufs);
+  assert.deepEqual(bufs.blocks.map((b) => b.nvBuf), [null, null],
+    "ids from the dead engine are dropped, not reused");
+});

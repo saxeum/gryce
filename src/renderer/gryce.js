@@ -90,6 +90,10 @@ export async function run(canvas, ui = {}) {
   // embedded Neovim and this is how keys go out and state comes back. Absent in
   // a plain browser run, where gryce falls back to its own (old) keymap.
   const nv = globalThis.gryceNvim || null;
+  // Which engine process the block buffer ids (b.nvBuf, G5) belong to. Every
+  // sync carries the generation; when it changes, the engine restarted and the
+  // ids are stale -- and reusable, so a stale id could name the wrong buffer.
+  let engineGen = null;
   // The grid bridge: Neovim as a UI (docs/grid-mode.md). When present, the active
   // block is drawn from Neovim's grid cells -- with Neovim's own colours and its
   // selection -- rather than from the block's text. Absent in a browser run, or
@@ -430,8 +434,14 @@ export async function run(canvas, ui = {}) {
         return;
       }
       case "deleteBlock": {
+        // Remember the block that goes, so its Neovim buffer can be released
+        // (G5) -- otherwise the engine keeps an orphan buffer per deleted block.
+        const doomed = bk();
         if (!buffers.discardIfEmpty(bufs) && buffers.count(bufs) > 1) {
           buffers.select(bufs, (bufs.active - 1 + buffers.count(bufs)) % buffers.count(bufs));
+          releaseBuffer(doomed);
+        } else if (doomed === bk()) {
+          releaseBuffer(doomed);
         }
         focusActiveBlock();
         done(true);
@@ -550,8 +560,26 @@ export async function run(canvas, ui = {}) {
 
   // Pull Neovim's state onto the active block: its text and caret become a
   // read-only cache of Neovim (plan §10, one source of truth). Also the mode.
+  // A new engine process started: every block's buffer id (G5) belonged to the
+  // old engine, so drop them all -- and re-make the active block's buffer from
+  // its own text, since the fresh engine holds nothing. Called from
+  // applyNvimState the first time a state from a new generation arrives.
+  function onEngineRestart() {
+    buffers.forgetBuffers(bufs);
+    const b = bk();
+    if (nv && nv.newBuffer) {
+      nv.newBuffer(b.text.split("\n")).then((r) => {
+        if (r && r.ok) { b.nvBuf = r.bufferId; focusActiveBlock(); }
+      });
+    }
+  }
+
   function applyNvimState(st) {
     const b = bk();
+    if (typeof st.generation === "number" && st.generation !== engineGen) {
+      if (engineGen !== null) onEngineRestart(); // not the first sync: a real restart
+      engineGen = st.generation;
+    }
     if (typeof st.text === "string") b.text = st.text;
     if (typeof st.caret === "number") b.caret = text.clampCaret(b.text, st.caret);
     nvimMode = st.mode || nvimMode;
@@ -584,23 +612,41 @@ export async function run(canvas, ui = {}) {
     fetchGrid(b.text.split("\n"));
   }
 
-  // Make Neovim's single buffer match the active block: replace its text, then
-  // push the caret. Called whenever the active block changes (a click, Tab, a
-  // new block) or its caret is set from the screen (plan §3, the "caret write
-  // direction" gap). The block's caret is in code units; the bridge converts to
-  // Neovim's byte column. Blocks that are not active are frozen -- their cached
-  // text is kept, not edited, until they become active again.
+  // Point Neovim at the active block. Each block owns its own Neovim buffer
+  // (G5), so this is a SWITCH -- nvim_set_current_buf -- not a rewrite. That is
+  // the whole point: the old code replaced one shared buffer's text, which threw
+  // away the previous block's undo history, marks and registers every time you
+  // Tabbed away and back. A switch keeps each block's history.
+  //
+  // A block that has no buffer yet (a fresh block, or the engine restarted since
+  // it was made) gets one seeded with its text. The block's caret is in code
+  // units; the bridge converts to Neovim's byte column.
   function focusActiveBlock() {
     if (!nv) return Promise.resolve();
     const b = bk();
     const { line, col } = text.lineCol(b.text, b.caret);
     return queue(async () => {
-      const r = await nv.open(b.text.split("\n"));
+      if (b.nvBuf === null) {
+        if (!nv.newBuffer) return; // no buffer API (browser/older preload)
+        const made = await nv.newBuffer(b.text.split("\n"));
+        if (!made || !made.ok) return;
+        b.nvBuf = made.bufferId;
+      }
+      const r = await nv.useBuffer(b.nvBuf);
       if (r && r.ok) applyNvimState(r);
       await nv.caret(line, col);
       const r2 = await nv.sync();
       if (r2 && r2.ok) applyNvimState(r2);
     });
+  }
+
+  // Drop the Neovim buffer a block owned (":q", delete, a discarded empty block).
+  // Fire-and-forget inside the queue, so the caller need not await it.
+  function releaseBuffer(block) {
+    if (!nv || !block || block.nvBuf === null || !nv.deleteBuffer) return;
+    const id = block.nvBuf;
+    block.nvBuf = null;
+    queue(() => nv.deleteBuffer(id));
   }
 
   // Re-read Neovim without forwarding a key (after a click, a load, a block
@@ -706,8 +752,24 @@ export async function run(canvas, ui = {}) {
     dirty = true;
     if (nv) {
       queue(async () => {
-        const r = await nv.open(String(contents).split("\n"));
-        if (r && r.ok) applyNvimState(r);
+        // Load INTO the block's own buffer. If it has none yet, make one. This
+        // keeps one buffer per block (G5): a load replaces this block's text, and
+        // no other block's buffer is touched.
+        if (block.nvBuf === null && nv.newBuffer) {
+          const made = await nv.newBuffer(String(contents).split("\n"));
+          if (made && made.ok) block.nvBuf = made.bufferId;
+        }
+        if (block.nvBuf === null) {
+          // no buffer API (a browser run): fall back to the old single-buffer load
+          const r = await nv.open(String(contents).split("\n"));
+          if (r && r.ok) applyNvimState(r);
+        } else {
+          // into the block's own buffer: replace ITS lines (buffer 0 = current,
+          // which useBuffer just made it), then read back
+          await nv.useBuffer(block.nvBuf);
+          const r = await nv.setLines(String(contents).split("\n"));
+          if (r && r.ok) applyNvimState(r);
+        }
         // Name the buffer after the file, so Neovim owns the path and the next
         // sync reports it (gryce no longer guesses the name).
         if (nv.name) {
@@ -743,9 +805,18 @@ export async function run(canvas, ui = {}) {
     dirty = true;
     if (nv) {
       queue(async () => {
-        const r = await nv.open([""]);
+        // ":q" empties the block. With one buffer per block (G5) that is a
+        // set_lines on its OWN buffer, not a shared open -- no other block is
+        // touched.
+        let r;
+        if (b.nvBuf !== null && nv.setLines) {
+          await nv.useBuffer(b.nvBuf);
+          r = await nv.setLines([""]);
+        } else {
+          r = await nv.open([""]);
+        }
         if (r && r.ok) applyNvimState(r);
-        if (nv.name) {
+        if (nv.name && b.nvBuf !== null) {
           const nr = await nv.name("");
           if (nr && nr.ok) applyNvimState(nr);
         }
@@ -931,8 +1002,13 @@ export async function run(canvas, ui = {}) {
   function loadFile(file) {
     const reader = new FileReader();
     reader.onload = () => {
+      // Release every old block's Neovim buffer (G5) before replacing the set,
+      // so a document load does not leave one orphan buffer per old block. The
+      // loaded blocks start with nvBuf null and get fresh buffers as they focus.
+      for (const old of bufs.blocks) releaseBuffer(old);
       bufs = serialize.fromJSON(String(reader.result));
       dirty = true;
+      focusActiveBlock(); // make the loaded active block's buffer and point at it
       settleView(true); // a load is a new view, not a slide from the old one
       flash("loaded");
     };
@@ -960,7 +1036,14 @@ export async function run(canvas, ui = {}) {
       dirty = true;
       if (nv) {
         queue(async () => {
-          const r = await nv.open([""]);
+          // clear the block's OWN buffer (G5), so no other block is touched
+          let r;
+          if (b.nvBuf !== null && nv.setLines) {
+            await nv.useBuffer(b.nvBuf);
+            r = await nv.setLines([""]);
+          } else {
+            r = await nv.open([""]);
+          }
           if (r && r.ok) applyNvimState(r);
           settleView();
           hud();
@@ -1054,6 +1137,10 @@ export async function run(canvas, ui = {}) {
         completion: completion.matches.slice(),
       },
       clip: { shown: clip.shown, scale: clip.scale, text: clip.text, glyphs: clip.shown && clip.text ? polarClip.layout(clip.text, { scale: clip.scale, poleLon: cam.lon0 }).glyphs.length : 0 },
+      // Each block's Neovim buffer id (G5), so a test can prove one buffer per
+      // block and that a switch is a switch, not a rewrite. null before the
+      // buffer is made; a runtime handle, never saved.
+      nvBufs: bufs.blocks.map((b) => b.nvBuf),
       pending: keys.pending,
       hasNvim: !!nv,
       active: bufs.active,
@@ -1390,6 +1477,18 @@ export async function run(canvas, ui = {}) {
   // screen; once Neovim answers, it is the source of truth (plan §10).
   if (nv) {
     queue(async () => {
+      // Each block owns a Neovim buffer (G5); make the active block's, seeded
+      // with its text, then point Neovim at it. `open` is kept as the fallback
+      // for a preload without the buffer API (a browser run has no bridge at all).
+      if (nv.newBuffer) {
+        const made = await nv.newBuffer(bk().text.split("\n"));
+        if (made && made.ok) {
+          bk().nvBuf = made.bufferId;
+          const r = await nv.useBuffer(made.bufferId);
+          if (r && r.ok) { applyNvimState(r); dirty = true; hud(); }
+          return;
+        }
+      }
       const r = await nv.open(bk().text.split("\n"));
       if (r && r.ok) { applyNvimState(r); dirty = true; hud(); }
     });
