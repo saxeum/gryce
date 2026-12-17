@@ -35,6 +35,8 @@
  *   ctrl+click      start a new text block anchored there (standard scale)
  *   double click    put the caret where you clicked, settle a whole sheet
  *   Tab / shift+Tab cycle the text blocks, each settled on a whole sheet
+ *   C-b g           toggle the graticule
+ *   C-b v           show / hide the other sheets (float the active one alone)
  *
  * The zoom steps (ctrl+wheel, ctrl +/-) get finer once the camera is zoomed in
  * past the comfort zoom (view.zoomDamp), so a step close in is a small move on
@@ -61,6 +63,7 @@ import { buildAtlas, FONT_PX, rasterScaleFor, shouldRebuild } from "./atlas.js";
 import * as text from "./text.js";
 import * as view from "./view.js";
 import * as geometry from "./geometry.js";
+import * as sheet from "./sheet.js";
 import * as buffers from "./buffers.js";
 import * as serialize from "./serialize.js";
 import * as nvimkeys from "./nvimkeys.js";
@@ -76,6 +79,12 @@ import { screenToLonLat, isVisible, formatAngle, visibleHalfSpan } from "./surfa
 const COLOR_TEXT = [0.85, 0.94, 0.85, 1.0];
 const COLOR_CARET = [0.43, 0.88, 0.43, 1.0];
 const COLOR_GRID = [0.10, 0.18, 0.12, 1.0]; // very faint
+// The page lattice. An empty slot is a faint outline; a sheet you have typed into
+// "becomes paper" -- a barely-there fill with a firmer border, so the page you are
+// writing on reads as a physical sheet against the black.
+const COLOR_SHEET_EMPTY = [0.09, 0.13, 0.11, 1.0];
+const COLOR_SHEET_FILL = [0.06, 0.09, 0.07, 1.0];
+const COLOR_SHEET_EDGE = [0.14, 0.24, 0.17, 1.0];
 const COLOR_TEXT_DIM = [0.34, 0.42, 0.36, 1.0]; // the blocks you are not editing
 const COLOR_CLIP = [0.55, 0.75, 0.9, 1.0]; // the clipboard cap, so it reads as "other"
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
@@ -197,6 +206,52 @@ export async function run(canvas, ui = {}) {
   const GRID_PX = 1; // device px
   let gridBuf = new Float32Array(0);
   let gridKey = "";
+  // The page lattice: the empty slots, the filled sheets and their borders. Three
+  // buffers, rebuilt only when the camera window, the curvature or the occupied
+  // set moves.
+  let latticeEmpty = new Float32Array(0);
+  let latticeFill = new Float32Array(0);
+  let latticeEdge = new Float32Array(0);
+  let latticeKey = "";
+  function latticeFor(rPx) {
+    const { w, h } = size();
+    const halfHUnits = (h / 2) / rPx;
+    const halfWUnits = (w / 2) / rPx;
+    const halfLon = visibleHalfSpan(halfWUnits, cam.curv) * 1.05;
+    const halfLat = halfHUnits * 1.05;
+    const mm = m();
+    const occ = sheet.occupied(bufs.blocks, mm);
+    // When sheets are off, only the active block's own sheets count -- the rest
+    // of the lattice is gone and the sheet you are writing on floats alone.
+    const keep = cam.sheets ? null : sheet.occupied([bk()], mm);
+    const occKey = [...occ].join("|");
+    const keepKey = keep ? [...keep].join("|") : "*";
+    const key = `${rPx.toFixed(2)}|${cam.lon0.toFixed(4)}|${cam.lat0.toFixed(4)}|${cam.curv.toFixed(4)}|${w}x${h}|${occKey}|${keepKey}`;
+    if (key === latticeKey) return;
+    const inView = sheet.sheetsInView(cam.lon0, cam.lat0, halfLon, halfLat, mm);
+    const empties = [];
+    const fills = [];
+    const edges = [];
+    const halfRad = (GRID_PX / 2) / rPx;
+    for (const { i, j } of inView) {
+      const id = `${i},${j}`;
+      const here = occ.has(id) && (!keep || keep.has(id));
+      if (here) {
+        // typed into: it is paper now. A faint fill so the glyphs sit on a sheet,
+        // and a firmer border.
+        const corners = sheet.sheetCorners(i, j, mm);
+        fills.push(geometry.pageFill(corners, 24, COLOR_SHEET_FILL));
+        edges.push(geometry.pageBorder(corners, halfRad, 24, COLOR_SHEET_EDGE));
+      } else if (cam.sheets) {
+        // an empty slot: a faint outline only, "where you could create a sheet"
+        empties.push(geometry.pageBorder(sheet.sheetCorners(i, j, mm), halfRad, 24, COLOR_SHEET_EMPTY));
+      }
+    }
+    latticeEmpty = geometry.concat(empties);
+    latticeFill = geometry.concat(fills);
+    latticeEdge = geometry.concat(edges);
+    latticeKey = key;
+  }
   function graticuleFor(rPx) {
     // The window the sheet shows depends on the camera centre, the curvature and
     // the screen size, so rebuild when any of them moves. Cheap: a few hundred
@@ -237,7 +292,7 @@ export async function run(canvas, ui = {}) {
   const completion = { matches: [], forLine: null, sel: 0 };
 
   // The prefix cheat-sheet, shown by C-b ? / C-b h.
-  const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- zoom, C-b = sheet, C-b g grid, C-b [/] cap, C-b t exit terminal, C-b : command, C-b q quit";
+  const HELP = "gryce: C-b n/p block, C-b c new, C-b d delete, C-b s/o save/open, C-b +/- zoom, C-b = sheet, C-b g grid, C-b v sheets, C-b [/] cap, C-b t exit terminal, C-b : command, C-b q quit";
   // The editor's live state, read from Neovim. Milestone 1 keeps a single
   // buffer; the active block's text/caret are a read-only cache of this.
   let nvimMode = "n";
@@ -500,6 +555,10 @@ export async function run(canvas, ui = {}) {
       case "toggleGrid":
         view.toggleGrid(cam);
         done(false);
+        return;
+      case "toggleSheets":
+        view.toggleSheets(cam);
+        done(true); // the lattice cache keys on nothing here; reselect so it redraws
         return;
       case "curveFlatter":
       case "curveRounder":
@@ -1174,6 +1233,13 @@ export async function run(canvas, ui = {}) {
         glyphs: text.glyphs(k.text, metricsFor(k), k.origin),
       })),
       view: { ...cam },
+      sheet: {
+        cols: sheet.sheetShape().cols,
+        lines: sheet.sheetShape().lines,
+        // the sheets that currently hold text (the active block only when the
+        // lattice is off), so a test can assert the page the text fills
+        occupied: [...(cam.sheets ? sheet.occupied(bufs.blocks, mm) : sheet.occupied([bk()], mm))],
+      },
       // the glyph raster: which texel density the atlas was built at, so a test
       // can assert it re-rasterises when the camera magnifies the glyphs.
       atlas: { scale: atlas.scale, cellW: atlas.cellW, cellH: atlas.cellH, lineRatio: atlas.lineRatio },
@@ -1422,12 +1488,21 @@ export async function run(canvas, ui = {}) {
     gl.uniform1f(U.Curv, Math.max(cam.curv, 1e-4));
     gl.uniform2f(U.Res, w, h);
 
+    const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
     if (cam.grid) {
-      gl.bufferData(gl.ARRAY_BUFFER, graticuleFor(view.BASE_FRACTION * Math.min(w, h) * cam.camZoom), gl.STATIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, graticuleFor(rPx), gl.STATIC_DRAW);
       gl.uniform1f(U.Solid, 1);
       gl.uniform1f(U.Fade, 1);
       gl.uniform4fv(U.Color, COLOR_GRID);
       gl.drawArrays(gl.TRIANGLES, 0, gridBuf.length / geometry.STRIDE);
+
+      // The page lattice under the graticule: filled sheets first (so their glyphs
+      // sit on paper), then the empty slots as outlines. Drawn before the text so
+      // nothing covers a glyph.
+      latticeFor(rPx);
+      if (latticeFill.length) draw(latticeFill, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
+      if (latticeEmpty.length) draw(latticeEmpty, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
+      if (latticeEdge.length) draw(latticeEdge, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
     }
 
     // rebuild the block buffers when any text or origin changed

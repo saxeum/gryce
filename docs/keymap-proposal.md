@@ -58,6 +58,7 @@ Every keydown goes to Neovim, with one exception: the **prefix chord** (default
 | `+` / `-` | zoom the camera in / out | `ctrl +/-` |
 | `=`  | comfort zoom: a whole sheet across the frame | `ctrl+shift+r` |
 | `g` | toggle the graticule | `` ` `` |
+| `v` | show / hide the other sheets | — |
 | `[` / `]` | polar cap smaller / larger | `ctrl+shift+[ ]` |
 | `:` | gryce command line (block list, etc.) | `:` in normal mode |
 | `?` / `h` | a cheat-sheet overlay (like `C-b ?`) | — |
@@ -154,6 +155,27 @@ The cost, stated plainly: you can no longer give one buffer big text and another
 small text at one zoom. You pan the camera instead. For a surface where every
 buffer is a sheet of the same paper this is the simpler truth, and it is what
 lets the grid be a fixed column lattice.
+
+## 4b. The page lattice: where the sheets are
+
+The surface is a continuum -- text lives at every (u, v), and a line longer than
+W columns runs on into the next sheet, with no gutter to break it (the sheets
+butt edge to edge, by choice). Laid over that continuum is a **lattice**: an
+imaginary page W columns wide by P lines tall, tiled at exactly that pitch
+(`sheet.js`). At the one font size, W = 80 (`text.FIELD_COLUMNS`) and P = 75
+(A4 portrait), so a sheet is 80x75 and tiles at exactly that pitch.
+
+- An **empty slot** draws a faint outline -- "where you could create a sheet".
+- A sheet you have **typed into "becomes paper"**: a barely-there fill with a
+  firmer border, so the page you are writing on reads as a physical sheet against
+  the black. The fill sits under the glyphs, so text always sits *on* paper.
+- `C-b v` hides the other sheets: the lattice of empty slots and the sheets other
+  blocks occupy all go, and the sheet you are writing on is left **floating alone
+  in space**. (`C-b v` is "visible", the inverse; `C-b g` remains the graticule.)
+
+The column count is fixed because the font is (§4a): zooming never reflows the
+lattice, which is what makes it a fixed cell lattice rather than something that
+has to be recomputed when the text size changes.
 
 ## 5. One gesture, two jobs, spelled out
 

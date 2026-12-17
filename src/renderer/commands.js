@@ -45,6 +45,9 @@ export const COMMANDS = {
   // "=" is the comfort zoom: a whole sheet across the frame.
   "=": "comfortZoom",
   g: "toggleGrid",
+  // show / hide the other sheets: "v" (visible) leaves the active sheet floating
+  // alone in space, the rest of the lattice gone.
+  v: "toggleSheets",
   // the curvature of the sheet: "," flatter, "." rounder (0 = flat plane,
   // 1 = a unit cylinder, like a curved monitor)
   ",": "curveFlatter",

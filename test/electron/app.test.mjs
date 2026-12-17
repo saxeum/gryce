@@ -288,6 +288,75 @@ test("a bare r types an r after the prefix refactor", async () => {
   assert.equal((await state()).text, "r", "plain r is just a letter");
 });
 
+// count the faint lattice pixels: between the background (near black) and the
+// graticule band the gridPixels helper reads, so the page outlines are separable
+async function latticePixels() {
+  const p = await b.pixels();
+  let n = 0;
+  for (let i = 0; i < p.data.length; i += 4) {
+    const r = p.data[i], g = p.data[i + 1], bl = p.data[i + 2];
+    // the sheet edge colour is a dim green, a touch above the very faint grid
+    if (g > 24 && g < 70 && g >= r && g >= bl) n++;
+  }
+  return n;
+}
+
+/* This test needs pixel readback, so it only means something where the GPU path
+ * works (see the suite's own note); it is skipped rather than failed elsewhere. */
+test("the lattice is drawn, and C-b v clears the empty slots", async () => {
+  await reset();
+  await b.type("x");
+  // the graticule is a similar dim green and would swamp the count, so turn it
+  // off: what is left is the page lattice alone
+  await b.gryce("g");
+  await frame();
+  const drawn = await latticePixels();
+  assert.ok(drawn > 200, `the lattice draws page outlines (${drawn} px)`);
+  await b.gryce("v");
+  await frame();
+  const off = await latticePixels();
+  assert.ok(off < drawn, `C-b v removes the empty slots (${off} vs ${drawn})`);
+  await b.gryce("v");
+  await b.gryce("g");
+});
+
+test("the page lattice reports the sheet the text fills", async () => {
+  await reset();
+  await b.type("hello");
+  const s = await state();
+  assert.equal(s.sheet.cols, 80, "a sheet is 80 columns");
+  assert.equal(s.sheet.lines, 75, "and 75 lines (A4 portrait)");
+  assert.deepEqual(s.sheet.occupied, ["0,0"], "a short text fills just the first sheet");
+});
+
+test("typing past the sheet's width runs into the sheet to the right", async () => {
+  await reset();
+  // a line longer than W: no wrap, no gutter, so it spills into sheet (1,0)
+  await b.type("x".repeat(100));
+  const s = await state();
+  assert.ok(s.sheet.occupied.includes("0,0"), "the first sheet holds the start");
+  assert.ok(s.sheet.occupied.includes("1,0"), "and the overflow is on the sheet to the right");
+});
+
+test("C-b v hides the other sheets, leaving the active one alone", async () => {
+  await reset();
+  await b.type("mine");
+  let s = await state();
+  assert.ok(s.view.sheets, "sheets are shown by default");
+  assert.deepEqual(s.sheet.occupied, ["0,0"], "the active block's sheet");
+
+  await b.gryce("v");
+  await frame();
+  s = await state();
+  assert.equal(s.view.sheets, false, "C-b v turns the lattice off");
+  // the occupied set now reflects only the active block, so it is a subset
+  assert.ok(s.sheet.occupied.every((id) => id === "0,0"), "only the active sheet's paper remains");
+
+  await b.gryce("v");
+  await frame();
+  assert.equal((await state()).view.sheets, true, "and C-b v turns it back on");
+});
+
 test("the graticule is drawn, and toggles off", async () => {
   await reset();
   await b.type("x");

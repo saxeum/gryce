@@ -162,6 +162,44 @@ export function graticule({ lon0 = 0, lat0 = 0, halfLon = Math.PI, halfLat = Mat
   return concat(strips);
 }
 
+// A page-shaped patch, subdivided across `u` so the sheet's curvature bends it.
+// `corners` is [tl, tr, br, bl] as (u, v) pairs (see sheet.sheetCorners); the
+// top and bottom edges are horizontal (constant v), so subdividing u alone
+// follows the curve. Used for the paper fill behind a sheet's text.
+export function pageFill(corners, seg = 24, rgba = WHITE) {
+  const [tl, tr, br, bl] = corners;
+  const quads = [];
+  for (let i = 0; i < seg; i++) {
+    const t0 = i / seg;
+    const t1 = (i + 1) / seg;
+    const uA = tl[0] + (tr[0] - tl[0]) * t0;
+    const uB = tl[0] + (tr[0] - tl[0]) * t1;
+    quads.push(solidQuad([uA, tl[1]], [uB, tl[1]], [uA, bl[1]], [uB, bl[1]], rgba));
+  }
+  return concat(quads);
+}
+
+// The border of a page: four subdivided rungs around `corners` ([tl,tr,br,bl]),
+// each bent by the curvature. `halfRad` is the line half-width in radians.
+export function pageBorder(corners, halfRad = 0.0012, seg = 24, rgba = WHITE) {
+  const [tl, tr, br, bl] = corners;
+  const strips = [];
+  const edge = (a, b) => {
+    for (let i = 0; i < seg; i++) {
+      const t0 = i / seg;
+      const t1 = (i + 1) / seg;
+      const uA = a[0] + (b[0] - a[0]) * t0, vA = a[1] + (b[1] - a[1]) * t0;
+      const uB = a[0] + (b[0] - a[0]) * t1, vB = a[1] + (b[1] - a[1]) * t1;
+      strips.push(rung(uA, vA, uB, vB, halfRad, rgba));
+    }
+  };
+  edge(tl, tr); // top
+  edge(tr, br); // right
+  edge(br, bl); // bottom
+  edge(bl, tl); // left
+  return concat(strips);
+}
+
 // A flat sequence of quads. Each quad is 6 vertices of STRIDE floats, so the
 // output grows in step with the input.
 export function concat(quads) {

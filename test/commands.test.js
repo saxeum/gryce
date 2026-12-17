@@ -30,6 +30,7 @@ test("each command key maps to a command name", () => {
   assert.equal(c.commandFor(ev("=")), "comfortZoom");
   assert.equal(c.commandFor(ev("-")), "zoomOut");
   assert.equal(c.commandFor(ev("g")), "toggleGrid");
+  assert.equal(c.commandFor(ev("v")), "toggleSheets");
   assert.equal(c.commandFor(ev("]")), "capGrow");
   assert.equal(c.commandFor(ev("[")), "capShrink");
   assert.equal(c.commandFor(ev(":")), "commandLine");

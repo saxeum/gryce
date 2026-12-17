@@ -58,6 +58,10 @@ export function createView() {
     camZoom: START_ZOOM,
     curv: CURV.default, // curvature of the sheet: 0 flat, 1 a unit cylinder
     grid: true,
+    // show the other sheets (the lattice of empty slots, and sheets other blocks
+    // occupy). On by default; turn it off to leave the active sheet alone,
+    // floating in space.
+    sheets: true,
     aimLon: START_LON,
     aimLat: ORIGIN.lat,
     following: false,
@@ -164,6 +168,12 @@ export function setCurvature(view, dir) {
 
 export function toggleGrid(view) {
   view.grid = !view.grid;
+  return view;
+}
+
+// show / hide the other sheets, leaving the active one floating alone
+export function toggleSheets(view) {
+  view.sheets = !view.sheets;
   return view;
 }
 

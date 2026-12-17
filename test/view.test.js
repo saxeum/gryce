@@ -93,6 +93,7 @@ test("reset restores every default", () => {
   v.rotate(c, "ArrowRight");
   v.zoomCamera(c, -400);
   v.toggleGrid(c);
+  v.toggleSheets(c);
   Object.assign(c, v.reset());
   assert.deepEqual(c, v.createView());
 });
