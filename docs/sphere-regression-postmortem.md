@@ -90,6 +90,18 @@ the wrong one fails by name before it runs.
   gate on it (`make preflight`, `npm run preflight`).
 - `test/generation.test.js` -- six unit tests, including that the live sources
   classify as `cylinder`.
+- `test/spike/bisect-run.sh` -- a `git bisect run` wrapper. **A raw `git bisect`
+  bypasses the runner**, and a bisect range that crosses the pivot checks out
+  sphere trees on its own -- which is how the trap was re-entered a fourth time.
+  The wrapper greps the tree directly (so it works on commits older than the
+  generation module) and exits 125, telling git bisect to skip any non-sheet
+  commit. Usage:
+
+      git bisect run test/spike/bisect-run.sh npm run test:electron
+
+  Rule of thumb: **never let `git bisect` cross the pivot.** A bisect over
+  canvas-against-canvas (`<canvas-commit>..feat/cylinder-canvas`) is fine and
+  needs no wrapper; a range that includes pre-pivot commits must go through it.
 
 Verified: the preflight exits 0 on the branch (`89b7bdf`, cylinder) and exits 1
 on both trap trees (`/tmp/gryce-tip` at `a7c8a56` and `master` at `446e8c1`),
