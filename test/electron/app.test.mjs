@@ -11,6 +11,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { launch } from "./cdp.mjs";
+import { readFileSync, existsSync } from "node:fs";
 
 let b;
 // the app publishes gryceState synchronously on every input, so a plain read is
@@ -1117,3 +1118,114 @@ async function brightPixels() {
   for (let i = 0; i < p.data.length; i += 4) if (p.data[i + 1] > 140) n++;
   return n;
 }
+
+// --- the input log: what gryce received, and where it sent it ---------------
+// A "nothing happened" bug is invisible in gryceState (which shows the result,
+// not the input), so the renderer records every key and pointer event and
+// routes each one. These tests read that record back through the app.
+
+test("the session publishes an id and the file it logs to", async () => {
+  const s = await state();
+  assert.ok(s.session, "gryceState carries a session");
+  assert.ok(s.session.sessionId, "the session has an id");
+  assert.equal(typeof s.session.file, "string", "and a log file path");
+  assert.match(s.session.file, /gryce-input-.*\.log$/, "named for the session");
+});
+
+test("a key is recorded with its routing", async () => {
+  await reset();
+  await b.key("i"); // a plain key: goes to Neovim
+  await frame();
+  const log = await b.eval("gryceInputLog()");
+  const line = log.split("\n").findLast((l) => l.includes("key   i"));
+  assert.ok(line, "the key is in the log");
+  assert.match(line, /route=nvim/, "and it went to Neovim");
+});
+
+test("the prefix key is recorded as arming the prefix, and never reaches Neovim", async () => {
+  await reset();
+  await b.key("b", { ctrl: true }); // C-b arms the prefix
+  await frame();
+  const log = await b.eval("gryceInputLog()");
+  const line = log.split("\n").findLast((l) => l.includes("C-") && l.includes("key"));
+  assert.match(line, /route=prefix-armed/, "the prefix key armed the prefix");
+});
+
+test("a gryce command after the prefix records the command it ran", async () => {
+  await reset();
+  await b.gryce("g"); // C-b g toggles the grid
+  await frame();
+  const log = await b.eval("gryceInputLog()");
+  const line = log.split("\n").findLast((l) => l.includes("route=prefix:"));
+  assert.match(line, /route=prefix:toggleGrid/, "the command is named in the log");
+});
+
+test("a click is recorded with where it went", async () => {
+  await reset();
+  await b.type("hello");
+  await settle();
+  const st = await state();
+  const at = await projectPoint(st.blocks[0].origin.lon, st.blocks[0].origin.lat);
+  await b.click(Math.round(at.x), Math.round(at.y));
+  await frame();
+  const log = await b.eval("gryceInputLog()");
+  // the press is a drag-start; the release is where gryce decides it was a
+  // click and which block it hit, so the route lives on the "up" line.
+  const line = log.split("\n").findLast((l) => l.includes("mouse up"));
+  assert.match(line, /route=click:select/, "a plain click selects a block");
+});
+
+test("a shift+drag is recorded as going to Neovim", async () => {
+  await reset();
+  await b.type("hello world");
+  await settle();
+  const st = await state();
+  const at = await projectPoint(st.blocks[0].origin.lon, st.blocks[0].origin.lat);
+  await b.drag(Math.round(at.x), Math.round(at.y), Math.round(at.x) + 14, Math.round(at.y), 3, { shift: true });
+  await frame();
+  const log = await b.eval("gryceInputLog()");
+  const down = log.split("\n").findLast((l) => l.includes("mouse down") && l.includes("->nvim"));
+  assert.ok(down, "the shift press is logged as going to Neovim");
+});
+
+test("a wheel turn is recorded with its delta", async () => {
+  await reset();
+  await b.wheel(120);
+  await frame();
+  const log = await b.eval("gryceInputLog()");
+  const line = log.split("\n").findLast((l) => l.includes("wheel"));
+  assert.match(line, /wheel dy= +120/, "the wheel delta is in the log");
+});
+
+test("an un-flushed tail can be drained on demand", async () => {
+  // The renderer batches its flushes on a timer, so on quit the main process
+  // calls gryceInputDrain() to pull the last events out before the process dies.
+  // It must return plain, formatted lines for whatever has not been written yet.
+  await reset();
+  await b.type("q");
+  const drained = await b.eval("gryceInputDrain()");
+  assert.ok(Array.isArray(drained), "the drain returns an array of lines");
+  assert.ok(drained.some((l) => l.includes("key   q")), "the just-typed key is in the tail");
+  // and it only hands back the un-written tail, so a second call is empty
+  assert.deepEqual(await b.eval("gryceInputDrain()"), [], "a second drain has nothing left");
+  // The drain marks the tail as taken, so the caller owns it -- exactly as the
+  // main process does on quit. Write it, so this test does not punch a hole in
+  // the session file the disk test reads.
+  await b.eval(`gryceLog.append(${JSON.stringify(drained)})`);
+});
+
+test("the log is flushed to the session file on disk", async () => {
+  await reset();
+  await b.type("xyz");
+  // wait for the batched flush (the renderer schedules it ~150ms after input)
+  await b.eval("new Promise(r => setTimeout(r, 500))");
+  const s = await state();
+  // The test runs in Node, so it reads the real file the main process wrote --
+  // the whole path under test: renderer records -> IPC -> main appends to disk.
+  assert.ok(existsSync(s.session.file), `the session file is on disk: ${s.session.file}`);
+  const text = readFileSync(s.session.file, "utf8");
+  assert.match(text, /# gryce input log {2}session=/, "it has the session header");
+  const line = text.split("\n").findLast((l) => l.includes("key   x"));
+  assert.ok(line, "a typed key is in the file");
+  assert.match(line, /route=nvim/, "with its routing");
+});

@@ -21,6 +21,15 @@ contextBridge.exposeInMainWorld("gryceFiles", {
   list: (dir) => ipcRenderer.invoke("gryce:list", String(dir || "")),
 });
 
+/* The input-log bridge: the renderer records what keys and pointers it receives
+ * (src/renderer/inputlog.js) but cannot write a file, so the main process appends
+ * the formatted lines to a per-session file. Two calls: start a session (get its
+ * id and the file path), and append lines to it. */
+contextBridge.exposeInMainWorld("gryceLog", {
+  start: () => ipcRenderer.invoke("gryce:log:start"),
+  append: (lines) => ipcRenderer.invoke("gryce:log:append", lines),
+});
+
 /* The editing bridge: the renderer has no editor, so the main process owns the
  * embedded Neovim and exposes exactly these calls. The list is deliberately
  * short -- the surface is the app's whole Neovim vocabulary.
