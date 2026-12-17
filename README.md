@@ -248,8 +248,9 @@ src/
   renderer/   index.html   the page
               gryce.js     the glue: wires the modules to WebGL2, keyboard, pointer
               gryce.vert / gryce.frag
-              atlas.js buffers.js excmd.js files.js geometry.js keymap.js
-              polarClip.js serialize.js sphere.js text.js view.js   (the pure core)
+              atlas.js buffers.js excmd.js files.js geometry.js gridcolour.js
+              messageline.js polarClip.js serialize.js sphere.js text.js
+              view.js                                              (the pure core)
 test/         the unit suite, and test/electron/ for the integration suite
 ```
 
@@ -262,8 +263,9 @@ The route a keystroke takes: the page (renderer) → `gryce.js` → a pure modul
 | --- | --- |
 | `renderer/sphere.js` | lon/lat <-> screen geometry. Pure. The shader mirrors `project`. |
 | `renderer/text.js` | a block's string, its caret, word motions, and where each glyph lands. Pure. |
-| `renderer/keymap.js` | the modal keymap: mode + key -> action. Pure. |
-| `renderer/excmd.js` | the ":" command line: a line of text -> a parsed command. Pure. |
+| `renderer/excmd.js` | gryce's own ":" line (C-b :): a line of text -> a parsed command. Pure. |
+| `renderer/gridcolour.js` | a Neovim grid cell's hl id -> an rgba. Pure. |
+| `renderer/messageline.js` | the message grid (cmdline/messages/:echo) -> coloured runs. Pure. |
 | `renderer/serialize.js` | the save/load format: the block set <-> a plain object. Pure. |
 | `renderer/polarClip.js` | the clipboard laid out around the north pole. Pure. |
 | `renderer/buffers.js` | the set of text blocks: which is active, which is nearest. Pure. |

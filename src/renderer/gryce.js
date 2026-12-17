@@ -14,9 +14,10 @@
  * only), and `camZoom` is how large the balloon is drawn (ctrl+wheel). Camera
  * zoom leaves `ratio` alone, so the text keeps its proportions on the surface.
  *
- * The editing keys are modal, helix-style. We start in *insert* so the canvas
- * types as you go; Escape drops to *normal* for the motions. The keymap is in
- * keymap.js; this file only runs the actions it names.
+ * The editing keys are Neovim's: every key is forwarded to the embedded engine
+ * (nvimkeys.encodeKey -> the bridge), so insert, normal, the motions and the
+ * counts are stock. gryce's own chords live behind a prefix (commands.js); see
+ * docs/keymap-proposal.md.
  *
  * Controls (both modes):
  *   ctrl+s / ctrl+o save / open a document (JSON file)
@@ -88,7 +89,7 @@ export async function run(canvas, ui = {}) {
   if (globalThis.gryceFiles) files.useBackend(globalThis.gryceFiles);
   // The editing bridge: the renderer has no editor, so the main process owns an
   // embedded Neovim and this is how keys go out and state comes back. Absent in
-  // a plain browser run, where gryce falls back to its own (old) keymap.
+  // a plain browser run, where editing keys have no engine to reach.
   const nv = globalThis.gryceNvim || null;
   // Which engine process the block buffer ids (b.nvBuf, G5) belong to. Every
   // sync carries the generation; when it changes, the engine restarted and the
