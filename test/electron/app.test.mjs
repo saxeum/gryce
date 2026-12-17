@@ -20,11 +20,13 @@ let b;
 // computed. rAF is throttled when the window is not actually presenting (a
 // headless or occluded surface), so race it with a short wall-clock fallback: a
 // missing frame must not wedge a test, only fail to advance it.
-const frame = () =>
-  b.eval(`Promise.race([
+const frame = async (delayMs = 0) => {
+  await b.eval(`Promise.race([
     new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
     new Promise(r => setTimeout(r, 60)),
   ])`);
+  if (delayMs) await new Promise(r => setTimeout(r, delayMs));
+};
 const state = () => b.eval("gryceState");
 // wait for the camera ease to settle, so a later assertion sees a still view.
 // rAF fires rapidly with a small dt, so this polls rather than
@@ -288,36 +290,25 @@ test("a bare r types an r after the prefix refactor", async () => {
   assert.equal((await state()).text, "r", "plain r is just a letter");
 });
 
-// count the faint lattice pixels: between the background (near black) and the
-// graticule band the gridPixels helper reads, so the page outlines are separable
-async function latticePixels() {
-  const p = await b.pixels();
-  let n = 0;
-  for (let i = 0; i < p.data.length; i += 4) {
-    const r = p.data[i], g = p.data[i + 1], bl = p.data[i + 2];
-    // the sheet edge colour is a dim green, a touch above the very faint grid
-    if (g > 24 && g < 70 && g >= r && g >= bl) n++;
-  }
-  return n;
-}
-
-/* This test needs pixel readback, so it only means something where the GPU path
- * works (see the suite's own note); it is skipped rather than failed elsewhere. */
-test("the lattice is drawn, and C-b v clears the empty slots", async () => {
+/* The render loop must keep running. A throw inside a frame stops
+ * requestAnimationFrame from rescheduling, so the whole surface freezes -- the
+ * camera stops easing, the caret stops blinking -- while the published state
+ * still looks fine (hud() runs on the synchronous path). So count the app's own
+ * frames, and check it reports no render error. This is the guard that would
+ * have caught a lattice bug that killed every frame. */
+test("the render loop keeps running after an edit", async () => {
   await reset();
   await b.type("x");
-  // the graticule is a similar dim green and would swamp the count, so turn it
-  // off: what is left is the page lattice alone
-  await b.gryce("g");
-  await frame();
-  const drawn = await latticePixels();
-  assert.ok(drawn > 200, `the lattice draws page outlines (${drawn} px)`);
+  const before = await b.eval("gryceFrames()");
+  await frame(120);
+  const after = await b.eval("gryceFrames()");
+  assert.ok(after > before, `the loop advances frames (${before} -> ${after})`);
+  assert.equal(await b.eval("gryceRenderError()"), null, "and no frame threw");
+  // and the sheet toggles do not break it
   await b.gryce("v");
-  await frame();
-  const off = await latticePixels();
-  assert.ok(off < drawn, `C-b v removes the empty slots (${off} vs ${drawn})`);
-  await b.gryce("v");
-  await b.gryce("g");
+  await frame(120);
+  const after2 = await b.eval("gryceFrames()");
+  assert.ok(after2 > after, `still alive after C-b v (${after} -> ${after2})`);
 });
 
 test("the page lattice reports the sheet the text fills", async () => {

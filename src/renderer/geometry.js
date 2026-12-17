@@ -200,6 +200,22 @@ export function pageBorder(corners, halfRad = 0.0012, seg = 24, rgba = WHITE) {
   return concat(strips);
 }
 
+// Merge already-built vertex buffers (each a Float32Array of whole quads) into
+// one. Unlike concat, which takes a list of single quads and can size its output
+// from the count, this measures each buffer: use it to join the output of other
+// builders (pageFill, pageBorder, textBuffer, ...).
+export function merge(buffers) {
+  let n = 0;
+  for (const b of buffers) n += b.length;
+  const out = new Float32Array(n);
+  let o = 0;
+  for (const b of buffers) {
+    out.set(b, o);
+    o += b.length;
+  }
+  return out;
+}
+
 // A flat sequence of quads. Each quad is 6 vertices of STRIDE floats, so the
 // output grows in step with the input.
 export function concat(quads) {

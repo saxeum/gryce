@@ -247,9 +247,9 @@ export async function run(canvas, ui = {}) {
         empties.push(geometry.pageBorder(sheet.sheetCorners(i, j, mm), halfRad, 24, COLOR_SHEET_EMPTY));
       }
     }
-    latticeEmpty = geometry.concat(empties);
-    latticeFill = geometry.concat(fills);
-    latticeEdge = geometry.concat(edges);
+    latticeEmpty = geometry.merge(empties);
+    latticeFill = geometry.merge(fills);
+    latticeEdge = geometry.merge(edges);
     latticeKey = key;
   }
   function graticuleFor(rPx) {
@@ -1463,7 +1463,20 @@ export async function run(canvas, ui = {}) {
     gl.drawArrays(gl.TRIANGLES, 0, buf.length / geometry.STRIDE);
   }
 
+  // Test seam: how many frames the loop has drawn, and whether the last one
+  // threw. A frame that throws stops requestAnimationFrame from rescheduling, so
+  // the whole surface freezes while the published state still looks fine; the
+  // integration suite asserts the count keeps climbing rather than trusting the
+  // state alone.
+  let frames = 0;
+  globalThis.gryceFrames = () => frames;
+  globalThis.gryceRenderError = () => globalThis.__gryceRenderError || null;
   function render() {
+    if (globalThis.__GREEN_NO_LOOP__) { renderFrame(); return; }
+    try { renderFrame(); } catch (e) { globalThis.__gryceRenderError = String(e && e.stack || e); throw e; }
+  }
+  function renderFrame() {
+    frames++;
     const now = performance.now();
     const dt = (now - lastT) / 1000;
     lastT = now;

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as g from "../src/renderer/geometry.js";
 import { metrics } from "../src/renderer/text.js";
+import * as sheet from "../src/renderer/sheet.js";
 
 const cell = { u0: 0, v0: 0, u1: 1, v1: 1 };
 const stride = g.STRIDE; // floats per vertex: lon, lat, u, v, r, g, b, a
@@ -152,4 +153,23 @@ test("gridBackgrounds draws a quad only where a cell sets a background", () => {
   const buf = g.gridBackgrounds(cells, m, { lon: 0, lat: 0 }, () => [0, 1, 0, 1], null);
   assert.equal(buf.length, 6 * stride, "one background quad for the selected cell");
   assert.ok(near(buf[0], m.advance), "the quad sits at the selected cell's column");
+});
+
+test("merge joins buffers of any length, measuring each (not one-quad-per-element)", () => {
+  const a = new Float32Array([1, 2, 3]);
+  const b = new Float32Array([4, 5]);
+  const c = new Float32Array([]);
+  const out = g.merge([a, b, c]);
+  assert.equal(out.length, 5);
+  assert.deepEqual([...out], [1, 2, 3, 4, 5]);
+});
+
+test("merge joins the multi-quad output of pageFill and pageBorder", () => {
+  const corners = sheet.sheetCorners(0, 0, metrics());
+  const fill = g.pageFill(corners, 24);
+  const border = g.pageBorder(corners, 0.0012, 24);
+  assert.ok(fill.length > 6 * g.STRIDE, "a fill is many quads, not one");
+  const out = g.merge([fill, border]);
+  assert.equal(out.length, fill.length + border.length, "every float is copied");
+  assert.deepEqual([...out.slice(fill.length, fill.length + 8)], [...border.slice(0, 8)]);
 });
