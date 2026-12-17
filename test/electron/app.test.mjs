@@ -183,6 +183,78 @@ test("the font step scales only the active block", async () => {
   assert.ok(Math.abs(size0 - size1) < 1e-9, "the apparent size held");
 });
 
+test("a font step holds the text still: no jump, no recentre", async () => {
+  await reset();
+  await b.type("line one here\nline two here\nline three here\nline four\nline five");
+  await settle();
+  const before = await state();
+  const origin = before.blocks[before.active].origin;
+  const at0 = await projectPoint(origin.lon, origin.lat);
+  assert.ok(at0.x > 0 && at0.x < before.w, "the block's start is on screen");
+
+  // Sample the block origin's screen position EVERY frame across the font step.
+  // The bug this guards: the zoom lands instantly but the re-aim was eased, so
+  // the text swung ~30px and slid back over half a second. Just reading the
+  // settled state misses it -- the motion has to be seen frame by frame.
+  await b.eval(`(() => {
+    window.__fontTrace = [];
+    const t0 = performance.now();
+    function proj(s, lon, lat) {
+      const v = s.view, cl0 = Math.cos(v.lat0);
+      const f = [cl0*Math.sin(v.lon0), Math.sin(v.lat0), cl0*Math.cos(v.lon0)];
+      const right = [Math.cos(v.lon0), 0, -Math.sin(v.lon0)];
+      const up = [f[1]*right[2]-f[2]*right[1], f[2]*right[0]-f[0]*right[2], f[0]*right[1]-f[1]*right[0]];
+      const cl = Math.cos(lat), n = [cl*Math.sin(lon), Math.sin(lat), cl*Math.cos(lon)];
+      const px = n[0]*right[0]+n[1]*right[1]+n[2]*right[2];
+      const py = n[0]*up[0]+n[1]*up[1]+n[2]*up[2];
+      return { x: (s.w/2 + px*s.radiusPx)/devicePixelRatio, y: (s.h/2 - py*s.radiusPx)/devicePixelRatio };
+    }
+    function tick() {
+      const st = gryceState, o = st.blocks[st.active].origin;
+      const p = proj(st, o.lon, o.lat);
+      window.__fontTrace.push({ x: p.x, y: p.y, following: st.view.following });
+      if (performance.now() - t0 < 700) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  })()`);
+  await b.wheel(-100, { alt: true });
+  await b.eval("new Promise(r => setTimeout(r, 800))");
+  const trace = await b.eval("window.__fontTrace");
+
+  const after = await state();
+  assert.ok(after.blocks[after.active].ratio > before.blocks[before.active].ratio, "the font grew");
+  // no ease was started, so nothing is chasing anything
+  assert.ok(!trace.some((f) => f.following), "the font step does not start an ease");
+  // and the text never moved: the whole path stays within one glyph cell of the
+  // start. Not a sub-pixel bound: scaling a font on a sphere is only a similarity
+  // to second order, so a couple of pixels is the geometric floor -- ~24% of a
+  // cell here. The bug this replaces swung the text ~33px (nearly four cells),
+  // so a one-cell bound catches it and passes the fix with room to spare.
+  const cell = before.blocks[before.active].ratio * before.radiusPx;
+  const dx = Math.max(...trace.map((f) => Math.abs(f.x - at0.x)));
+  const dy = Math.max(...trace.map((f) => Math.abs(f.y - at0.y)));
+  assert.ok(dx < cell && dy < cell, `the text held still (moved ${dx.toFixed(1)}, ${dy.toFixed(1)} px; one cell is ${cell.toFixed(1)})`);
+});
+
+test("a font step keeps a manual pan rather than recentring", async () => {
+  await reset();
+  await b.type("some text here");
+  await settle();
+  // pan the balloon in longitude (a "hand on the balloon": ctrl+arrow)
+  for (let i = 0; i < 5; i++) await b.gryce("ArrowLeft");
+  await settle();
+  const panned = await state();
+  const lonPan = panned.view.lon0 - panned.fieldAt.lon;
+  assert.ok(Math.abs(lonPan) > 0.2, "the view is well off the field centre");
+
+  await b.wheel(-100, { alt: true });
+  await settle();
+  const after = await state();
+  // the pan is scaled with the font, not zeroed: still well off centre, same side
+  assert.ok(Math.abs(after.view.lon0 - after.fieldAt.lon) > 0.15, "still panned, not recentred");
+  assert.equal(Math.sign(after.view.lon0 - after.fieldAt.lon), Math.sign(lonPan), "same side");
+});
+
 test("ctrl+arrows rotate the balloon; plain arrows move the caret", async () => {
   await reset();
   await b.type("abcd");

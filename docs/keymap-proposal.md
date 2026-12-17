@@ -156,16 +156,27 @@ Two things move together, and they have different right answers:
 
 - **The aim (position).** The field's centre longitude is
   `origin.lon + (FIELD_COLUMNS / 2) * ratio` (`view.START_LON` for the default
-  block; `text.fieldAim` returns it generally). It *moves with the ratio*, so a
-  font step must re-aim or the view will sit off the field centre. So a font
-  step is `bumpRatio` **then** `settleView()`, not `bumpRatio` alone -- the same
-  re-aim every other edit does.
+  block; `text.fieldAim` returns it generally). It *moves with the ratio*, so the
+  camera has to move too or the view would sit off the field centre. But the move
+  must be **instantaneous and proportional, not an eased re-aim**. A font step is
+  a similarity about the block origin: ratio, camera zoom and the view's offset
+  from the origin all scale by the same `k = newRatio / oldRatio`, so every glyph
+  keeps its exact screen position (`view.scaleViewAbout`). The zoom compensation
+  lands instantly, so an *eased* re-aim would slide the text for half a second
+  toward a target that had already jumped -- and it would drag a hand-panned view
+  back to the field centre, which is exactly the framing a font step must not
+  touch.
+
+  So a font step is `bumpRatio` **then** `scaleViewAbout(origin, k)`, **not**
+  `settleView()`. In the settled case it lands on the new `fieldAim` anyway (the
+  field-centre offset, `40 * ratio`, scales to `40 * newRatio`), so it agrees with
+  a re-aim there while preserving a pan away from it.
 
 Net: `C-b +` / `C-b -` (and `alt`+wheel) = step the ratio, scale `camZoom` by
-`oldRatio / newRatio`, re-aim via `text.fieldAim`. The ratio step stays exactly
-reversible (`stepRatio` is), and the zoom compensation is reversible too because
-it is a ratio of ratios -- a `+` then a `-` returns both the font and the
-framing.
+`oldRatio / newRatio`, and scale the view about the block origin by
+`newRatio / oldRatio`. The ratio step stays exactly reversible (`stepRatio` is),
+and the zoom compensation is reversible too because it is a ratio of ratios -- a
+`+` then a `-` returns both the font and the framing.
 
 ## 5. One gesture, two jobs, spelled out
 

@@ -100,6 +100,27 @@ export function snapAim(view, lon, lat) {
   return view;
 }
 
+// A font step is a similarity about the block's origin: the field, the text and
+// the camera's view of them all scale by the same factor k (= newRatio/oldRatio,
+// the inverse of the zoom compensation). Every glyph therefore keeps its exact
+// screen position. We scale the camera's offset from the origin -- and its
+// in-progress aim, so an ease already running continues in the scaled frame --
+// instantaneously, because the zoom compensation lands instantaneously too; an
+// eased re-aim would slide the text while the zoom had already jumped.
+//
+// In the settled case this lands exactly on the new fieldAim (the offset of the
+// field centre, 40*ratio, scales to 40*newRatio), so it agrees with the plain
+// re-aim there; and away from it, a view the user panned keeps its pan, which is
+// what §4a asks of a font step ("change the font, not your framing").
+export function scaleViewAbout(view, origin, k) {
+  if (!k || k === 1) return view;
+  view.lon0 = origin.lon + (view.lon0 - origin.lon) * k;
+  view.lat0 = clamp(origin.lat + (view.lat0 - origin.lat) * k, -LIMITS.latLimit, LIMITS.latLimit);
+  view.aimLon = origin.lon + (view.aimLon - origin.lon) * k;
+  view.aimLat = clamp(origin.lat + (view.aimLat - origin.lat) * k, -LIMITS.latLimit, LIMITS.latLimit);
+  return view;
+}
+
 // Stop following: a manual rotation takes over, and the camera must not fight
 // the hand on the mouse by easing back.
 export function releaseAim(view) {

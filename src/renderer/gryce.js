@@ -459,7 +459,14 @@ export async function run(canvas, ui = {}) {
     const oldRatio = b.ratio;
     buffers.bumpRatio(b, dir, view.stepDamp(cam.camZoom));
     cam.camZoom = view.compensateFont(cam.camZoom, oldRatio, b.ratio);
-    done(true);
+    // Scale the view about the block origin in lockstep with the zoom, so the
+    // text holds its screen position. A font step must NOT settleView(): the
+    // eased re-aim would slide the text toward the (moved) field centre over
+    // half a second while the zoom had already jumped -- the jump-and-recenter
+    // this replaces. It also keeps a hand-panned view instead of yanking it
+    // back to the field centre (keymap-proposal §4a).
+    if (b.ratio) view.scaleViewAbout(cam, b.origin, b.ratio / oldRatio);
+    done(false);
   }
 
   // Forward a keystroke string to Neovim and read the fresh state back. When
