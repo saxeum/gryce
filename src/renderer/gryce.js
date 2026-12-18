@@ -122,12 +122,15 @@ export async function run(canvas, ui = {}) {
   // decided after it is recorded, so formatting happens here, at flush time,
   // once every field is settled.
   function flushInputLog() {
-    logFlushTimer = 0;
+    if (logFlushTimer) {
+      clearTimeout(logFlushTimer);
+      logFlushTimer = 0;
+    }
     const pending = inputLog.takePending();
-    if (!pending.length) return;
+    if (!pending.length) return Promise.resolve();
     const lines = pending.map(inputlog.formatEntry);
     // fire and forget: a failed write must never disturb the session
-    Promise.resolve(globalThis.gryceLog?.append?.(lines)).catch(() => {});
+    return Promise.resolve(globalThis.gryceLog?.append?.(lines)).catch(() => {});
   }
   // Record one event, and schedule a flush shortly after, so reading the log
   // mid-session is nearly current without paying an IPC per event.
@@ -136,6 +139,9 @@ export async function run(canvas, ui = {}) {
     if (!logFlushTimer) logFlushTimer = setTimeout(flushInputLog, 150);
     return rec;
   }
+  // Test seam: flush the input log now and resolve once the main process has
+  // appended it to disk, so tests need no sleep for the 150ms batch timer.
+  globalThis.gryceFlushLog = () => flushInputLog();
   // The session's own identity, so a report can name the file to read. Filled
   // from the main process; the renderer still logs in a plain browser run.
   globalThis.gryceSession = { sessionId: inputLog.sessionId, file: null, dir: null };
@@ -552,7 +558,7 @@ export async function run(canvas, ui = {}) {
     // only direct (unprefixed) gryce chords left; everything else is Neovim's.
     if (ctrl && e.key.toLowerCase() === "c") { e.preventDefault(); rec.route = "gryce:copy"; copyBlock(); return; }
     if (ctrl && e.key.toLowerCase() === "x") { e.preventDefault(); rec.route = "gryce:cut"; cutBlock(); return; }
-    if (ctrl && e.key.toLowerCase() === "v") { e.preventDefault(); rec.route = "gryce:paste"; paste().then((did) => done(did)); return; }
+    if (ctrl && e.key.toLowerCase() === "v") { e.preventDefault(); rec.route = "gryce:paste"; paste(); return; }
 
     // --- alt+arrows: sheet-to-sheet focus -------------------------------
     // The keyboard twin of ctrl+click: move to the neighbouring sheet in that
@@ -1310,17 +1316,20 @@ export async function run(canvas, ui = {}) {
 
   function loadFile(file) {
     const reader = new FileReader();
-    reader.onload = () => {
-      // Release every old block's Neovim buffer (G5) before replacing the set,
-      // so a document load does not leave one orphan buffer per old block. The
-      // loaded blocks start with nvBuf null and get fresh buffers as they focus.
-      for (const old of bufs.blocks) releaseBuffer(old);
-      bufs = serialize.fromJSON(String(reader.result));
-      dirty = true;
-      focusActiveBlock(); // make the loaded active block's buffer and point at it
-      settleView(true, true); // a load is an explicit re-frame, and not a slide
-      flash("loaded");
-    };
+    globalThis.gryceLoadPending = new Promise((resolve) => {
+      reader.onload = () => {
+        // Release every old block's Neovim buffer (G5) before replacing the set,
+        // so a document load does not leave one orphan buffer per old block. The
+        // loaded blocks start with nvBuf null and get fresh buffers as they focus.
+        for (const old of bufs.blocks) releaseBuffer(old);
+        bufs = serialize.fromJSON(String(reader.result));
+        dirty = true;
+        focusActiveBlock(); // make the loaded active block's buffer and point at it
+        settleView(true, true); // a load is an explicit re-frame, and not a slide
+        flash("loaded");
+        resolve();
+      };
+    });
     reader.readAsText(file);
   }
 
@@ -1367,29 +1376,35 @@ export async function run(canvas, ui = {}) {
     }, () => flash("cut blocked"));
   }
 
-  async function paste() {
-    let s = "";
-    try {
-      s = await navigator.clipboard.readText();
-    } catch {
-      flash("paste blocked");
-      return false;
-    }
-    if (!s) return false;
-    // Insert the clipboard text through Neovim, so it lands in the real buffer
-    // (and the undo tree). A newline in the paste becomes <CR>.
-    if (!nv) return false;
-    // nvim_input reads "<...>" as key notation, so a literal "<" must be sent
-    // as "<<" FIRST; only then turn line breaks into <CR> (else our own <CR>
-    // would be escaped).
-    const keys = s
-      .replace(/\r\n?/g, "\n")
-      .replace(/</g, "<<")
-      .replace(/\n/g, "<CR>");
-    await queue(() => nv.input(keys));
-    await resync();
-    flash("pasted");
-    return true;
+  // One ordered job: read the clipboard, send it to Neovim, apply the result
+  // and publish -- so a caller awaiting gryceIdle sees the pasted text.
+  function paste() {
+    return queue(async () => {
+      let s = "";
+      try {
+        s = await navigator.clipboard.readText();
+      } catch {
+        flash("paste blocked");
+        return false;
+      }
+      if (!s) return false;
+      // Insert the clipboard text through Neovim, so it lands in the real buffer
+      // (and the undo tree). A newline in the paste becomes <CR>.
+      if (!nv) return false;
+      // nvim_input reads "<...>" as key notation, so a literal "<" must be sent
+      // as "<<" FIRST; only then turn line breaks into <CR> (else our own <CR>
+      // would be escaped).
+      const keys = s
+        .replace(/\r\n?/g, "\n")
+        .replace(/</g, "<<")
+        .replace(/\n/g, "<CR>");
+      const target = bk();
+      const r = await nv.input(keys);
+      if (r && r.ok) await applyNvimState(r, { block: target });
+      done(true);
+      flash("pasted");
+      return true;
+    });
   }
 
   let flashTimer = 0;
@@ -1734,6 +1749,17 @@ export async function run(canvas, ui = {}) {
   let frames = 0;
   globalThis.gryceFrames = () => frames;
   globalThis.gryceRenderError = () => globalThis.__gryceRenderError || null;
+  globalThis.gryceFlushPendingCtrl = () => flushPendingCtrl();
+  globalThis.gryceResync = () => resync();
+  // Test seam: converge the camera ease deterministically (no rAF wait) and
+  // publish a frame, so tests never hang on a throttled/occluded window.
+  globalThis.gryceSettle = () => {
+    let guard = 0;
+    while (view.stepAim(cam, 0.05) && ++guard < 500) {}
+    dirty = true;
+    renderFrame();
+    return cam.following;
+  };
   // Draw one frame now, synchronously, and report what went wrong. The suite
   // uses this instead of waiting on requestAnimationFrame, which throttles when
   // the window is not presenting: a frame that throws is the failure that

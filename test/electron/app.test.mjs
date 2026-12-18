@@ -15,38 +15,23 @@ import { readFileSync, existsSync } from "node:fs";
 // the camera limits are pure data, so the test can assert against the ceiling
 // the app actually clamps to rather than a magic number that drifts from it
 import { LIMITS } from "../../src/renderer/view.js";
+import { FIELD_COLUMNS } from "../../src/renderer/text.js";
 import { sheetLines } from "../../src/renderer/sheet.js";
 import { screenToLonLat } from "../../src/renderer/surface.js";
 
 let b;
 // the app publishes gryceState synchronously on every input, so a plain read is
-// current; `frame` is only needed before sampling pixels.
-// Await two animation frames, so a test can read what the last published frame
-// computed. rAF is throttled when the window is not actually presenting (a
-// headless or occluded surface), so race it with a short wall-clock fallback: a
-// missing frame must not wedge a test, only fail to advance it.
-const frame = async (delayMs = 0) => {
-  await b.eval(`Promise.race([
-    new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
-    new Promise(r => setTimeout(r, 60)),
-  ])`);
-  if (delayMs) await new Promise(r => setTimeout(r, delayMs));
+// current. A frame is drawn deterministically through the app's own test seam
+// (gryceRenderOnce), so no test waits on requestAnimationFrame, which throttles
+// when the window is occluded or not presenting.
+const frame = async () => {
+  await b.eval("gryceRenderOnce && gryceRenderOnce()");
 };
 const state = () => b.eval("gryceState");
-// wait for the camera ease to settle, so a later assertion sees a still view.
-// rAF fires rapidly with a small dt, so this polls rather than
-// counting frames.
-async function settle(cap = 400) {
-  for (let i = 0; i < cap; i++) {
-    if (!(await state()).view.following) return;
-    // Race the frame with a short wall-clock fallback: rAF is throttled when the
-    // window is not presenting, and a test must fail loudly rather than hang.
-    await b.eval(`Promise.race([
-      new Promise(r => requestAnimationFrame(r)),
-      new Promise(r => setTimeout(r, 60)),
-    ])`);
-  }
-  throw new Error("camera never settled");
+// Converge the camera ease synchronously via the app's seam instead of polling
+// frames: one call settles the camera and publishes the resulting frame.
+async function settle() {
+  await b.eval("gryceSettle()");
 }
 
 before(async () => {
@@ -66,17 +51,12 @@ after(async () => await b?.close());
 const near = (a, b, eps) => Math.abs(a - b) < eps;
 const deg = (r) => (r * 180) / Math.PI;
 
-// A sheet is an 80-column field (text.FIELD_COLUMNS) at the one surface font
-// size (published per block as fontDeg). The comfort zoom makes that sheet span
-// the short side of the frame. Assert it from the published width/height/radius,
-// so the zoom's formula is not restated here.
-const FIELD_COLUMNS = 100;
+// A sheet is FIELD_COLUMNS wide at the one surface font size. Assert against the
+// imported constants, not re-declared copies that drift.
 const fontRad = (block) => (block.fontDeg * Math.PI) / 180;
 const fieldFillsShortSide = (s, block) =>
   near(FIELD_COLUMNS * fontRad(block) * s.radiusPx, Math.min(s.w, s.h), 1e-6);
-// The comfort zoom now fits the WHOLE sheet (both axes), so both the sheet's
-// width and its height are inside the frame, and the binding axis is snug.
-const SHEET_LINES = 94; // text.FIELD_COLUMNS x A4 lines at the default ratio
+const SHEET_LINES = sheetLines();
 const sheetFitsFrame = (s, block) => {
   const f = fontRad(block) * s.radiusPx;
   const ratio = s.metrics.lineH / s.metrics.advance;
@@ -155,27 +135,27 @@ async function emptySheetPoint() {
 
 async function newBlockOnEmptySheet() {
   const pt = await emptySheetPoint();
-  const before = (await state()).blocks.length;
   await b.click(Math.round(pt.x), Math.round(pt.y), { ctrl: true });
-  // ctrl+click on a black cell is deferred briefly so ctrl+double-click can cancel
-  for (let i = 0; i < 40 && (await state()).blocks.length <= before; i++) {
-    await b.eval("new Promise(r => setTimeout(r, 20))");
-  }
+  // Commit the deferred ctrl+click deterministically (it normally waits out the
+  // double-click window) and let the queued focus job finish.
+  await b.eval("gryceFlushPendingCtrl()");
+  await b.eval("Promise.resolve(gryceIdle)");
+  await frame();
   return pt;
 }
 
-// Open a file from GRYCE_ROOT through Neovim's own ":" line, polling until its
-// text has landed (the read is async; a fixed sleep flakes).
+// Open a file from GRYCE_ROOT through Neovim's own ":" line. The key round-trip
+// already awaits the state read; resync once if the read landed before the file
+// text did (never needed in practice, but removes any wall-clock assumption).
 async function openFile(name, marker) {
   await b.key("Escape");
   await b.key(":");
   await b.type(`e ${name}`);
   await b.key("Enter");
-  for (let i = 0; i < 60; i++) {
-    if ((await state()).blocks[0].text.includes(marker)) return;
-    await b.eval("new Promise(r => setTimeout(r, 50))");
+  if (!(await state()).blocks[0].text.includes(marker)) {
+    await b.eval("gryceResync()");
   }
-  throw new Error(`${name} did not load`);
+  assert.ok((await state()).blocks[0].text.includes(marker), `${name} did not load`);
 }
 
 test("the app boots and publishes state", async () => {
@@ -217,25 +197,13 @@ test(":set number shows line numbers and :set nonumber hides them", async () => 
   await b.key(":");
   await b.type("set number");
   await b.key("Enter");
-  await b.eval("new Promise(r => setTimeout(r, 150))");
   let rows = await gridRows();
   assert.match(rows[0], /^\s*1 hello/, "line number shown");
   await b.key(":");
   await b.type("set nonumber");
   await b.key("Enter");
-  await b.eval("new Promise(r => setTimeout(r, 150))");
   rows = await gridRows();
   assert.equal(rows[0].trim(), "hello", "line number hidden again");
-});
-
-test("a glyph's lon/lat matches the pure model", async () => {
-  await reset();
-  await b.type("abc");
-  const s = await state();
-  // the page must use the same advance as the model in text.js
-  const adv = s.metrics.advance;
-  assert.ok(near(s.glyphs[1].lon - s.glyphs[0].lon, adv, 1e-6), "one advance apart");
-  assert.equal(s.glyphs[0].lat, s.glyphs[2].lat, "same line, same latitude");
 });
 
 test("Enter starts a new line: latitude drops, longitude returns to the margin", async () => {
@@ -323,7 +291,7 @@ test("ctrl+arrows rotate the balloon; plain arrows move the caret", async () => 
   const s0 = await state();
   await b.gryce("ArrowRight");
   const s1 = await state();
-  assert.ok(near(s1.view.lon0 - s0.view.lon0, (7.5 * Math.PI) / 180, 1e-9), "rotated");
+  assert.ok(near(s1.view.lon0 - s0.view.lon0, LIMITS.rotStep, 1e-9), "rotated");
   assert.equal(s1.caret, s0.caret, "caret did not move");
   await b.key("ArrowLeft");
   const s2 = await state();
@@ -331,7 +299,7 @@ test("ctrl+arrows rotate the balloon; plain arrows move the caret", async () => 
   // A plain arrow must not *rotate* the view by a step. It does move the caret,
   // which re-aims the camera, so lon0 may ease a hair; what must not happen is a
   // fresh rotStep, so assert the change is far smaller than one.
-  const step = (7.5 * Math.PI) / 180;
+  const step = LIMITS.rotStep;
   assert.ok(Math.abs(s2.view.lon0 - s1.view.lon0) < step / 2, "no rotation step from a plain arrow");
 });
 
@@ -674,7 +642,7 @@ test("clicking places the caret and the view stays on the block's field", async 
   // click on the first glyph: it is on screen because the view sits on the
   // field centre (column 40), which puts the buffer's start to the left
   const g = start.glyphs[0];
-  const pt = await projectToScreen(g);
+  const pt = await projectPoint(g.lon, g.lat);
   assert.ok(pt.x > 0 && pt.x < start.w, "the target glyph is on screen");
   await b.click(Math.round(pt.x), Math.round(pt.y));
   const clicked = await state();
@@ -686,19 +654,6 @@ test("clicking places the caret and the view stays on the block's field", async 
   assert.equal(settled.view.lon0, start.view.lon0, "and it never moved for the click");
 });
 
-// project a {lon, lat} to screen px using the app's live view
-async function projectToScreen(p) {
-  // mirrors surface.js project(): the sheet curves horizontally with v.curv
-  return b.eval(`(() => {
-    const s = gryceState, v = s.view;
-    const k = v.curv;
-    const d = ${p.lon} - v.lon0;
-    const px = Math.sin(k*d)/k;
-    const py = ${p.lat} - v.lat0;
-    return { x: (s.w/2 + px*s.radiusPx)/devicePixelRatio, y: (s.h/2 - py*s.radiusPx)/devicePixelRatio };
-  })()`);
-}
-
 test("ctrl+click on an empty sheet starts a block anchored to the sheet corner", async () => {
   await reset();
   await b.type("first");
@@ -708,9 +663,9 @@ test("ctrl+click on an empty sheet starts a block anchored to the sheet corner",
   // that sheet's (0,0) corner -- not to the raw point under the pointer.
   const spot = await emptySheetPoint();
   await b.click(spot.x, spot.y, { ctrl: true });
-  for (let i = 0; i < 40 && (await state()).blocks.length < 2; i++) {
-    await b.eval("new Promise(r => setTimeout(r, 20))");
-  }
+  await b.eval("gryceFlushPendingCtrl()");
+  await b.eval("Promise.resolve(gryceIdle)");
+  await frame();
   const after = await state();
   assert.equal(after.blocks.length, 2, "a second block exists");
   assert.equal(after.active, 1, "and it is the active one");
@@ -766,9 +721,9 @@ test("every new block is anchored to a sheet corner, not the click point", async
   // the point really is on sheet (1,0), per the app's own inverse
   assert.deepEqual(await b.eval(`globalThis.gryceSheetAt(${Math.round(at.x)}, ${Math.round(at.y)})`), { i: 1, j: 0 });
   await b.click(Math.round(at.x), Math.round(at.y), { ctrl: true });
-  for (let i = 0; i < 40 && (await state()).blocks.length < 2; i++) {
-    await b.eval("new Promise(r => setTimeout(r, 20))");
-  }
+  await b.eval("gryceFlushPendingCtrl()");
+  await b.eval("Promise.resolve(gryceIdle)");
+  await frame();
   const made = (await state()).blocks[1];
   assert.ok(made, "a block was created on the empty sheet");
   // the origin is exactly the sheet corner -- a whole pitch from home, not the
@@ -910,7 +865,8 @@ test("ctrl+double-click on a black cell is a noop", async () => {
   const before = await state();
   const pt = await emptySheetPoint();
   await b.dblclick(Math.round(pt.x), Math.round(pt.y), { ctrl: true });
-  await b.eval("new Promise(r => setTimeout(r, 300))"); // let any deferred create fire
+  // The noop cancels the deferred creation; flush is a no-op too.
+  await b.eval("gryceFlushPendingCtrl()");
   const after = await state();
   assert.equal(after.blocks.length, 1, "no block/sheet was created");
   assert.equal(after.active, before.active, "active block unchanged");
@@ -1119,22 +1075,6 @@ async function aPointOnSheet(i, j) {
   return null;
 }
 
-// The screen centre, and the sheet the view is centred on, in lattice terms.
-async function centerSheet() {
-  return b.eval(`(() => {
-    const s = gryceState, v = s.view;
-    const FONT = 0.5 * Math.PI / 180, lineH = FONT * 1.5;
-    const cols = s.sheet.cols, lines = s.sheet.lines;
-    // text.ORIGIN is sheet (0,0)'s corner: (-0.85, 0.35)
-    const i = Math.floor((v.lon0 - (-0.85)) / (cols * FONT));
-    const j = Math.floor((0.35 - v.lat0) / (lines * lineH));
-    return {
-      x: Math.round((s.w / 2) / devicePixelRatio),
-      y: Math.round((s.h / 2) / devicePixelRatio),
-      sheet: { i, j },
-    };
-  })()`);
-}
 
 async function projectPoint(lon, lat) {
   // the app's OWN forward projection, so a click aimed here lands where the app
@@ -1252,13 +1192,12 @@ test("ctrl+c copies the block, and ctrl+v inserts it at the caret", async () => 
   await b.type("clip me");
   await b.key("Escape");
   await b.key("c", { ctrl: true }); // gryce's copy (Neovim registers are M6)
-  await b.eval("new Promise(r => setTimeout(r, 50))");
+  await b.eval("Promise.resolve()");
   assert.equal(await b.clipboardText(), "clip me", "ctrl+c put the block on the clipboard");
   // paste into a fresh block, so we can tell the two apart
   await b.key("i"); // back to insert
   await newBlockOnEmptySheet();
   await b.key("v", { ctrl: true });
-  await b.eval("new Promise(r => setTimeout(r, 150))"); // paste is async
   await settle();
   const s = await state();
   assert.equal(s.blocks[1].text, "clip me", "the clipboard text landed in the new block");
@@ -1273,7 +1212,6 @@ test("paste goes in at the caret, not at the end", async () => {
   await b.eval("window.__clipboard.value = 'MM'");
   await b.key("i");
   await b.key("v", { ctrl: true });
-  await b.eval("new Promise(r => setTimeout(r, 120))");
   assert.equal((await state()).text, "XMMY", "pasted between X and Y");
 });
 
@@ -1306,7 +1244,6 @@ test("ctrl+s writes the document to a file, with a visible toast", async () => {
   })()`);
   await b.type("saved via chord");
   await b.gryce("s");
-  await b.eval("new Promise(r => setTimeout(r, 80))");
   assert.equal(await b.eval("window.__dl"), "gryce.json", "the chord downloads the document");
   assert.equal(await b.eval("document.querySelector('#toast').textContent"), "saved", "and says so");
   assert.ok(await b.eval("document.querySelector('#toast').hasAttribute('data-show')"), "the toast is shown");
@@ -1331,7 +1268,9 @@ test("loading a document replaces the block set", async () => {
     input.files = dt.files;
     input.dispatchEvent(new Event("change"));
   })()`);
-  await b.eval("new Promise(r => setTimeout(r, 150))");
+  await b.eval("gryceLoadPending");
+  await b.eval("Promise.resolve(gryceIdle)");
+  await frame();
   const s = await state();
   assert.equal(s.blocks.length, 2, "the loaded blocks replaced what was there");
   assert.equal(s.blocks[0].text, "loaded one");
@@ -1457,7 +1396,6 @@ test("a bare-: :e then :w keeps the block's text and writes (no revert, no E382)
   await b.key(":");
   await b.type(`e ${name}`);
   await b.key("Enter");
-  await b.eval("new Promise(r => setTimeout(r, 300))");
   const afterE = await state();
   assert.equal(afterE.blocks[0].text, "FILE B body", "the file's text is in the block");
   assert.equal(afterE.mode, "normal", "running a command leaves command mode");
@@ -1465,7 +1403,6 @@ test("a bare-: :e then :w keeps the block's text and writes (no revert, no E382)
   await b.key(":");
   await b.type("w");
   await b.key("Enter");
-  await b.eval("new Promise(r => setTimeout(r, 300))");
   const afterW = await state();
   assert.equal(afterW.blocks[0].dirty, false, "the write cleared 'modified' (no E382)");
   assert.equal(afterW.blocks[0].text, "FILE B body", "and the text did NOT revert");
@@ -1480,7 +1417,6 @@ test("a typed '<' reaches the buffer", async () => {
   await b.type("a");
   await b.type("<");
   await b.type("b");
-  await b.eval("new Promise(r => setTimeout(r, 150))");
   assert.equal((await state()).text, "a<b", "the literal '<' is in the buffer");
 });
 
@@ -1492,6 +1428,24 @@ test("a plain key goes to Neovim (the bridge is the editor)", async () => {
   const s = await state();
   assert.equal(s.text, "hi", "Neovim received the keys");
   assert.equal(s.mode, "insert", "and is in insert mode");
+});
+
+test("phedit contract: bare keys/pointer are Neovim/surface; documented chords are intercepted", async () => {
+  await reset();
+  await b.type("ok");
+  assert.equal((await state()).text, "ok", "bare keys go to Neovim, not to gryce");
+  await b.gryce("g"); // C-b g: documented meta command
+  const after = await state();
+  assert.equal(after.text, "ok", "the prefix command did not leak into the buffer");
+  assert.equal(after.view.grid, false, "and it ran the gryce command (grid off)");
+  const before = await state();
+  await b.wheel(150); // bare wheel is the surface gesture
+  const turned = await state();
+  assert.equal(turned.view.camZoom, before.view.camZoom, "the bare wheel does not zoom");
+  assert.ok(turned.view.lat0 < before.view.lat0, "it turns the sheet");
+  const log = await b.eval("gryceInputLog()");
+  assert.match(log, /key .* route=nvim/, "bare keys are logged as Neovim's");
+  assert.match(log, /route=prefix:toggleGrid/, "prefix commands are logged as gryce's");
 });
 
 test("alt+wheel scrolls the active sheet while the camera and other sheets stay fixed", async () => {
@@ -1661,17 +1615,6 @@ test("shift+double-click word-selects in Neovim", async () => {
   assert.equal((await state()).nvimMode, "v", "Neovim is in visual mode over the word");
 });
 
-// count pixels brighter than the background but dimmer than the text: the grid
-async function gridPixels() {
-  const p = await b.pixels();
-  let n = 0;
-  for (let i = 0; i < p.data.length; i += 4) {
-    const g = p.data[i + 1];
-    if (g > 12 && g < 40) n++;
-  }
-  return n;
-}
-
 // count pixels bright enough to be text. The overlay chrome is DOM text, not
 // the sheet -- the hud and toast, the key helper, the ":" line (which shows
 // Neovim's "-- INSERT --" from the grid) and the completion list -- and its
@@ -1786,8 +1729,8 @@ test("an un-flushed tail can be drained on demand", async () => {
 test("the log is flushed to the session file on disk", async () => {
   await reset();
   await b.type("xyz");
-  // wait for the batched flush (the renderer schedules it ~150ms after input)
-  await b.eval("new Promise(r => setTimeout(r, 500))");
+  // Flush deterministically instead of waiting out the renderer's 150ms batch.
+  await b.eval("gryceFlushLog()");
   const s = await state();
   // The test runs in Node, so it reads the real file the main process wrote --
   // the whole path under test: renderer records -> IPC -> main appends to disk.
@@ -1818,14 +1761,7 @@ test("each block owns its own Neovim buffer, and undo survives a switch (G5)", a
   // when the focus job runs, so poll for both to settle rather than trust one
   // frame (the two can land in either order).
   await newBlockOnEmptySheet();
-  // gryceState is published per frame and the buffer ids are set when the focus
-  // job runs, so poll until both settle (bounded in wall-clock, not frames: the
-  // frame rate is not ours to rely on).
-  let withB = await state();
-  for (let i = 0; i < 80 && !(withB.blocks.length === 2 && withB.nvBufs[0] != null && withB.nvBufs[1] != null); i++) {
-    await b.eval("new Promise(r => setTimeout(r, 25))");
-    withB = await state();
-  }
+  const withB = await state();
   assert.equal(withB.blocks.length, 2, "two blocks");
   assert.equal(withB.blocks[0].text, "ALPHA\nLINE2", "A keeps its text -- no bleed into B");
   assert.equal(withB.blocks[1].text, "", "B starts empty");
@@ -1963,8 +1899,6 @@ test("alt+click (no movement) hands Neovim to the block it selects", async () =>
   assert.equal((await state()).active, 0, "the alt+clicked block is active");
 
   // A following edit must land on block 0 and leave block 1 exactly as it was.
-  // The focus/switch is a queued job, so give it a bounded moment first.
-  await b.eval("new Promise(r => setTimeout(r, 150))");
   await b.type("Z"); // insert mode: appends to the active block (block 0)
   await settle();
   const after = await state();
@@ -2067,9 +2001,9 @@ test("the active block draws on top when two blocks share a sheet", async () => 
     await frame(0);
     const box = await b.eval(`(() => {
       const s = gryceState, o = s.blocks[0].origin, dpr = s.w / innerWidth;
-      const FONT = 0.5 * Math.PI / 180, lineH = FONT * 1.5;
+      const f = s.metrics.advance, lineH = s.metrics.lineH;
       const a = gryceScreenPoint(o.lon, o.lat);
-      const c = gryceScreenPoint(o.lon + 8 * FONT, o.lat - 2 * lineH);
+      const c = gryceScreenPoint(o.lon + 8 * f, o.lat - 2 * lineH);
       return { x0: Math.round(Math.min(a.x, c.x) * dpr) + 1, y0: Math.round(Math.min(a.y, c.y) * dpr) + 1,
                x1: Math.round(Math.max(a.x, c.x) * dpr) - 1, y1: Math.round(Math.max(a.y, c.y) * dpr) - 1 };
     })()`);

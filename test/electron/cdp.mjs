@@ -290,7 +290,7 @@ async function retry(fn, tries = 60) {
       return await fn();
     } catch (e) {
       last = e;
-      await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 5)); // bounded startup poll
     }
   }
   throw last;

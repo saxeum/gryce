@@ -10,14 +10,15 @@
  * See docs/keymap-proposal.md.
  */
 
-// The default prefix chord: ctrl+b, spelled the way the DOM event reports it.
-// Configurable; gryce.js reads the override and passes it in. It is expressed
-// as the key plus the modifiers that must be held, so a test can drive it.
+// The prefix chord: ctrl+b, spelled the way the DOM event reports it. It is
+// expressed as the key plus the modifiers that must be held, so a test can
+// drive it.
 export const PREFIX = { key: "b", ctrl: true, shift: false, alt: false };
 
 // Is this event the prefix chord? (`e` is anything with the DOM fields; we do
 // not need the whole KeyboardEvent.)
-export function isPrefix(e, prefix = PREFIX) {
+export function isPrefix(e) {
+  const prefix = PREFIX;
   return (
     !!e &&
     e.key?.toLowerCase() === prefix.key &&
