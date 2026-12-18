@@ -185,8 +185,8 @@ export async function launch({ port = 9333 } = {}) {
       }
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x1, y: y1, button: "left", clickCount: 1, modifiers });
     },
-    async click(x, y, { ctrl = false, shift = false } = {}) {
-      const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0);
+    async click(x, y, { ctrl = false, shift = false, alt = false } = {}) {
+      const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0) | (alt ? 1 : 0);
       await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1, modifiers });
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1, modifiers });
     },

@@ -1660,6 +1660,64 @@ test("alt+drag moves a block; on release it snaps onto the sheet under the point
   assert.equal(landedSheet, dest.sheet, "it snapped to the sheet under the pointer");
 });
 
+test("alt+click (no movement) hands Neovim to the block it selects", async () => {
+  await reset();
+  // Two blocks, and they must be SEPARATED: `C-b c` anchors the new block to the
+  // sheet under the view centre, which is the same corner block 0 already sits
+  // on -- two blocks on one sheet, where the active one wins the hit test and an
+  // alt+click on block 0 would land on block 1. So first carry block 1 off to its
+  // own sheet with an alt+drag. (Distinct text as well, so a bleed between the two
+  // Neovim buffers is visible in the text rather than invisible.)
+  await b.type("AAAA");
+  await settle();
+  await b.key("Escape");
+  await b.gryce("c"); // a second, empty block; it becomes active (on block 0's sheet)
+  await settle();
+  await b.key("i");
+  await b.type("BBBB");
+  await settle();
+
+  const start = await state();
+  assert.equal(start.active, 1, "the fresh block is active");
+  // Nudge block 1 to another sheet: grab it, drag down a couple of sheets, drop.
+  const grab = await projectPoint(start.blocks[1].origin.lon + 0.02, start.blocks[1].origin.lat - 0.004);
+  const elsewhere = await pointOnAnotherSheet(
+    await b.eval(`(() => { const o = gryceState.blocks[1].origin;
+      const p = globalThis.gryceScreenPoint(o.lon, o.lat);
+      const s = globalThis.gryceSheetAt(p.x, p.y); return s.i + ',' + s.j; })()`),
+  );
+  assert.ok(elsewhere, "there is an on-screen sheet other than block 1's own");
+  await b.drag(Math.round(grab.x), Math.round(grab.y), elsewhere.x, elsewhere.y, 8, { alt: true });
+  await settle();
+  const apart = await state();
+  assert.notDeepEqual(apart.blocks[1].origin, apart.blocks[0].origin, "the two blocks no longer overlap");
+  assert.equal(apart.active, 1, "block 1 is still active after the move");
+
+  // A bare alt+click ON block 0: press and release, no pointermove in between, so
+  // the drag never "moves". The press selects block 0 (that is what a grab does);
+  // the drop must then make Neovim follow it. Before the fix, focusActiveBlock ran
+  // only inside `if (drag.moved)`, so Neovim stayed on block 1's buffer while
+  // gryce drew block 0 active -- and the next keystroke synced block 1's text
+  // into block 0 (the G5 race). Assert the switch happened AND the texts stay put
+  // after a following edit.
+  const at0 = await projectPoint(apart.blocks[0].origin.lon + 0.01, apart.blocks[0].origin.lat - 0.004);
+  await b.click(Math.round(at0.x), Math.round(at0.y), { alt: true });
+  await settle();
+  assert.equal((await state()).active, 0, "the alt+clicked block is active");
+
+  // A following edit must land on block 0 and leave block 1 exactly as it was.
+  // The focus/switch is a queued job, so give it a bounded moment first.
+  await b.eval("new Promise(r => setTimeout(r, 150))");
+  await b.type("Z"); // insert mode: appends to the active block (block 0)
+  await settle();
+  const after = await state();
+  // The edit went to block 0 (a grab keeps the block's caret, so it need not be
+  // the end: only that block 0 changed and block 1 did not).
+  assert.ok(after.blocks[0].text.includes("Z"), "the edit landed on block 0 (Neovim had followed the click)");
+  assert.notEqual(after.blocks[0].text, "AAAA", "block 0 changed");
+  assert.equal(after.blocks[1].text, "BBBB", "block 1 is untouched -- no bleed from the wrong buffer");
+});
+
 test("alt+drag is logged: grab, moves and drop carry their own route", async () => {
   await reset();
   await b.type("logme");

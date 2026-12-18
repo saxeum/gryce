@@ -1141,8 +1141,16 @@ export async function run(canvas, ui = {}) {
         const b = bk();
         const p = ll || b.origin;
         buffers.moveBlockToSheet(bufs, bufs.active, p.lon, p.lat, m());
-        focusActiveBlock(); // the active block changed; Neovim must follow it
       }
+      // Focus on EVERY alt+drop, moved or not. The PRESS already selected the
+      // grabbed block -- that is exactly what makes it the one the drag carries
+      // -- so even a bare alt+click (press and release, no movement) has changed
+      // the active block, and Neovim must follow. `focusActiveBlock` is the only
+      // place a buffer switch happens; skipping it left Neovim on the old block's
+      // buffer while gryce drew the new one active, so the next keystroke synced
+      // the old buffer's text into the wrong block (the G5 race the one-buffer-
+      // per-block model exists to prevent). Every other select path focuses here.
+      focusActiveBlock();
       dirty = true;
       hud();
       drag = null;
