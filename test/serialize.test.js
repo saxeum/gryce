@@ -57,6 +57,23 @@ test("a block with no file records a null path", () => {
   assert.equal(s.toDoc(bufs).blocks[0].path, null);
 });
 
+// The visual selection is not persisted, on purpose: it is a mode, not a
+// position, and Vim's own session/view machinery does not round-trip it either
+// (see the header of serialize.js and #45). A document writes caret, not a
+// range. This pins the decision so a future change has to argue with it.
+test("the document carries no selection range, only the caret", () => {
+  const bufs = sample();
+  const doc = s.toDoc(bufs);
+  for (const blk of doc.blocks) {
+    assert.ok(!("selection" in blk), "no selection field is written");
+    assert.ok(!("anchor" in blk), "no anchor/range field is written");
+    assert.ok(!("visual" in blk), "no visual span is written");
+  }
+  // and a hand-edited file that carries one is ignored, not adopted
+  const back = s.fromDoc({ gryce: 1, active: 0, blocks: [{ text: "x", caret: 1, selection: [0, 5] }] });
+  assert.ok(!("selection" in back.blocks[0]), "an unrecognised selection is dropped on load");
+});
+
 test("fromDoc of junk yields a single empty block, not a throw", () => {
   for (const junk of [null, undefined, 42, "nope", {}, { blocks: [] }, { blocks: "x" }]) {
     const bufs = s.fromDoc(junk);
