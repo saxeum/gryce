@@ -172,6 +172,40 @@ test("typing inserts characters and advances the caret", async () => {
   assert.equal(s.glyphs.length, 5);
 });
 
+async function gridRows() {
+  const r = await b.eval("gryceGrid.read()");
+  return (r.cells || []).map((row) => (row || []).map((c) => (c && c.ch != null ? c.ch : " ")).join("").replace(/\s+$/, ""));
+}
+
+test("a new buffer shows ~ filler rows and keeps them while typing", async () => {
+  await reset();
+  let rows = await gridRows();
+  assert.ok(rows.length >= 80, `the grid is a page tall (${rows.length} rows)`);
+  assert.equal(rows[1].trim(), "~", "filler row below the empty buffer line");
+  await b.type("hello");
+  rows = await gridRows();
+  assert.equal(rows[0].trim(), "hello", "typed text on line 1");
+  assert.equal(rows[1].trim(), "~", "filler ~ stays below text");
+});
+
+test(":set number shows line numbers and :set nonumber hides them", async () => {
+  await reset();
+  await b.type("hello");
+  await b.key("Escape");
+  await b.key(":");
+  await b.type("set number");
+  await b.key("Enter");
+  await b.eval("new Promise(r => setTimeout(r, 150))");
+  let rows = await gridRows();
+  assert.match(rows[0], /^\s*1 hello/, "line number shown");
+  await b.key(":");
+  await b.type("set nonumber");
+  await b.key("Enter");
+  await b.eval("new Promise(r => setTimeout(r, 150))");
+  rows = await gridRows();
+  assert.equal(rows[0].trim(), "hello", "line number hidden again");
+});
+
 test("a glyph's lon/lat matches the pure model", async () => {
   await reset();
   await b.type("abc");

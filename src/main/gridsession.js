@@ -30,7 +30,8 @@
  * bridge is the *model*. G3 draws the active block from the grid; a test asserts
  * the two agree on the text.
  */
-import { createGridSet, fitGrid, MAX_ROWS } from "./grid.js";
+import { createGridSet, fitGrid, MAX_COLS, MAX_ROWS } from "./grid.js";
+import { sheetLines } from "../renderer/sheet.js";
 
 // The options that must be off for the grid to be the buffer: a statusline and
 // ruler would paint into rows we treat as data. `wrap=false` is the load-bearing
@@ -94,7 +95,8 @@ export function createGridSession(client) {
   // A terminal buffer is the exception: its grid size is its pty size, so it is
   // sized to the WINDOW, not to any text (see the note in the body).
   async function fit(lines) {
-    let { cols, rows } = fitGrid(lines);
+    // At least a page tall, so a short buffer gets Neovim's "~" filler rows.
+    let { cols, rows } = fitGrid(lines, { minRows: sheetLines() });
     const { id, win } = await currentGridId();
     if (id === null) return { cols, rows, noGrid: true }; // window not announced yet
     activeGrid = id;
@@ -107,6 +109,15 @@ export function createGridSession(client) {
     if (await winIsTerminal(win)) {
       cols = await client.request("nvim_win_get_width", [win]);
       rows = await client.request("nvim_win_get_height", [win]);
+    } else {
+      // When `number` is on, Neovim adds a gutter to the left; widen the grid by
+      // that much or the longest line is clipped/scrolls sideways.
+      const number = await client.request("nvim_get_option_value", ["number", { win }]);
+      if (number) {
+        const numberwidth = await client.request("nvim_get_option_value", ["numberwidth", { win }]);
+        const gutter = Math.max(Number(numberwidth) || 4, String(lines.length).length + 1);
+        cols = Math.min(MAX_COLS, cols + gutter);
+      }
     }
     if (!lastFit || lastFit.cols !== cols || lastFit.rows !== rows || lastFit.id !== id) {
       await client.request("nvim_ui_try_resize_grid", [id, cols, rows]);

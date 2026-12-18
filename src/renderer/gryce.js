@@ -403,7 +403,7 @@ export async function run(canvas, ui = {}) {
   // A keypress can arrive mid-fetch; rather than drop it (which would leave the
   // screen one edit stale), remember the latest `lines` and run once more when
   // the current fetch lands. So at most one extra round-trip per burst.
-  async function fetchGrid(text) {
+  async function fetchGrid(text, { forceFit = false } = {}) {
     if (!ngrid) return;
     if (gridBusy) { gridAgain = text; return; }
     gridBusy = true;
@@ -411,13 +411,16 @@ export async function run(canvas, ui = {}) {
       let want = text;
       do {
         gridAgain = null;
-        // Only resize/refit when the buffer text actually changed; a wheel or
-        // motion on a long file just needs the current grid re-read (redraw),
-        // not the whole lines array sent over IPC and a fit/winrestview.
+        // Only resize/refit when the buffer text actually changed (or the caller
+        // needs a refit, e.g. an option like `number` changed); a wheel or motion
+        // on an unchanged buffer just needs the current grid re-read (redraw).
+        // Careful: an empty buffer is text === "", which is falsy -- compare
+        // against lastFitText directly so it still gets fitted.
         let r;
-        if (want && want !== lastFitText) {
+        if ((want !== null && want !== undefined && want !== lastFitText) || forceFit) {
           r = await ngrid.fit(want.split("\n"));
           if (r && r.ok) lastFitText = want;
+          forceFit = false;
         } else {
           r = await ngrid.read();
         }
@@ -812,7 +815,7 @@ export async function run(canvas, ui = {}) {
       && !textChanged && !modeChanged && !bufChanged && !cmdlineChanged
       && nvimBuftype === "" && prevBuftype === "";
     const needGrid = forceGrid || !grid || !pureMotion;
-    if (!st.blocking && needGrid) await fetchGrid(b.text);
+    if (!st.blocking && needGrid) await fetchGrid(b.text, { forceFit: !pureMotion });
   }
 
   // Point Neovim at the active block. Each block owns its own Neovim buffer

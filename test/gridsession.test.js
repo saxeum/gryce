@@ -125,19 +125,35 @@ suite("editing through the bridge shows up in the grid", async () => {
   await c.close();
 });
 
-suite("in multigrid the window grid is pure data: N lines, N rows, no filler", async () => {
+suite("the grid is at least a page tall, so Neovim paints ~ filler rows", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
-  // Multigrid puts the message/cmdline on its own grid, so the window grid needs
-  // exactly the line count -- one extra row would paint a "~" filler.
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["one", "two"]]);
   const { rows } = await s.fit(["one", "two"]);
-  assert.equal(rows, 2);
+  assert.equal(rows, 80, "a short buffer still gets a page-tall window");
   await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
-  assert.equal(s.size().height, 2);
-  assert.deepEqual(trimmed(s.text()), ["one", "two"], "no filler row below the buffer");
+  assert.equal(s.size().height, 80);
+  const cells = trimmed(s.text());
+  assert.deepEqual(cells.slice(0, 2), ["one", "two"], "buffer lines at the top");
+  assert.equal(cells[2], "~", "filler rows below the buffer");
+  await c.close();
+});
+
+suite("the number option widens the grid for the line-number gutter", async () => {
+  const c = await fresh();
+  const s = createGridSession(c);
+  await s.attach();
+  const line = "a".repeat(30);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, [line]]);
+  const before = await s.fit([line]);
+  await c.request("nvim_set_option_value", ["number", true, {}]);
+  const after = await s.fit([line]);
+  assert.ok(after.cols > before.cols, `gutter widens the grid (${after.cols} > ${before.cols})`);
+  await c.request("nvim_command", ["redraw!"]);
+  await sleep(300);
+  assert.match(trimmed(s.text())[0], /^\s*1 a{30}$/, "line number + full line are painted");
   await c.close();
 });
 
@@ -177,8 +193,10 @@ suite("fit un-scrolls a window Neovim scrolled vertically (the first line must s
   // to keep the cursor on the new line.
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["first"]]);
   await s.fit(["first"]);
-  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["first", "second"]]);
-  await c.request("nvim_win_set_cursor", [0, [2, 6]]);
+  // Grow past the 80-row page so the cursor leaves the grid and Neovim scrolls.
+  const many = Array.from({ length: 90 }, (_, i) => `line ${i + 1}`);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, many]);
+  await c.request("nvim_win_set_cursor", [0, [90, 6]]);
   await c.request("nvim_command", ["redraw!"]);
   await sleep(250);
   const scrolled = await c.request("nvim_call_function", ["winsaveview", []]);
@@ -186,10 +204,10 @@ suite("fit un-scrolls a window Neovim scrolled vertically (the first line must s
 
   // The fit that follows the Enter must reset topline so the grid is painted
   // from the first line again, not from the cursor's line.
-  await s.fit(["first", "second"]);
+  await s.fit(many);
   await c.request("nvim_command", ["redraw!"]);
   await sleep(250);
   const rows = trimmed(s.text());
-  assert.deepEqual(rows.slice(0, 2), ["first", "second"], "both lines are drawn from the FIRST line");
+  assert.deepEqual(rows.slice(0, 2), ["line 1", "line 2"], "rows are drawn from the FIRST line");
   await c.close();
 });

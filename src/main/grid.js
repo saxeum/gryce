@@ -70,13 +70,11 @@ const EMPTY_ROW = () => new Map();
 //
 // Two things are not obvious and are pinned by tests:
 //
-//  1. The grid height is the buffer's LINE COUNT, with no extra row. In MULTIGRID
-//     -- which gryce uses (see the header) -- messages and the command line get
-//     their own grid (`msg_set_pos` targets grid 3, not the window's), so the
-//     window grid is pure data: a 2-line buffer in a 2-row grid shows exactly two
-//     rows. Give it a third row and Neovim paints a "~" filler below the buffer.
-//     (This was "lineCount + 1" in the first cut, from a SINGLE-grid measurement
-//     where the last row really was the message line -- multigrid changed it.)
+//  1. In MULTIGRID (which gryce uses) messages and the command line get their
+//     own grid (`msg_set_pos` targets grid 3, not the window's), so the window
+//     grid is pure data. gridsession sizes it to at least a page (PAGE_LINES)
+//     so Neovim paints "~" filler rows below a short buffer, like a real
+//     window; the filler is shown on the sheet too.
 //  2. There is a MINIMUM width (12 cols on this Neovim): nvim_ui_try_resize
 //     rounds a request up, so a narrow grid is wider than asked. Harmless, but
 //     it means we never get a one-cell grid.
@@ -84,7 +82,7 @@ export const MAX_COLS = 2000;
 export const MAX_ROWS = 500;
 export const MIN_COLS = 12;
 
-export function fitGrid(lines, { maxCols = MAX_COLS, maxRows = MAX_ROWS } = {}) {
+export function fitGrid(lines, { maxCols = MAX_COLS, maxRows = MAX_ROWS, minRows = 1 } = {}) {
   let widest = 0;
   for (const line of lines) {
     // count display cells, not code units: a tab is at least one cell and we do
@@ -101,7 +99,9 @@ export function fitGrid(lines, { maxCols = MAX_COLS, maxRows = MAX_ROWS } = {}) 
   // (docs/grid-mode.md §3). The extra column is blank (it paints no cells), so
   // it costs nothing and keeps `leftcol` at 0.
   const cols = Math.max(MIN_COLS, Math.min(widest + 1, maxCols));
-  const rows = Math.max(1, Math.min(lines.length, maxRows));
+  // minRows lets the caller give Neovim a page/viewport tall enough to paint
+  // filler rows ("~") below a short buffer, like a normal Neovim window.
+  const rows = Math.max(1, Math.min(Math.max(lines.length, minRows), maxRows));
   return { cols, rows };
 }
 

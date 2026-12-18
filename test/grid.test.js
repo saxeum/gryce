@@ -175,6 +175,11 @@ test("fitGrid sizes to the buffer: cols = longest line + 1, rows = line count", 
   assert.deepEqual(fitGrid(["x"]), { cols: MIN_COLS, rows: 1 });
 });
 
+test("fitGrid can be given a minimum height (page filler rows)", () => {
+  assert.deepEqual(fitGrid(["one"], { minRows: 5 }), { cols: MIN_COLS, rows: 5 });
+  assert.equal(fitGrid(Array.from({ length: 10 }, () => "x"), { minRows: 5 }).rows, 10, "longer buffer wins");
+});
+
 test("fitGrid caps a pathological line and a very tall buffer", () => {
   const wide = fitGrid(["Z".repeat(5000)]);
   assert.equal(wide.cols, MAX_COLS, "a 5000-char line is capped, not asked for");

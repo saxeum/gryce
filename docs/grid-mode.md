@@ -99,10 +99,10 @@ probe (`src/main/nvim.js`):
   horizontal scroll**. This is the property the wide-line model needs (§3) and it
   is only available in multigrid.
 - **In multigrid the message/cmdline is its own grid.** `msg_set_pos` targets a
-  separate grid (grid 3 in the probe), so the window grid is pure data: a 2-line
-  buffer in a 2-row grid shows exactly two rows, and a third row would be a `~`
-  filler. (The first cut added a row for the message line -- true in single-grid,
-  wrong here.)
+  separate grid (grid 3 in the probe), so the window grid is pure data. gryce
+  sizes it to at least one page (sheetLines = 80 rows) so Neovim paints its `~`
+  filler rows below a short buffer, like a normal window; when `number` is on,
+  the width grows by the line-number gutter so lines are not clipped.
 - **`grid_resize` does not clear.** It changes dimensions and Neovim sends only
   the deltas -- after growing a 70-wide grid it repainted from column 39,
   assuming 0..38 survived. A decoder that clears on resize (ours did) loses that
@@ -130,10 +130,10 @@ paint the grid as-is, a line longer than the grid is silently clipped and the
 window scrolls under the cursor: exactly the wrap-like breakage the old rule was
 dodging.
 
-**Resolution: give each window its own grid, and size it to the buffer.** With
-`ext_multigrid`, `nvim_ui_try_resize_grid` sizes the active window's grid to
-(`maxLineLen` columns by `lineCount` rows) *independent of the window*, and
-`set nowrap`. Then:
+**Resolution: give each window its own grid, and size it to the buffer (at least
+a page tall).** With `ext_multigrid`, `nvim_ui_try_resize_grid` sizes the active
+window's grid to (`maxLineLen` + gutter columns by `max(lineCount, pageLines)`
+rows) *independent of the window*, and `set nowrap`. Then:
 
 - every cell of every line is painted (measured: a 300-char line fits a 300-col
   grid entirely);
