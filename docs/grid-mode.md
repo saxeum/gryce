@@ -1,8 +1,8 @@
-# Plan: drive gryce's surface from Neovim's grid
+# Design: drive gryce's surface from Neovim's grid
 
-Status: BUILT (G1-G6). Supersedes the "never read the visual grid" rule in
-`neovim-plan.md` §3, which this plan reverses. Keeps everything else in that
-plan: stock Neovim as the engine, gryce as the surface.
+Status: built (G1-G6); current architecture. Supersedes the retired Neovim
+plan's "never read the visual grid" rule, which this design reverses. Keeps the
+rest of that plan: stock Neovim as the engine, gryce as the surface.
 
 ## Decision (epic #27, issue #31)
 
@@ -22,15 +22,16 @@ activate sheet, `ctrl`/`alt`+wheel zoom, `alt`+drag move block).
 
 ## 1. The decision, and why the old rule is now wrong
 
-`neovim-plan.md` §3 has one load-bearing sentence: the renderer "must therefore
-**never** read Neovim's *visual* grid (`grid_line`) for position". That rule was
-right for the plan's *method* -- reading `nvim_buf_get_lines` + `win_get_cursor`
--- and it is what disqualified Kakoune, whose only output *is* a visual grid.
+The earlier Neovim plan had one load-bearing sentence: the renderer "must
+therefore **never** read Neovim's *visual* grid (`grid_line`) for position".
+That rule was right for the plan's *method* -- reading `nvim_buf_get_lines` +
+`win_get_cursor` -- and it is what disqualified Kakoune, whose only output *is*
+a visual grid.
 
 But the rule was a proxy for the real requirement: **no wrapping**. gryce's model
 is that a line runs on in longitude; a wrap would fold one logical line into
-several rows and break the sphere mapping. The grid was assumed to wrap, so it
-was ruled out.
+several rows and break the curved-sheet mapping. The grid was assumed to wrap,
+so it was ruled out.
 
 A spike against Neovim 0.13 (`--embed --headless -u NONE`, `nvim_ui_attach` with
 `ext_linegrid`) shows the assumption is false, and that the buf-lines method has
@@ -42,8 +43,9 @@ been costing us three things the grid carries for free:
   (a distinct id across the selected cells). Today gryce reads no colour at all.
 - **Selection.** Visible as an hl id split across the grid row -- no marks
   plumbing, no range reconstruction.
-- **The command line.** `:echo 1` paints into the grid's bottom row. gryce still
-  hand-rolls this in `excmd.js`.
+- **The command line.** `:echo 1` paints into the grid's bottom row. gryce used
+  to hand-roll this in `excmd.js`; that parallel path is retired and bare `:` is
+  Neovim's own.
 
 And the thing that made the grid "wrong" is fixable: with `set nowrap` the grid
 **does not wrap** (verified: a 300-char line stays on row 0), and a grid can be
@@ -100,7 +102,7 @@ probe (`src/main/nvim.js`):
   is only available in multigrid.
 - **In multigrid the message/cmdline is its own grid.** `msg_set_pos` targets a
   separate grid (grid 3 in the probe), so the window grid is pure data. gryce
-  sizes it to at least one page (sheetLines = 80 rows) so Neovim paints its `~`
+  sizes it to at least one page (`sheetLines()` = 94 rows) so Neovim paints its `~`
   filler rows below a short buffer, like a normal window; when `number` is on,
   the width grows by the line-number gutter so lines are not clipped.
 - **`grid_resize` does not clear.** It changes dimensions and Neovim sends only
@@ -152,7 +154,7 @@ things the rule above does not say, both found by typing:
   the line was already handled against the narrower window: the scroll happened
   and the resize does not undo it (a resize changes size, not view state). Row 0
   is then painted from the line's SECOND character, and the left end of the
-  sentence walks off the sheet as you type -- at 12 columns an 80-column sheet is
+  sentence walks off the sheet as you type -- at 12 columns a 100-column sheet is
   mostly empty, so it bites the moment the line passes `MIN_COLS`. The extra
   column is blank (it paints no cells), so it costs nothing.
 - **Reset `leftcol` on every fit.** The extra column keeps the *steady* state at
@@ -200,11 +202,10 @@ paint). A cap keeps a pathological line from asking for a 100k-wide grid:
         │ cells (chars + hl ids) + cursor + mode
         ▼
 ┌─ Renderer (gryce.js, sandboxed) ────────────────────────────┐
-│ KEEPS  sphere, view, atlas, geometry, blocks, serialize     │
-│ DROPS  the line-based sync path; excmd.js; keymap.js        │
-│ DONE   glyph colour from the cell's hl id; selection from   │
-│        the hl backgrounds                                   │
-│ TODO   cmdline from the message grid; one window per block  │
+│ KEEPS  surface, sheet, view, atlas, geometry, blocks, serialize │
+│ DROPS  the parallel `:` line and file bridge (excmd.js)         │
+│ DONE   glyph colour + selection from hl ids; cmdline/messages   │
+│        from the message grid                                    │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -229,8 +230,8 @@ const r = await nv.open(b.text.split("\n"));
 ```
 
 That is a data-loss bug in the making: a block's undo history, marks and
-registers are destroyed every time you Tab away and back, because the buffer
-that held them was overwritten. It is also the reason `neovim-plan.md` §4's
+registers are destroyed every time you switch away and back, because the
+buffer that held them was overwritten. It is also the reason the earlier plan's
 "fork A" (one buffer per block) kept coming up.
 
 **Multigrid makes it cheap**: each block gets its own buffer, and switching is
@@ -273,7 +274,8 @@ one helper that updates it.
    cells into coloured runs plus a caret, and `drawCmdline` shows them. This
    closes a real gap: gryce previously showed **no Neovim messages at all**
    (`E492: ...`, `:s` reports, `:echo`), because they never appear on the window
-   grid. `excmd.js` still runs gryce's own `C-b :` line (retiring it is G6).
+   grid. (The parallel `C-b :` line and `excmd.js` were retired in #30; bare `:`
+   is Neovim's own.)
 5. **G5 -- one buffer per block. DONE (the window part dropped).** The plan said
    "one window per block". Measured, that is more than the bug needs: the undo
    loss is caused by blocks SHARING a buffer, and one *buffer* per block fixes it
@@ -286,38 +288,19 @@ one helper that updates it.
    origin on the balloon (it is not Neovim's layout), so Neovim only ever has to
    show the ACTIVE block. Buttons per block would buy nothing Gryce does not
    already do with `buffers.js`.
-6. **G6 -- retire the dead half. DONE, and smaller than planned.** The plan
-   listed three deletions: `keymap.js`, `excmd.js`, the line-based sync. Measured
-   against the code that actually shipped, only the first is dead:
+6. **G6 -- retire the parallel path. DONE.** The old per-glyph editing code
+   (`keymap.js`) and the parallel `:`/file bridge (`excmd.js`, `files.js`) are
+   gone: every editing key and bare `:` now go to Neovim, and file IO is
+   Neovim's own `:e`/`:w`. The line-based RPC sync stays as the **model**
+   (`nvim_buf_get_lines`, `nvim_win_get_cursor`, one buffer per block) while the
+   grid is the **presentation** of the active buffer; they are layers, and a
+   test asserts the two agree on text.
 
-   - **`keymap.js` is gone.** No module imported it -- it was superseded when
-     every key started going to Neovim -- so it and `test/keymap.test.js` are
-     deleted. (Its name lingers only in prose: `docs/keymap-proposal.md`.)
-   - **`excmd.js` stays, on purpose.** The plan assumed `:` would be wholly
-     Neovim's. It is not: bare `:` in normal mode is Neovim's (and its `:e`/`:w`
-     work), but gryce's own `C-b :` line is still gryce's, and it is the one path
-     whose writes go through `servePath.js` (see the confinement gap below). The
-     app tests and two user journeys drive it. Deleting it would remove gryce's
-     file guard and a working feature to satisfy a plan that outran the design.
-   - **the line-based sync stays, as the MODEL.** G3 made the grid the render
-     source, but the bridge (`nvim_buf_get_lines`, `nvim_win_get_cursor`) is
-     still how gryce reads text and caret -- the grid carries rendering, the
-     buffer carries truth. G5 depends on it (one buffer per block is a BRIDGE
-     concern, not a grid one), and a test asserts the two views agree. The grid
-     is not a replacement for the model; they are layers.
-
-   So G6 is a one-module deletion, README refresh, and this record. Calling it
-   "retire the dead half" overstated what was dead once the design settled.
-
-   **A confinement gap this exposes.** `excmd.js`'s `:w`/`:e` go through
-   `servePath.js`, which refuses a path outside `GRYCE_ROOT`. Neovim's own `:w`
-   does not: measured, `:w /tmp/x` writes the file, because a plain `:` is already
-   forwarded to the engine and the engine is unconfined (its cwd is `GRYCE_ROOT`
-   only as a convenience -- `main.js` says as much). So retiring `excmd.js` makes
-   Neovim the only writer, and `servePath.js` stops guarding writes. That is fine
-   if the confinement milestone lands bwrap (as `neovim-plan.md` plans); until
-   then, `:w` can leave the root. Not new to this branch -- `master` already
-   forwards `:` -- but retiring `excmd.js` is when it becomes the whole story.
+   **File IO is unconfined.** Neovim's `:w` can write outside `GRYCE_ROOT`
+   because a plain `:` is forwarded to the engine and the engine's cwd is
+   `GRYCE_ROOT` only as a convenience; `servePath.js` now only guards the
+   `app://` renderer path. A confinement milestone (bwrap) is separate; today
+   `:w /tmp/x` works as Neovim does.
 
 **Order changed by measurement.** The plan first put multigrid last (G5). The
 single-grid split bleed (§2) makes single-grid mode unusable *now*, so multigrid
@@ -346,7 +329,7 @@ longer include "switch to multigrid".
 
 ## 8. Out of scope
 
-- Reimplementing any Neovim behaviour in gryce (unchanged from `neovim-plan.md`).
+- Reimplementing any Neovim behaviour in gryce.
 - Painting Neovim's *TUI*; we attach as a UI, but we still read state and draw
   our own glyphs on the balloon -- the grid is cells, not a terminal image.
 - Multi-cursor (still needs a plugin) and a helix keymap (still excluded).

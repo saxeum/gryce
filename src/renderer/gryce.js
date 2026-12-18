@@ -1,8 +1,9 @@
-/* gryce - a text box painted on a balloon. This file is the glue: it wires the
- * pure modules (sphere, text, view, geometry, atlas) to a WebGL2 context, the
- * keyboard and the pointer. All the interesting logic lives in those modules,
- * which are unit-tested without a display; this file is what the integration
- * suite drives through the real app.
+/* gryce - a text editor painted on a curved sheet. This file is the glue: it
+ * wires the pure modules (surface, sheet, text, view, geometry, atlas, buffers)
+ * to a WebGL2 context, the keyboard, the pointer and the embedded Neovim bridge.
+ * All the interesting logic lives in those modules, which are unit-tested
+ * without a display; this file is what the integration suite drives through the
+ * real app.
  *
  * The surface is a CURVED SHEET (surface.js): a very large virtual screen that
  * bends gently around the viewer, seen through the real screen as a port. Text
@@ -20,44 +21,37 @@
  * counts are stock. gryce's own chords live behind a prefix (commands.js); see
  * docs/keymap-proposal.md.
  *
- * Controls (both modes):
- *   ctrl+s / ctrl+o save / open a document (JSON file)
- *   ctrl+c / ctrl+x / ctrl+v   copy / cut / paste via the system clipboard
- *   ctrl+arrows     rotate the balloon
- *   ctrl+wheel      camera zoom about the pointer (the only text-size control)
- *   alt+arrows      move focus to the adjacent sheet (creating one if empty)
- *   ctrl +/-        camera zoom (the keyboard twin of ctrl+wheel)
- *   ctrl+shift+p    show the clipboard wound around the north pole
- *   ctrl+shift+[ ]  scale that polar cap
- *   wheel           turn the balloon: scroll down pulls the south up (scroll
- *                   semantics, the opposite of a drag)
- *   drag            turn the balloon with the surface under the pointer
- *   click           edit the nearest text block, caret where you clicked
- *   ctrl+click      activate the sheet under the pointer, caret at its (0,0)
- *   double click    put the caret where you clicked, settle a whole sheet
- *   Tab / shift+Tab cycle the text blocks, each settled on a whole sheet
- *   C-b g           toggle the graticule
- *   C-b v           show / hide the sheet grid (lattice)
+ * Controls (see README.md for the full tables):
+ *   all editing keys are stock Neovim's; gryce commands live behind C-b
+ *   ctrl+c / ctrl+x / ctrl+v   copy / cut / paste the active block (OS clipboard)
+ *   ctrl+wheel (or C-b +/-)    camera zoom about the pointer; the only text-size control
+ *   alt+wheel                  scroll the active sheet vertically (camera fixed)
+ *   alt+arrows                 move focus to the adjacent sheet (creating one if empty)
+ *   bare wheel                 turn the sheet (scroll; opposite of a drag)
+ *   drag                       rotate the sheet with the surface under the pointer
+ *   click                      pick the nearest block, place the caret
+ *   ctrl+click                 activate the sheet under the pointer, caret at its (0,0)
+ *   double-click               frame the clicked sheet (~80% width, top-aligned)
+ *   ctrl+double-click          frame the clicked sheet + nearest active neighbour
+ *   alt+drag                   move a block; snap to a sheet on release
+ *   shift+click/drag/double-click/wheel   forward the pointer to Neovim
+ *   C-b n / p                  next / previous block
+ *   C-b c                      new block at the view centre if its sheet is empty
+ *   C-b d                      delete / take back the active block
+ *   C-b s / o                  save / open the gryce document (JSON)
+ *   C-b =                      comfort zoom: the whole sheet fits the frame
+ *   C-b g / v                  toggle the graticule / sheet grid (page lattice)
+ *   C-b , / .                  curvature flatter / rounder
+ *   C-b [ / ]                  clipboard polar cap smaller / larger
+ *   C-b t                      leave Terminal-JOB mode
+ *   C-b ? / h                  cheat sheet
+ *   C-b C-b                    send a literal C-b to Neovim
+ *   C-b q                      quit
  *
- * The zoom steps (ctrl+wheel, ctrl +/-) get finer once the camera is zoomed in
- * past the comfort zoom (view.zoomDamp), so a step close in is a small move on
- * screen. Double click and Tab settle on the comfort zoom (view.COMFORT_ZOOM),
- * the zoom at which one whole sheet spans the short side of the frame.
- *
- * Insert mode:
- *   type            insert at the caret; Enter starts a new line
- *   arrows / Home / End   move the caret
- *   Escape          go to normal mode
- *
- * Normal mode (helix):
- *   h j k l         move     w / b / e   word motions
- *   0 $ gg G        line / text starts and ends
- *   i a I A         insert   o / O       open a line below / above
- *   x X             delete   y / p       yank / paste
- *   Escape          take back an empty block, or move to the previous one
- *
- * There can be more than one block of text on the balloon. The one being edited
- * is bright and carries the caret; the others are dimmed.
+ * There is ONE font size for the whole surface; apparent text size is the
+ * camera zoom, damped once past the comfort zoom (view.zoomDamp). The active
+ * block is drawn from Neovim's grid (colour, selection, messages); inactive
+ * blocks are dimmed text. Each block owns its own Neovim buffer.
  */
 
 import { buildAtlas, FONT_PX, rasterScaleFor, shouldRebuild } from "./atlas.js";
@@ -1834,7 +1828,7 @@ export async function run(canvas, ui = {}) {
 
     // Draw one block. Split out so the pass can draw the active block LAST:
     // gryce paints back-to-front, so the block drawn last covers the ones before
-    // it. Two blocks can share a sheet (docs/sheets-gutters-and-focus.md §5), and
+    // it. Two blocks can share a sheet, and
     // the one you are editing must be the one you can read -- "the active sheet
     // renders on top".
     const paintBlock = (b, i, isActive) => {

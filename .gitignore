@@ -1,10 +1,5 @@
-node_modules/
+node_modules
 *.log
 
-# review.md is working notes (temp); the rendered PDF is the committed artifact
+# local scratch review notes (the rendered artifacts are not committed)
 review.md
-*.pdf
-!review-*.pdf
-
-# the plans/documents under docs/ keep their rendered PDF alongside the source
-!docs/*.pdf
