@@ -11,7 +11,7 @@
 
 import { ORIGIN, FONT, FIELD_COLUMNS } from "./text.js";
 import { sheetLines, DEFAULT_LINE_RATIO } from "./sheet.js";
-import { angleDelta, CURV, stepCurv, clampCurv } from "./surface.js";
+import { arcX, angleDelta, CURV, stepCurv, clampCurv } from "./surface.js";
 
 export const LIMITS = {
   camMin: 0.3,
@@ -75,6 +75,23 @@ export function sheetZoom(w, h, lineRatio = DEFAULT_LINE_RATIO, cols = FIELD_COL
     h / (sheetH * BASE_FRACTION * minSide),
   );
   return clamp(z, LIMITS.camMin, LIMITS.camMax);
+}
+
+// After creating a sheet, frame it at about 80% of the viewport WIDTH (not the
+// whole-sheet fit): the page is wider than the whole-sheet zoom but taller than
+// the frame, so the top edge is snapped to the top of the view.
+export const PAGE_WIDTH_FRACTION = 0.8;
+export function pageZoom(w, h, curv = CURV.default, fraction = PAGE_WIDTH_FRACTION) {
+  const minSide = Math.min(w, h);
+  const halfArc = arcX((FIELD_COLUMNS / 2) * FONT, curv);
+  const z = (fraction * w / 2) / (halfArc * BASE_FRACTION * minSide);
+  return clamp(z, LIMITS.camMin, LIMITS.camMax);
+}
+
+// The camera latitude that puts a sheet's top edge (latitude `topLat`) at the
+// top of the viewport when the sheet's screen radius is `radiusPx`.
+export function topSnapLat(topLat, h, radiusPx) {
+  return topLat - h / (2 * radiusPx);
 }
 
 // how far off a sheet centre the zoom is considered settled, for the eased

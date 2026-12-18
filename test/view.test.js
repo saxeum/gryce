@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import * as v from "../src/renderer/view.js";
 import { FONT, FIELD_COLUMNS } from "../src/renderer/text.js";
 import { sheetLines, DEFAULT_LINE_RATIO } from "../src/renderer/sheet.js";
+import { arcX } from "../src/renderer/surface.js";
 
 test("defaults look at the text origin, grid on, and open zoomed to match the default font", () => {
   const c = v.createView();
@@ -268,6 +269,25 @@ test("sheetZoom binds on the height unless the frame is much taller than wide", 
   // a frame much taller than wide (a tall, narrow window): now the width binds
   const tall = onScreen(v.sheetZoom(200, 1000), 200, 1000);
   assert.ok(Math.abs(tall.w - 200) < 1, "the width binds only on a tall, narrow frame");
+});
+
+test("pageZoom makes a sheet about 80% of the viewport width", () => {
+  for (const [w, h] of [[700, 700], [1400, 800], [400, 900]]) {
+    const z = v.pageZoom(w, h);
+    const r = v.balloonRadiusPx(w, h, { camZoom: z });
+    const sheetW = 2 * arcX((FIELD_COLUMNS / 2) * FONT, v.CURV.default) * r;
+    assert.ok(Math.abs(sheetW - 0.8 * w) < 1e-6, `${w}x${h}: sheet ${sheetW.toFixed(1)} vs ${(0.8 * w).toFixed(1)}`);
+  }
+});
+
+test("topSnapLat puts the sheet's top edge at the top of the viewport", () => {
+  const w = 1000, h = 700;
+  const z = v.pageZoom(w, h);
+  const r = v.balloonRadiusPx(w, h, { camZoom: z });
+  const topLat = 0.35;
+  const lat0 = v.topSnapLat(topLat, h, r);
+  const y = h / 2 - (topLat - lat0) * r;
+  assert.ok(Math.abs(y) < 1e-9, `top edge y=${y}`);
 });
 
 // --- damping the size steps when zoomed in ---

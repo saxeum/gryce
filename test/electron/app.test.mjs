@@ -536,6 +536,9 @@ test("ctrl+click on an empty sheet starts a block anchored to the sheet corner",
   assert.equal(after.blocks[1].text, "", "starting empty");
   assert.equal(after.blocks[1].caret, 0, "caret at its (0,0)");
   assert.equal(after.sheet.occupied.length, 2, "the new sheet's paper exists before typing");
+  const framed = await sheetFrame(1);
+  assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, `new sheet is ~80% of viewport width (${framed.width.toFixed(1)} vs ${(0.8 * framed.vw).toFixed(1)})`);
+  assert.ok(Math.abs(framed.top) < 2, `top edge snapped to the viewport top (${framed.top.toFixed(1)})`);
   // the anchor is a lattice corner: origin sits on the sheet grid, and every
   // block shares the one font size
   assert.ok(Math.abs(after.blocks[1].fontDeg - 0.5) < 1e-9, "the one font, 0.5 deg/glyph");
@@ -876,6 +879,18 @@ async function projectPoint(lon, lat) {
   // the app's OWN forward projection, so a click aimed here lands where the app
   // will read it back (re-deriving the maths here drifts and mis-aims)
   return b.eval(`globalThis.gryceScreenPoint(${lon}, ${lat})`);
+}
+
+// A sheet's top edge as projected on screen: left/right/top in CSS px, and the
+// viewport size in CSS px.
+async function sheetFrame(blockIndex) {
+  const s = await state();
+  const blk = s.blocks[blockIndex];
+  const f = fontRad(blk);
+  const tl = await projectPoint(blk.origin.lon, blk.origin.lat);
+  const tr = await projectPoint(blk.origin.lon + FIELD_COLUMNS * f, blk.origin.lat);
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  return { left: tl.x, right: tr.x, top: tl.y, width: tr.x - tl.x, vw: css.w, vh: css.h };
 }
 
 test("Escape is Neovim's; the prefix takes back an empty block", async () => {
@@ -1249,6 +1264,9 @@ test("C-b c creates a sheet only on an empty cell", async () => {
   assert.equal(s.blocks[1].text, "", "starts empty");
   assert.equal(s.active, 1, "and is active");
   assert.ok(s.sheet.occupied.length >= 2, "its paper sheet exists before typing");
+  const framed = await sheetFrame(1);
+  assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, `new sheet is ~80% of viewport width (${framed.width.toFixed(1)} vs ${(0.8 * framed.vw).toFixed(1)})`);
+  assert.ok(Math.abs(framed.top) < 2, `top edge snapped to the viewport top (${framed.top.toFixed(1)})`);
 });
 
 test("bare drag selects in Neovim instead of rotating the balloon", async () => {

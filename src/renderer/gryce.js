@@ -571,13 +571,15 @@ export async function run(canvas, ui = {}) {
         const m = metricsFor(bk());
         const { i, j } = sheet.sheetIndex(cam.lon0, cam.lat0, m);
         const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
-        if (owner === null) {
+        const created = owner === null;
+        if (created) {
           buffers.addBlockAtSheet(bufs, i, j, m);
         } else {
           buffers.select(bufs, owner, buffers.caretAtSheet(bufs.blocks[owner], i, j, m));
         }
         focusActiveBlock();
-        settleView(false, true); // a new/focused sheet is an explicit re-frame
+        if (created) frameSheetTop(i, j, bk());
+        else settleView(false, true); // focusing an existing sheet: explicit re-frame
         done(false);
         return;
       }
@@ -996,9 +998,9 @@ export async function run(canvas, ui = {}) {
         journal(inputlog.mouseEvent("up", e, { route: "click:sheet" }));
         const ll = worldAtEvent(e);
         if (ll) {
-          activateSheetAt(ll.lon, ll.lat);
+          const created = activateSheetAt(ll.lon, ll.lat);
           dirty = true;
-          settleView(false, true); // a click is an explicit re-frame
+          if (!created) settleView(false, true); // existing sheet: explicit re-frame
           hud();
         }
       } else {
@@ -1039,12 +1041,15 @@ export async function run(canvas, ui = {}) {
     const m = metricsFor(bk());
     const { i, j } = sheet.sheetIndex(lon, lat, m);
     const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
-    if (owner === null) {
+    const created = owner === null;
+    if (created) {
       buffers.addBlockAtSheet(bufs, i, j, m); // an empty sheet: start text there
     } else {
       buffers.select(bufs, owner, buffers.caretAtSheet(bufs.blocks[owner], i, j, m));
     }
     focusActiveBlock(); // Neovim must follow the block and caret
+    if (created) frameSheetTop(i, j, bk());
+    return created;
   }
 
   // Hand a screen point to Neovim as a pointer event, exactly as phedit does:
@@ -1209,6 +1214,22 @@ export async function run(canvas, ui = {}) {
   // frame, for the current window. A function of w/h, not a constant, because a
   // sheet is taller than it is wide and the frame need not be square.
   const comfortZoom = () => view.sheetZoom(size().w, size().h, atlas.lineRatio);
+
+  // Frame a newly created sheet: ~80% of the viewport width, top edge snapped to
+  // the top of the view. Pure camera move (snap, not ease), so the page is
+  // immediately where the gesture put it.
+  function frameSheetTop(i, j, block) {
+    const mm = metricsFor(block);
+    const corners = sheet.sheetCorners(i, j, mm);
+    const topLon = (corners[0][0] + corners[1][0]) / 2;
+    const topLat = corners[0][1];
+    const { w, h } = size();
+    const zoom = view.pageZoom(w, h, cam.curv);
+    cam.camZoom = zoom;
+    const rPx = view.BASE_FRACTION * Math.min(w, h) * zoom;
+    view.snapAim(cam, topLon, view.topSnapLat(topLat, h, rPx));
+    dirty = true;
+  }
 
   // Publish the live state so the integration suite (and any debugging) can read
   // it. Called on every input and every frame, so it never lags behind the
