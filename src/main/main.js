@@ -8,9 +8,10 @@
  *      buffer text, cursor, modes, file IO and undo. The renderer forwards keys
  *      and pointer events and reads state back over the bridge (gryce:nv:*),
  *      so gryce becomes a surface a real Neovim edits rather than an editor of
- *      its own. Neovim's `:e`/`:w` are unconfined today; a single confinement
- *      mechanism (bwrap) is tracked separately -- there is no parallel gryce
- *      file API to pretend otherwise.
+ *      its own. Neovim's own `:e`/`:w`/`:r` are confined to the file root by
+ *      bubblewrap (src/main/confine.js): the engine is spawned in a mount
+ *      namespace where only the root exists, so an out-of-root path fails at the
+ *      kernel rather than through a gryce-side filter.
  *
  *   2. serving the app. The shaders are fetched by relative URL, and a bare
  *      file:// page cannot fetch its neighbours under Chromium's rules, so a
@@ -29,6 +30,7 @@ import { createClient } from "nvim-lib";
 import { createBridge } from "./bridge.js";
 import { createGridSession } from "./gridsession.js";
 import { createRestartPolicy } from "./restart.js";
+import { detectBwrap, sandboxArgs, SANDBOX_WORK, SANDBOX_NVIM } from "./confine.js";
 
 // This file's directory: src/main/. The renderer it serves lives in a sibling,
 // src/renderer/.
@@ -310,13 +312,41 @@ const GRYCE_LUA = resolve(HERE, "nvim/gryce.lua");
 // so a stale id could point at the WRONG buffer. The renderer drops every block
 // handle when this number changes.
 let engineGeneration = 0;
+// Whether Neovim runs confined is decided once, at startup, because it changes
+// both the spawn and the root the bridge resolves block paths against. bwrap
+// absent (a non-Linux box, or a hardened kernel) is not fatal: gryce runs with
+// the engine unconfined and says so, rather than failing to start.
+const CONFINE = detectBwrap();
 function startNeovim() {
   engineGeneration += 1;
-  // Hand Neovim a cwd inside the file root, so a bare ":e name" lands there.
-  // (This is NOT confinement -- see the confinement spike; bwrap is the real
-  // guard and lands in the Files milestone.)
-  nvim = createClient({ cwd: FILE_ROOT, args: ["--embed", "--headless", "-u", "NONE", "-c", `luafile ${GRYCE_LUA}`] });
-  bridge = createBridge(nvim, { root: FILE_ROOT });
+  // Spawn Neovim inside a mount namespace where the file root is the only
+  // writable path and nothing outside it exists (src/main/confine.js), so its
+  // own `:e`/`:w`/`:r` cannot reach out. The engine's cwd is the root either
+  // way, so a bare ":e name" lands there in both cases.
+  //
+  // When confined, the root is bound at SANDBOX_WORK and gryce.lua at
+  // SANDBOX_NVIM; the engine reports those sandbox paths, so the bridge is told
+  // the same root -- otherwise a buffer named "/work/hello.c" would not read
+  // back as the block-relative "hello.c".
+  const luaInside = `${SANDBOX_NVIM}/gryce.lua`;
+  let client, root;
+  if (CONFINE) {
+    root = SANDBOX_WORK;
+    client = createClient({
+      nvim: "bwrap",
+      args: sandboxArgs({
+        root: FILE_ROOT,
+        nvimDir: dirname(GRYCE_LUA),
+        nvimArgs: ["--embed", "--headless", "-u", "NONE", "-c", `luafile ${luaInside}`],
+      }),
+    });
+  } else {
+    root = FILE_ROOT;
+    client = createClient({ cwd: FILE_ROOT, args: ["--embed", "--headless", "-u", "NONE", "-c", `luafile ${GRYCE_LUA}`] });
+    logNote("nvim unconfined: bubblewrap (bwrap) not available");
+  }
+  nvim = client;
+  bridge = createBridge(nvim, { root });
   gridsession = createGridSession(nvim);
   restartPolicy.started();
   logNote("nvim started");

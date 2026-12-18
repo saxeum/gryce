@@ -32,10 +32,13 @@ with no Electron API in it. Electron adds two things a sandboxed page cannot do:
 - **the editing engine and its file IO.** One long-lived `nvim --embed
   --headless -u NONE` owns buffers, modes, undo, registers, search, `:` and
   files. `:e hello.c` and `:w` are Neovim's own commands, resolved against
-  Neovim's cwd (`GRYCE_ROOT`, the launch cwd by default). Neovim is **not
-  confined** today: its `:w` can write outside `GRYCE_ROOT`; a single
-  confinement mechanism (bwrap) is a separate milestone. There is no parallel
-  gryce file API.
+  Neovim's cwd (`GRYCE_ROOT`, the launch cwd by default). Neovim's own file IO
+  is **confined to `GRYCE_ROOT`** by bubblewrap: the engine runs in a mount
+  namespace where only the root is writable and nothing outside it exists, so
+  `:e ../../etc/passwd` and `:r /etc/passwd` fail at the kernel (E484) rather
+  than through a gryce-side filter. If `bwrap` is missing (or the platform is
+  not Linux) gryce runs with the engine unconfined and logs that it did.
+  There is no parallel gryce file API.
 - **serving the app.** Shaders are fetched by relative URL and a `file://` page
   cannot fetch its neighbours under Chromium's rules, so an `app://` scheme
   serves `src/renderer/` from disk. No Node in the renderer, no remote content,
@@ -151,7 +154,8 @@ surface.
 file, and the buffer's name is the block's path (a bare `:w` writes back to the
 file you `:e`'d). While you type a file name, candidates are listed above the
 command line — the wildmenu a terminal Neovim would paint. Paths resolve against
-Neovim's cwd (`GRYCE_ROOT`); Neovim is not confined yet, as noted under Run.
+Neovim's cwd (`GRYCE_ROOT`); Neovim's own IO is confined to that root by
+bubblewrap, as noted under Run.
 
 The **gryce document** (every block's text, caret, origin and which is active,
 as JSON) is separate and stays gryce's: `Ctrl-b s` downloads it, `Ctrl-b o`
