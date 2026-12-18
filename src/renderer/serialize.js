@@ -14,6 +14,26 @@
  *
  * Load is forgiving: anything missing falls back to a default, and anything
  * unrecognised is ignored, so a hand-edited or older file still opens.
+ *
+ * The VISUAL SELECTION is deliberately NOT persisted. Milestone 2's Done-when
+ * said "save->load round-trips the selection"; on inspection that is the wrong
+ * contract, and #45 records the verdict:
+ *
+ *   - The selection is a MODE (visual), not a position. It is meaningful only
+ *     while Neovim is in it; on load there is no "still in visual mode" to
+ *     return to, so a restored range would either force the editor back into
+ *     visual mode or paint a highlight that selects nothing.
+ *   - Vim's own view/session machinery does not restore it either: ':mksession'
+ *     and ':mkview' carry the cursor and the '< / '> marks, never an active
+ *     visual mode. gryce persisting 'caret' matches that; persisting a range
+ *     would not.
+ *   - Within a session Neovim already has the way back: 'gv' reselects the last
+ *     visual range, resolved by the engine rather than reconstructed by gryce.
+ *
+ * So the document stays document content -- text, caret, origin, path, active --
+ * and transient editing state (the selection, registers, undo) stays the
+ * engine's. 'caret' is the one position persisted, and it is the one Vim
+ * restores too.
  */
 
 import { ORIGIN, clampCaret } from "./text.js";
