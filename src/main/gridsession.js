@@ -59,6 +59,18 @@ export function createGridSession(client) {
     return { win, id };
   }
 
+  // Does the window's buffer hold a terminal? Asked of Neovim, not of a cached
+  // buftype: at the switch into `:terminal` a cached value is one state behind,
+  // and a resize landing in that window is exactly the case this guards.
+  async function winIsTerminal(win) {
+    try {
+      const buf = await client.request("nvim_win_get_buf", [win]);
+      return (await client.request("nvim_get_option_value", ["buftype", { buf }])) === "terminal";
+    } catch {
+      return false;
+    }
+  }
+
   async function attach() {
     if (attached) return { ok: true, already: true };
     await client.request("nvim_ui_attach", [80, 24, {
@@ -78,11 +90,24 @@ export function createGridSession(client) {
   // space, and gryce's surface is the whole screen). The resize is skipped when
   // the wanted size has not changed, so a keystroke that does not grow the
   // buffer costs no resize -- the caller fits on every edit.
+  //
+  // A terminal buffer is the exception: its grid size is its pty size, so it is
+  // sized to the WINDOW, not to any text (see the note in the body).
   async function fit(lines) {
-    const { cols, rows } = fitGrid(lines);
-    const { id } = await currentGridId();
+    let { cols, rows } = fitGrid(lines);
+    const { id, win } = await currentGridId();
     if (id === null) return { cols, rows, noGrid: true }; // window not announced yet
     activeGrid = id;
+    // A terminal is not a block of text. `fitGrid` sizes the grid to the text,
+    // and for a block that is right -- but a terminal's grid size IS its pty
+    // size, so shrinking it to a short line (as little as MIN_COLS x 1) resizes
+    // the shell to a handful of columns, and the shell's own prompt and echo are
+    // clipped to it (`:terminal` then shows a mangled fragment, not the line
+    // typed). Size a terminal to its window instead: full width, full height.
+    if (await winIsTerminal(win)) {
+      cols = await client.request("nvim_win_get_width", [win]);
+      rows = await client.request("nvim_win_get_height", [win]);
+    }
     if (!lastFit || lastFit.cols !== cols || lastFit.rows !== rows || lastFit.id !== id) {
       await client.request("nvim_ui_try_resize_grid", [id, cols, rows]);
       lastFit = { id, cols, rows };
