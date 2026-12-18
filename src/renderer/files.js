@@ -41,15 +41,5 @@ export function write(path, text, opts = {}) {
   return b.write(path, text);
 }
 
-// List the files a user could open, relative to the file root. Returns
-// { ok: true, files: [{ name, dir }] } or { ok: false, error }. Used by the
-// file chooser (C-b o / :e discovery).
-export function list(dir = "", opts = {}) {
-  const b = forCall(opts);
-  if (!b) return Promise.resolve({ ok: false, error: "no file backend installed" });
-  if (!b.list) return Promise.resolve({ ok: false, error: "this backend cannot list files" });
-  return b.list(dir);
-}
-
 // The base name of a path, for messages and to suggest a save name.
 export const basename = (path) => String(path).split("/").filter(Boolean).pop() || String(path);

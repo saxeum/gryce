@@ -17,8 +17,6 @@ contextBridge.exposeInMainWorld("gryceFiles", {
   // { ok: true }        | { ok: false, error }        (write)
   read: (path) => ipcRenderer.invoke("gryce:read", String(path)),
   write: (path, text) => ipcRenderer.invoke("gryce:write", String(path), String(text)),
-  // list a directory inside the root, so the file chooser can show what is here
-  list: (dir) => ipcRenderer.invoke("gryce:list", String(dir || "")),
 });
 
 /* The input-log bridge: the renderer records what keys and pointers it receives
@@ -43,7 +41,6 @@ contextBridge.exposeInMainWorld("gryceLog", {
  *   open(lines)          replace the buffer with these lines; resolves state
  */
 contextBridge.exposeInMainWorld("gryceNvim", {
-  attach: () => ipcRenderer.invoke("gryce:nv:attach"),
   input: (keys) => ipcRenderer.invoke("gryce:nv:input", String(keys)),
   sync: () => ipcRenderer.invoke("gryce:nv:sync"),
   caret: (line, col) => ipcRenderer.invoke("gryce:nv:caret", Number(line), Number(col)),
@@ -62,7 +59,6 @@ contextBridge.exposeInMainWorld("gryceNvim", {
   // a block's undo history survives (G5). newBuffer makes one; deleteBuffer drops
   // it when the block goes.
   newBuffer: (lines) => ipcRenderer.invoke("gryce:nv:newBuffer", lines),
-  engine: () => ipcRenderer.invoke("gryce:nv:engine"), // the engine generation
   useBuffer: (id) => ipcRenderer.invoke("gryce:nv:useBuffer", id),
   setLines: (lines) => ipcRenderer.invoke("gryce:nv:setLines", lines),
   deleteBuffer: (id) => ipcRenderer.invoke("gryce:nv:deleteBuffer", id),

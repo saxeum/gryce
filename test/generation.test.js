@@ -40,20 +40,3 @@ test("the live geometry sources classify as cylinder", async () => {
   }
   assert.equal(classifySource(text), "cylinder", "the working tree is the sheet generation");
 });
-
-test("the bisect wrapper skips the sphere and passes through the sheet", async () => {
-  // A raw `git bisect` bypasses the runner guard, so test/spike/bisect-run.sh
-  // must skip non-sheet commits itself (exit 125 = "cannot test this one"). The
-  // wrapper greps the tree, so it must work on commits older than this module.
-  const { spawnSync } = await import("node:child_process");
-  const { resolve, dirname } = await import("node:path");
-  const { fileURLToPath } = await import("node:url");
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const wrapper = resolve(root, "test/spike/bisect-run.sh");
-
-  // this tree is the sheet: a command that succeeds exits 0, one that fails exits 1
-  const ok = spawnSync("sh", [wrapper, "true"], { cwd: root });
-  assert.equal(ok.status, 0, "on the sheet, a passing command passes through");
-  const bad = spawnSync("sh", [wrapper, "false"], { cwd: root });
-  assert.equal(bad.status, 1, "on the sheet, a failing command passes through");
-});

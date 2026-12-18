@@ -68,51 +68,6 @@ export function sheetCorners(i, j, m = metrics(), origin = ORIGIN, lineRatio = D
   ];
 }
 
-// The top-left (0,0) corner of sheet (i, j) -- the anchor text starts from. This
-// is `sheetOrigin` under a name that says what it is FOR: a block is anchored to
-// a sheet corner, not to an arbitrary point, so "where does this text begin" has
-// a lattice answer. (Sheet (0,0)'s corner is text.ORIGIN.)
-export function sheetAnchor(i, j, m = metrics(), origin = ORIGIN, lineRatio = DEFAULT_LINE_RATIO) {
-  return sheetOrigin(i, j, m, origin, lineRatio);
-}
-
-// The sheet a world point falls in, as a lattice index. `sheetIndex` already does
-// this; this alias is the one the pointer path reads, so the intent ("which sheet
-// is under the pointer") is legible at the call site.
-export function sheetOf(lon, lat, m = metrics(), origin = ORIGIN, lineRatio = DEFAULT_LINE_RATIO) {
-  return sheetIndex(lon, lat, m, origin, lineRatio);
-}
-
-// A sheet's position in the text's REGION, which decides its gutter. Text is
-// anchored at the top-left (0,0) corner and flows right and down, so a sheet to
-// the right has text ENTERING through its left edge (and its own top edge is
-// flush with the row above it), a sheet below has text entering through its top,
-// and a sheet down-and-right through both.
-//
-//   entersLeft / entersTop -- the text runs in across this edge, so it must be
-//     flush (a margin there would open a gap in the middle of a line).
-//   isHome -- the one sheet whose corner the text actually starts from, so it is
-//     the only sheet that takes the text's LEADING gutter.
-export function regionEdges(i, j) {
-  return { entersLeft: i > 0, entersTop: j > 0, isHome: i === 0 && j === 0 };
-}
-
-// The leading gutter a sheet applies: how far in from its own frame the ink
-// begins, as { top, left } in cells. The home sheet takes the text's full margin;
-// a sheet the text enters from the left cannot take a left margin (the line is
-// already running), and one it enters from the top cannot take a top margin --
-// so the margin is the text anchor's, applied once, not re-applied per sheet.
-// (Reading A of docs/sheets-gutters-and-focus.md.) At the default {0,0} this is
-// exactly the edge-to-edge tiling, now stated rather than implicit.
-export const GUTTER = { top: 0, left: 0 };
-export function sheetGutter(i, j, gutter = GUTTER) {
-  const { entersLeft, entersTop } = regionEdges(i, j);
-  return {
-    top: entersTop ? 0 : gutter.top,
-    left: entersLeft ? 0 : gutter.left,
-  };
-}
-
 // Which sheets overlap the visible window: centre (lon0, lat0), half-spans
 // halfLon/halfLat in radians. Returns [{ i, j }], inclusive, so a caller can draw
 // the whole lattice on screen. Clamped to `cap` sheets each way so a far zoom-out

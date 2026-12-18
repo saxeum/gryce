@@ -38,7 +38,3 @@ export function backgroundColour(cell, defaults = {}) {
   if (bg === defaults.bg) return null; // the editor's own background: no quad
   return rgbaFromInt(bg);
 }
-
-// Is this cell the cursor? The grid reports the cursor position separately;
-// this is a convenience for a caller that has both.
-export const isCursor = (row, col, cursor) => cursor && cursor.row === row && cursor.col === col;

@@ -21,7 +21,7 @@
  *      one local directory.
  */
 import { app, BrowserWindow, ipcMain, protocol, net, Menu } from "electron";
-import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { safePath } from "./servePath.js";
@@ -102,15 +102,6 @@ async function gridPayload() {
 // --- the editing bridge: input / sync / caret / attach -----------------------
 // The renderer is sandboxed; these are the only calls that reach Neovim. Each
 // returns a small plain result object (never a thrown error across the bridge).
-ipcMain.handle("gryce:nv:attach", async () => {
-  try {
-    await bridge.attach();
-    return { ok: true, bufferId: bridge.bufferId };
-  } catch (err) {
-    return { ok: false, error: String(err.message || err) };
-  }
-});
-
 ipcMain.handle("gryce:nv:input", async (_e, keys) => {
   try {
     // press() owns the whole round-trip: send, wait for the edit, read back --
@@ -120,12 +111,6 @@ ipcMain.handle("gryce:nv:input", async (_e, keys) => {
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
-});
-
-ipcMain.handle("gryce:nv:engine", async () => {
-  // The engine generation: the renderer compares it across calls and forgets
-  // per-block buffer ids when it changes (a restart).
-  return { ok: true, generation: engineGeneration };
 });
 
 ipcMain.handle("gryce:nv:sync", async () => {
@@ -213,24 +198,6 @@ ipcMain.handle("gryce:nv:complete", async (_e, arg) => {
 ipcMain.handle("gryce:nv:exitTerm", async () => {
   try {
     return { ok: true, ...(await bridge.exitTerminal()) };
-  } catch (err) {
-    return { ok: false, error: String(err.message || err) };
-  }
-});
-
-// List the files a user could :e, relative to GRYCE_ROOT, so gryce can show a
-// chooser. One level (with a trailing "/" marking directories) -- deep enough to
-// discover what is here, cheap, and bounded. `dir` is a relative subdir.
-ipcMain.handle("gryce:list", async (_e, dir) => {
-  try {
-    const full = safePath(dir || ".", FILE_ROOT);
-    if (!full) return { ok: false, error: "refused: outside the file root" };
-    const entries = await readdir(full, { withFileTypes: true });
-    const files = entries
-      .filter((e) => !e.name.startsWith("."))
-      .map((e) => ({ name: e.name, dir: e.isDirectory() }))
-      .sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
-    return { ok: true, files };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }

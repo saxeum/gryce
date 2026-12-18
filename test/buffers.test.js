@@ -158,7 +158,7 @@ test("addBlockAtSheet anchors to the sheet corner, not an arbitrary point", () =
   const bufs = b.createBuffers();
   b.addBlockAtSheet(bufs, 2, 1);
   const blk = b.activeBlock(bufs);
-  assert.deepEqual(blk.origin, sh.sheetAnchor(2, 1), "origin is exactly the sheet corner");
+  assert.deepEqual(blk.origin, sh.sheetOrigin(2, 1), "origin is exactly the sheet corner");
   assert.notEqual(blk.origin.lon, 0.4, "and not the click point");
 });
 
@@ -216,7 +216,7 @@ test("moveBlock ignores a bad index rather than throwing", () => {
 test("moveBlockToSheet snaps the origin onto the sheet's (0,0) corner", () => {
   const bufs = b.createBuffers();
   // a point somewhere in the middle of sheet (2,1)
-  const corner = sh.sheetAnchor(2, 1, m);
+  const corner = sh.sheetOrigin(2, 1, m);
   const shap = sh.sheetShape();
   const mid = { lon: corner.lon + 12 * m.advance, lat: corner.lat - 5 * m.lineH };
   b.moveBlockToSheet(bufs, 0, mid.lon, mid.lat, m);
@@ -225,17 +225,17 @@ test("moveBlockToSheet snaps the origin onto the sheet's (0,0) corner", () => {
   assert.ok(Math.abs(origin.lat - corner.lat) < 1e-12, "snapped to the sheet's top edge");
   assert.deepEqual(b.blockSheet(b.activeBlock(bufs), m), { i: 2, j: 1 }, "and it reports that sheet");
   // the snapped origin is exactly a lattice corner, not a fraction off
-  assert.deepEqual(origin, sh.sheetAnchor(2, 1, m));
+  assert.deepEqual(origin, sh.sheetOrigin(2, 1, m));
 });
 
 test("moveBlockToSheet on a corner point is idempotent", () => {
   const bufs = b.createBuffers();
-  const corner = sh.sheetAnchor(1, 0, m);
+  const corner = sh.sheetOrigin(1, 0, m);
   b.moveBlockToSheet(bufs, 0, corner.lon, corner.lat, m);
   const once = { ...b.activeBlock(bufs).origin };
   b.moveBlockToSheet(bufs, 0, once.lon, once.lat, m);
   assert.deepEqual(b.activeBlock(bufs).origin, once);
-  assert.deepEqual(once, sh.sheetAnchor(1, 0, m));
+  assert.deepEqual(once, sh.sheetOrigin(1, 0, m));
 });
 
 test("blockExtent boxes the ink: width from the longest line, height from the line count", () => {

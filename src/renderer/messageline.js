@@ -14,7 +14,6 @@ import { rgbaFromInt } from "./geometry.js";
 // the surface's own chrome, so an unhighlighted message looks like gryce's, and
 // an error (which Neovim sends with its ErrorMsg highlight) keeps its colour.
 export const MSG_FG = [0.81, 0.9, 0.81, 1];
-export const MSG_FG_ERROR = [0.85, 0.62, 0.42, 1];
 
 // Is this a row with anything on it? A sized grid has rows of empty cells; only
 // the ones with text are worth drawing.

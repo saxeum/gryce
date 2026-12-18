@@ -104,13 +104,6 @@ export function rgbaFromInt(n, alpha = 1) {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, alpha];
 }
 
-// Every text block in one buffer: the active block draws in the text colour,
-// the others are drawn the same way but from their own buffers, so the caller
-// can tint them. Here we just concatenate like blocks.
-export function textBuffers(blocks, m, cellFor) {
-  return blocks.map((b) => textBuffer(b.text, m, cellFor, b.origin));
-}
-
 // A thin quad between two (lon, lat) points; `half` is the half-width in radians.
 export function rung(lonA, latA, lonB, latB, half, rgba = WHITE) {
   const dx = lonB - lonA;

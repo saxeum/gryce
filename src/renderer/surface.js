@@ -89,17 +89,6 @@ export function visibleHalfSpan(halfUnits, k = CURV.default) {
   return Math.asin(kx) / k;
 }
 
-// --- tiny vector helpers (kept for callers that still want them) ----------
-export const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-
-export function cross(a, b) {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
 // linear difference (the sheet has no longitude seam to wrap, so this is just
 // a - b; kept as a named export so view.js reads the same as before).
 export const angleDelta = (a, b) => a - b;
