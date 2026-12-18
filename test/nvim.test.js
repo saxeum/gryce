@@ -5,19 +5,37 @@
  *
  * Run: npm test   (part of the default suite)
  */
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { createClient } from "nvim-lib";
 import { createBridge } from "../src/main/bridge.js";
 
 const haveNvim = spawnSync("nvim", ["--version"], { encoding: "utf8" }).status === 0;
 const suite = haveNvim ? test : test.skip;
 
+// Every client this file starts, so a test that THROWS before its own close()
+// cannot hang the run: the abandoned nvim child keeps its stdio pipes open and
+// pins the event loop, and node:test then waits out the file instead of failing
+// (a 9ms assertion failure became a 60s hang). Closing the stragglers here makes
+// a failing test fail immediately.
+const live = new Set();
+after(async () => {
+  for (const c of live) await c.close();
+  live.clear();
+});
+
+function connect(opts) {
+  const c = createClient(opts);
+  live.add(c);
+  return c;
+}
+
 // Each test drives its OWN client on a fresh buffer, so a mode left over from
 // one test (insert still active, a stray key) can never change another's result.
 async function fresh() {
-  const c = createClient();
+  const c = connect();
   await c.request("nvim_get_api_info");
   const buf = await c.request("nvim_create_buf", [true, true]);
   await c.request("nvim_set_current_buf", [buf]);
@@ -146,12 +164,17 @@ test("toBlockPath: an unnamed buffer is null, a foreign path is left alone", () 
 
 suite("sync() reports the buffer's file, so :e names the block", async () => {
   const c = await fresh();
-  const br = createBridge(c, { root: "/tmp" });
+  // Neovim reports a buffer's name as a REAL path (it resolves symlinks), so the
+  // root must be real too -- on macOS /tmp is a symlink to /private/tmp, and a
+  // root of /tmp would never prefix-match /private/tmp/hello.c (main.js
+  // realpaths FILE_ROOT for exactly this reason).
+  const root = realpathSync("/tmp");
+  const br = createBridge(c, { root });
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["hi"]]);
   let st = await br.sync();
   assert.equal(st.path, null, "an unnamed buffer has no path");
   assert.equal(typeof st.modified, "boolean", "the modified flag is reported");
-  await c.request("nvim_buf_set_name", [0, "/tmp/hello.c"]);
+  await c.request("nvim_buf_set_name", [0, `${root}/hello.c`]);
   st = await br.sync();
   assert.equal(st.path, "hello.c", "the named buffer reports a relative path");
   await c.close();
@@ -164,7 +187,7 @@ suite("complete() returns the file completions Neovim would offer", async () => 
   const dir = fs.mkdtempSync("/tmp/gryce-comp-");
   fs.writeFileSync(`${dir}/alpha.c`, "a");
   fs.writeFileSync(`${dir}/beta.c`, "b");
-  const c = createClient({ cwd: dir });
+  const c = connect({ cwd: dir });
   await c.request("nvim_get_api_info");
   const br = createBridge(c, { root: dir });
   const m = await br.complete("");
