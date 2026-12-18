@@ -47,15 +47,7 @@ export function toBlockPath(name, root) {
 }
 
 export function createBridge(client, { buf = 0, root } = {}) {
-  const listeners = new Set();
   let attached = false;
-
-  // Drive sync from the change notification, never from the nvim_input call
-  // (spike #6): input is processed asynchronously, so a read right after races
-  // it. We attach for events and let callers wait on `settled()`.
-  client.onNotify("nvim_buf_lines_event", () => {
-    for (const fn of listeners) fn();
-  });
 
   // The one method Neovim answers even mid-command. A normal-mode prefix key
   // (`g`, `f`, `r`, `"`, `[`, `]`, `z`, `<C-w>`, `m`, ...) leaves the editor
@@ -69,27 +61,6 @@ export function createBridge(client, { buf = 0, root } = {}) {
   async function editorMode() {
     const m = await client.request("nvim_get_mode");
     return { mode: m.mode, blocking: !!m.blocking };
-  }
-
-  // changedtick advances on any edit but not on a caret-only move; used to tell
-  // "did my input change the text" without a full compare. Deferred while the
-  // editor is operator-pending, so callers must gate on editorMode first.
-  function changedtick() {
-    return client.request("nvim_buf_get_changedtick", [buf]);
-  }
-
-  // Wait until the buffer settles: an edit raises the changedtick, a pure motion
-  // (h/l, w) leaves it flat. An operator-pending prefix (`g`) blocks the editor,
-  // where changedtick itself is deferred -- so ask the mode first and return at
-  // once, never deadlocking on a call Neovim will not answer until more input.
-  async function settled(afterTick) {
-    for (let i = 0; i < 40; i++) {
-      const em = await editorMode();
-      if (em.blocking) return; // a prefix key is waiting for more input
-      if ((await changedtick()) !== afterTick) return;
-      if (i >= 3) return; // a motion with no edit: the tick stays flat
-      await new Promise((r) => setTimeout(r, 1));
-    }
   }
 
   async function attach() {
@@ -164,19 +135,15 @@ export function createBridge(client, { buf = 0, root } = {}) {
     await client.request("nvim_input", [keys]);
   }
 
-  // The whole key round-trip in one call: send the keys, wait for the edit to
-  // land, and read the fresh state. This is the ONE place that talks to Neovim
-  // per keystroke, and it is deliberately mode-aware -- snapshotting the tick
-  // before, then bailing to a mode-only result if the key left the editor
-  // operator-pending (see editorMode). Doing this in the main process means the
-  // renderer never has to issue a changedtick/sync that could defer.
+  // The whole key round-trip in one call: send the keys, then read the fresh
+  // state. Neovim processes queued nvim_input before answering the next normal
+  // RPC request on this channel (pinned by the real-nvim test in
+  // test/nvim.test.js), so no polling loop is needed. The one exception is
+  // nvim_get_mode, which is a fast call answered even while an operator-pending
+  // prefix key is waiting for input -- sync() asks it FIRST and returns a
+  // mode-only blocking result instead of issuing a call Neovim would defer.
   async function press(keys) {
-    // A tick snapshot is itself deferred while blocking, so only take one when
-    // the editor is free; if it is already blocking, the mode result is enough.
-    const em = await editorMode();
-    const before = em.blocking ? 0 : await changedtick();
     await input(keys);
-    if (!em.blocking) await settled(before);
     await enterTerminalJobMode();
     return sync();
   }
@@ -311,9 +278,6 @@ export function createBridge(client, { buf = 0, root } = {}) {
     press,
     mouse,
     setLines,
-    changedtick,
-    settled,
-    onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
     get bufferId() { return buf; },
     client,
   };

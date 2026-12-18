@@ -94,15 +94,11 @@ export async function run(canvas, ui = {}) {
   // embedded Neovim and this is how keys go out and state comes back. Absent in
   // a plain browser run, where editing keys have no engine to reach.
   const nv = globalThis.gryceNvim || null;
-  // The block whose Neovim buffer is CURRENT -- i.e. what a bridge read actually
-  // reflects. State from Neovim belongs to THIS block, not to bk(). The two differ
-  // for a moment whenever a block switch is queued behind an in-flight keystroke:
-  // bk() is the new block, but Neovim is still on the old one, and the old one's
-  // sync is on its way back. Writing that sync to bk() would pour one block's text
-  // into another (measured: type, then C-b c quickly, and "abc" landed in the new
-  // prompt). So reads go to nvBlock; a switch sets it once the switch has run.
-  let nvBlock = null; // a block OBJECT (stable across a splice), or null before startup
-  const focusedBlock = () => nvBlock || bk();
+  // Every Neovim call runs through one ordered queue, and each call carries the
+  // block it belongs to. State read back from Neovim is applied to THAT block,
+  // never to whatever bk() happens to be when the reply arrives -- so a switch
+  // queued behind an in-flight keystroke cannot pour one block's text into
+  // another.
   // Which engine process the block buffer ids (b.nvBuf, G5) belong to. Every
   // sync carries the generation; when it changes, the engine restarted and the
   // ids are stale -- and reusable, so a stale id could name the wrong buffer.
@@ -337,9 +333,8 @@ export async function run(canvas, ui = {}) {
   const nvimCmdline = { open: false, type: "", line: "", pos: 1 };
   // The file completions for the current command line: Neovim offers them (it
   // paints a wildmenu), but the embed reads only the line, so gryce fetches and
-  // draws them. `matches` are relative paths; `forLine` is the line they answer,
-  // so a stale fetch cannot clobber a newer one.
-  const completion = { matches: [], forLine: null, sel: 0 };
+  // draws them. `matches` are relative paths.
+  const completion = { matches: [], sel: 0 };
 
   // The key helper panel: the prefix map (commands.HELP_ROWS), shown in the
   // corner. Two ways in -- arming the prefix, or C-b ? -- and in both it stays
@@ -410,8 +405,6 @@ export async function run(canvas, ui = {}) {
   // them. `null` until the first fetch resolves; while null the active block is
   // drawn from its own text, so a slow attach is not a blank canvas.
   let grid = null; // { cells, cursor, defaults }
-  let gridBusy = false; // a fetch is in flight
-  let gridAgain = null; // text to re-fetch with once it lands (coalesced)
   let lastFitText = null; // buffer text the grid was last SIZED to
   let gridLayout = { cols: text.FIELD_COLUMNS, gutter: 0, textCols: text.FIELD_COLUMNS };
 
@@ -420,49 +413,32 @@ export async function run(canvas, ui = {}) {
   // is a flush, so the cells are whole when this resolves (measured: no sleep
   // needed). Colours are resolved here, where geometry lives.
   //
-  // A keypress can arrive mid-fetch; rather than drop it (which would leave the
-  // screen one edit stale), remember the latest `lines` and run once more when
-  // the current fetch lands. So at most one extra round-trip per burst.
+  // Ordered by the single Neovim queue: callers await this inside their queue
+  // job, so no coalescing/"busy" guard is needed.
   async function fetchGrid(text, { forceFit = false } = {}) {
     if (!ngrid) return;
-    if (gridBusy) { gridAgain = text; return; }
-    gridBusy = true;
-    try {
-      let want = text;
-      do {
-        gridAgain = null;
-        // Only resize/refit when the buffer text actually changed (or the caller
-        // needs a refit, e.g. an option like `number` changed); a wheel or motion
-        // on an unchanged buffer just needs the current grid re-read (redraw).
-        // Careful: an empty buffer is text === "", which is falsy -- compare
-        // against lastFitText directly so it still gets fitted.
-        let r;
-        if ((want !== null && want !== undefined && want !== lastFitText) || forceFit) {
-          r = await ngrid.fit(want.split("\n"));
-          if (r && r.ok) lastFitText = want;
-          forceFit = false;
-        } else {
-          r = await ngrid.read();
-        }
-        if (r && r.ok && Array.isArray(r.cells)) {
-          if (r.layout) gridLayout = r.layout;
-          grid = {
-            cells: r.cells,
-            cursor: r.cursor,
-            defaults: r.defaultColors || {},
-            mode: r.mode,
-            // The message grid (cmdline, messages, :echo). In multigrid it is a
-            // separate grid, so it arrives beside the window cells.
-            message: r.message || null,
-            t: performance.now(),
-          };
-          dirty = true;
-          drawCmdline(); // the grid just changed: refresh the bottom line now
-        }
-        want = gridAgain;
-      } while (want !== null);
-    } finally {
-      gridBusy = false;
+    // Only resize/refit when the buffer text actually changed (or the caller
+    // needs a refit, e.g. an option like `number` changed); a wheel or motion
+    // on an unchanged buffer just needs the current grid re-read (redraw).
+    // Careful: an empty buffer is text === "", which is falsy -- compare
+    // against lastFitText directly so it still gets fitted.
+    const needFit = (text !== null && text !== undefined && text !== lastFitText) || forceFit;
+    const r = needFit ? await ngrid.fit(text.split("\n")) : await ngrid.read();
+    if (needFit && r && r.ok) lastFitText = text;
+    if (r && r.ok && Array.isArray(r.cells)) {
+      if (r.layout) gridLayout = r.layout;
+      grid = {
+        cells: r.cells,
+        cursor: r.cursor,
+        defaults: r.defaultColors || {},
+        mode: r.mode,
+        // The message grid (cmdline, messages, :echo). In multigrid it is a
+        // separate grid, so it arrives beside the window cells.
+        message: r.message || null,
+        t: performance.now(),
+      };
+      dirty = true;
+      drawCmdline(); // the grid just changed: refresh the bottom line now
     }
   }
 
@@ -717,7 +693,7 @@ export async function run(canvas, ui = {}) {
         if (nv && nv.exitTerm) {
           queue(async () => {
             const r = await nv.exitTerm();
-            if (r && r.ok) await applyNvimState(r);
+            if (r && r.ok) await applyNvimState(r, { block: b });
             done(false);
           });
         }
@@ -757,45 +733,51 @@ export async function run(canvas, ui = {}) {
     pendingKeys += seq;
     if (keyFlushQueued) return;
     keyFlushQueued = true;
+    const target = bk();
     queue(async () => {
       keyFlushQueued = false;
       const keys = pendingKeys;
       pendingKeys = "";
       if (!keys) return;
       const r = await nv.input(keys);
-      if (r && r.ok) await applyNvimState(r);
+      if (r && r.ok) await applyNvimState(r, { block: target });
       // done(true): a keystroke can move the caret to a new line, and the view
       // keeps the caret in view (settleView respects a manual/page-framed camera).
       done(true);
     });
   }
 
-  // Pull Neovim's state onto the active block: its text and caret become a
-  // read-only cache of Neovim (plan §10, one source of truth). Also the mode.
   // A new engine process started: every block's buffer id (G5) belonged to the
-  // old engine, so drop them all -- and re-make the active block's buffer from
-  // its own text, since the fresh engine holds nothing. Called from
-  // applyNvimState the first time a state from a new generation arrives.
-  function onEngineRestart() {
+  // old engine, so drop them all and re-seed the block whose read saw the new
+  // generation. Runs inside the same ordered job as the read that noticed it.
+  async function recoverEngine(b) {
     buffers.forgetBuffers(bufs);
-    const b = bk();
-    if (nv && nv.newBuffer) {
-      nv.newBuffer(b.text.split("\n")).then((r) => {
-        if (r && r.ok) { b.nvBuf = r.bufferId; focusActiveBlock(); }
-      });
-    }
+    if (!nv || !nv.newBuffer) return;
+    const made = await nv.newBuffer(b.text.split("\n"));
+    if (!made || !made.ok) return;
+    b.nvBuf = made.bufferId;
+    const r = await useBlockBuffer(b);
+    if (r && r.ok) await applyNvimState(r, { block: b, forceGrid: true });
+    const { line, col } = text.lineCol(b.text, b.caret);
+    await nv.caret(line, col);
+    const r2 = await nv.sync();
+    if (r2 && r2.ok) await applyNvimState(r2, { block: b, forceGrid: true });
+    publish();
   }
 
-  async function applyNvimState(st, { forceGrid = false } = {}) {
-    const b = focusedBlock();
+  // Pull Neovim's state onto the block it belongs to: its text/caret/path/flag
+  // are a read-only cache of Neovim (plan §10, one source of truth).
+  async function applyNvimState(st, { block = bk(), forceGrid = false } = {}) {
+    const b = block;
     const prevText = b.text;
     const prevMode = nvimMode;
     const prevBufId = b.nvBuf;
     const prevCmdline = nvimCmdline.open;
     const prevBuftype = nvimBuftype;
     if (typeof st.generation === "number" && st.generation !== engineGen) {
-      if (engineGen !== null) onEngineRestart(); // not the first sync: a real restart
+      const restarted = engineGen !== null;
       engineGen = st.generation;
+      if (restarted) { await recoverEngine(b); return; }
     }
     if (typeof st.text === "string") b.text = st.text;
     if (typeof st.caret === "number") b.caret = text.clampCaret(b.text, st.caret);
@@ -811,8 +793,9 @@ export async function run(canvas, ui = {}) {
       nvimCmdline.open = false;
       nvimCmdline.line = "";
     }
-    // Fetch the file completions for this line (Neovim's wildmenu, surfaced).
-    refreshCompletion();
+    // Fetch the file completions for this line (Neovim's wildmenu, surfaced),
+    // on the same ordered path.
+    await refreshCompletion();
     // The buffer's file and its modified flag, now that Neovim owns :e/:w.
     // "dirty" used to be gryce's own guess, but with :e/:w/:wq all Neovim's the
     // only honest source is Neovim itself: &modified is true iff the buffer
@@ -873,24 +856,20 @@ export async function run(canvas, ui = {}) {
         b.nvBuf = made.bufferId;
       }
       const r = await useBlockBuffer(b); // switch, and record whose reads these are
-      if (r && r.ok) await applyNvimState(r, { forceGrid: true });
+      if (r && r.ok) await applyNvimState(r, { block: b, forceGrid: true });
       await nv.caret(line, col);
       const r2 = await nv.sync();
-      if (r2 && r2.ok) await applyNvimState(r2, { forceGrid: true });
+      if (r2 && r2.ok) await applyNvimState(r2, { block: b, forceGrid: true });
       // Publish now: the switch set b.nvBuf and moved the caret, which the test
       // seam (and the HUD) should see without waiting for the next frame or key.
       publish();
     });
   }
 
-  // Switch Neovim to a block's buffer AND record that its reads now belong to it.
-  // Every place that makes a block's buffer current goes through here, so
-  // applyNvimState never writes one block's state into another -- even when a
-  // keystroke's sync is still in flight as the block changes.
+  // Switch Neovim to a block's buffer. Every place that makes a block's buffer
+  // current goes through here.
   async function useBlockBuffer(block) {
-    const r = await nv.useBuffer(block.nvBuf);
-    nvBlock = block;
-    return r;
+    return nv.useBuffer(block.nvBuf);
   }
 
   // Drop the Neovim buffer a block owned (":q", delete, a discarded empty block).
@@ -906,9 +885,10 @@ export async function run(canvas, ui = {}) {
   // switch). Returns a promise so callers can settle the view afterwards.
   function resync() {
     if (!nv) { done(false); return Promise.resolve(); }
+    const target = bk();
     return queue(async () => {
       const r = await nv.sync();
-      if (r && r.ok) await applyNvimState(r);
+      if (r && r.ok) await applyNvimState(r, { block: target });
       done(false);
     });
   }
@@ -928,6 +908,7 @@ export async function run(canvas, ui = {}) {
       // shift gates the wheel to Neovim: scroll the buffer under the pointer.
       if (e.shiftKey) {
         journal(inputlog.wheelEvent(e, { route: "nvim", nvim: true }));
+        focusBlockAtPointer(e.offsetX, e.offsetY);
         nvimMouseAt(e.deltaY < 0 ? "up" : "down", e.offsetX, e.offsetY, { button: "wheel" });
         return;
       }
@@ -990,6 +971,7 @@ export async function run(canvas, ui = {}) {
       const button = buttonName(e.button);
       drag = { nvim: true, moved: false, button };
       journal(inputlog.mouseEvent("down", e, { route: "nvim", nvim: true }));
+      focusBlockAtPointer(e.offsetX, e.offsetY);
       nvimMouseAt("press", e.offsetX, e.offsetY, { button });
       canvas.setPointerCapture(e.pointerId);
       return;
@@ -1104,9 +1086,12 @@ export async function run(canvas, ui = {}) {
               p.timer = setTimeout(() => { if (pendingCtrl === p) flushPendingCtrl(); }, 220);
               pendingCtrl = p;
             } else {
+              // Focus and caret only; do NOT re-aim the camera here. You clicked
+              // a sheet you can already see, and a settle started on the first
+              // release would move the surface before a ctrl+double-click's
+              // second release (which frames the spread instead).
               activateSheetAt(ll.lon, ll.lat);
               dirty = true;
-              settleView(false, true);
               hud();
             }
           } else {
@@ -1268,11 +1253,25 @@ export async function run(canvas, ui = {}) {
     done(false);
   }
 
-  // Hand a screen point to Neovim as a pointer event (always gated by shift):
-  // project it onto the active block, take the caret slot there, and send its
-  // (line, code-unit col) to the bridge, which converts to a byte column and
-  // calls nvim_input_mouse. Only the active block can be selected because one
-  // Neovim buffer follows the active block.
+  // Focus the block under the pointer, if any and not already active, before a
+  // Neovim mouse event is forwarded. Neovim's mouse methods act on its current
+  // window/buffer; this is the only block-focus routing the renderer does -- the
+  // caret and selection that follow are Neovim's own.
+  function focusBlockAtPointer(offsetX, offsetY) {
+    const ll = screenToLonLat(offsetX * dpr, offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
+    if (!ll) return;
+    const hit = buffers.blockAt(bufs, ll.lon, ll.lat, m());
+    if (hit === null || hit === bufs.active) return;
+    buffers.select(bufs, hit);
+    focusActiveBlock();
+    dirty = true;
+    hud();
+  }
+
+  // Hand a screen point to Neovim as a pointer event: the block under the
+  // pointer has already been focused (focusBlockAtPointer), so the grid cell is
+  // projected onto the active block and sent to nvim_input_mouse as grid
+  // (row, col).
   function nvimMouseAt(action, offsetX, offsetY, opts = {}) {
     if (!nv) return;
     const ll = screenToLonLat(offsetX * dpr, offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
@@ -1287,7 +1286,7 @@ export async function run(canvas, ui = {}) {
       const r = await nv.mouse(action, row, col, opts.button || "left", opts.mod || "");
       if (r && r.ok) {
         const st = await nv.sync();
-        if (st && st.ok) await applyNvimState(st);
+        if (st && st.ok) await applyNvimState(st, { block: b });
       }
       done(false);
     });
@@ -1354,7 +1353,7 @@ export async function run(canvas, ui = {}) {
           } else {
             r = await nv.open([""]);
           }
-          if (r && r.ok) await applyNvimState(r);
+          if (r && r.ok) await applyNvimState(r, { block: b });
           settleView(true, true);
           hud();
         });
@@ -1561,29 +1560,27 @@ export async function run(canvas, ui = {}) {
   }
 
   // Ask the bridge for the completions of the current line, and remember them.
-  // Cheap and idempotent: skips when the line has not changed or is not a file
-  // command. A stale result is dropped (it answers an older line).
-  function refreshCompletion() {
+  // Awaited inside applyNvimState, i.e. on the same ordered path as the state
+  // read that produced the line -- no fire-and-forget UI update can land late.
+  async function refreshCompletion() {
     if (!nv || !nv.complete || !nvimCmdline.open) {
       completion.matches = [];
-      completion.forLine = null;
       return;
     }
     const fa = fileCommandArg(nvimCmdline.line);
     if (!fa) {
       completion.matches = [];
-      completion.forLine = null;
       return;
     }
-    const line = nvimCmdline.line;
-    completion.forLine = line;
-    nv.complete(fa.arg).then((r) => {
-      if (!r || !r.ok || completion.forLine !== line) return; // stale
-      completion.matches = Array.isArray(r.matches) ? r.matches : [];
-      completion.sel = Math.min(completion.sel, Math.max(0, completion.matches.length - 1));
-      dirty = true;
-      hud(); // redraw now that the list arrived (the fetch is async)
-    });
+    const r = await nv.complete(fa.arg);
+    if (!r || !r.ok) {
+      completion.matches = [];
+      return;
+    }
+    completion.matches = Array.isArray(r.matches) ? r.matches : [];
+    completion.sel = Math.min(completion.sel, Math.max(0, completion.matches.length - 1));
+    dirty = true;
+    hud();
   }
 
   // Rename function placeholder: drawCmdline defined below.
@@ -1886,18 +1883,17 @@ export async function run(canvas, ui = {}) {
       // with its text, then point Neovim at it. `open` is kept as the fallback
       // for a preload without the buffer API (a browser run has no bridge at all).
       const b0 = bk();
-      nvBlock = b0; // Neovim's reads from here belong to the opening block
       if (nv.newBuffer) {
         const made = await nv.newBuffer(b0.text.split("\n"));
         if (made && made.ok) {
           b0.nvBuf = made.bufferId;
           const r = await nv.useBuffer(made.bufferId);
-          if (r && r.ok) { await applyNvimState(r); dirty = true; hud(); }
+          if (r && r.ok) { await applyNvimState(r, { block: b0 }); dirty = true; hud(); }
           return;
         }
       }
       const r = await nv.open(b0.text.split("\n"));
-      if (r && r.ok) { await applyNvimState(r); dirty = true; hud(); }
+      if (r && r.ok) { await applyNvimState(r, { block: b0 }); dirty = true; hud(); }
     });
   }
   // Attach the grid (Neovim as a UI) once, so the active block can be drawn from
@@ -1906,7 +1902,7 @@ export async function run(canvas, ui = {}) {
   if (ngrid) {
     queue(async () => {
       const r = await ngrid.attach();
-      if (r && r.ok) fetchGrid(bk().text);
+      if (r && r.ok) await fetchGrid(bk().text);
     });
   }
 

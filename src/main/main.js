@@ -82,7 +82,7 @@ ipcMain.handle("gryce:nv:input", async (_e, keys) => {
     // press() owns the whole round-trip: send, wait for the edit, read back --
     // and skip the read while a prefix key has the editor operator-pending,
     // where those calls would defer forever (bridge.js editorMode).
-    return { ok: true, ...(await bridge.press(String(keys))) };
+    return { ok: true, generation: engineGeneration, ...(await bridge.press(String(keys))) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -103,7 +103,7 @@ ipcMain.handle("gryce:nv:sync", async () => {
 ipcMain.handle("gryce:nv:newBuffer", async (_e, lines) => {
   try {
     const id = await bridge.newBuffer(Array.isArray(lines) ? lines.map(String) : [""]);
-    return { ok: true, bufferId: id };
+    return { ok: true, generation: engineGeneration, bufferId: id };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -115,8 +115,8 @@ ipcMain.handle("gryce:nv:newBuffer", async (_e, lines) => {
 ipcMain.handle("gryce:nv:setLines", async (_e, lines) => {
   try {
     const r = await bridge.setLines(Array.isArray(lines) ? lines.map(String) : []);
-    if (r && r.blocking) return { ok: true, ...r };
-    return { ok: true, ...(await bridge.sync()) };
+    if (r && r.blocking) return { ok: true, generation: engineGeneration, ...r };
+    return { ok: true, generation: engineGeneration, ...(await bridge.sync()) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -124,7 +124,7 @@ ipcMain.handle("gryce:nv:setLines", async (_e, lines) => {
 
 ipcMain.handle("gryce:nv:useBuffer", async (_e, id) => {
   try {
-    return { ok: true, ...(await bridge.useBuffer(id === null ? null : Number(id))) };
+    return { ok: true, generation: engineGeneration, ...(await bridge.useBuffer(id === null ? null : Number(id))) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -132,7 +132,7 @@ ipcMain.handle("gryce:nv:useBuffer", async (_e, id) => {
 
 ipcMain.handle("gryce:nv:deleteBuffer", async (_e, id) => {
   try {
-    return { ok: true, ...(await bridge.deleteBuffer(id === null ? null : Number(id))) };
+    return { ok: true, generation: engineGeneration, ...(await bridge.deleteBuffer(id === null ? null : Number(id))) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -140,7 +140,7 @@ ipcMain.handle("gryce:nv:deleteBuffer", async (_e, id) => {
 
 ipcMain.handle("gryce:nv:caret", async (_e, line, col) => {
   try {
-    return { ok: true, ...(await bridge.caret(Number(line), Number(col))) };
+    return { ok: true, generation: engineGeneration, ...(await bridge.caret(Number(line), Number(col))) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -148,7 +148,7 @@ ipcMain.handle("gryce:nv:caret", async (_e, line, col) => {
 
 ipcMain.handle("gryce:nv:mouse", async (_e, action, line, col, button, mod) => {
   try {
-    return { ok: true, ...(await bridge.mouse(String(action), Number(line), Number(col), {
+    return { ok: true, generation: engineGeneration, ...(await bridge.mouse(String(action), Number(line), Number(col), {
       button: String(button || "left"), mod: String(mod || ""),
     })) };
   } catch (err) {
@@ -158,7 +158,7 @@ ipcMain.handle("gryce:nv:mouse", async (_e, action, line, col, button, mod) => {
 
 ipcMain.handle("gryce:nv:name", async (_e, name) => {
   try {
-    return { ok: true, ...(await bridge.setName(String(name ?? ""))) };
+    return { ok: true, generation: engineGeneration, ...(await bridge.setName(String(name ?? ""))) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -166,7 +166,7 @@ ipcMain.handle("gryce:nv:name", async (_e, name) => {
 
 ipcMain.handle("gryce:nv:complete", async (_e, arg) => {
   try {
-    return { ok: true, matches: await bridge.complete(String(arg ?? "")) };
+    return { ok: true, generation: engineGeneration, matches: await bridge.complete(String(arg ?? "")) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -174,7 +174,7 @@ ipcMain.handle("gryce:nv:complete", async (_e, arg) => {
 
 ipcMain.handle("gryce:nv:exitTerm", async () => {
   try {
-    return { ok: true, ...(await bridge.exitTerminal()) };
+    return { ok: true, generation: engineGeneration, ...(await bridge.exitTerminal()) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -223,7 +223,7 @@ ipcMain.handle("gryce:nv:open", async (_e, lines) => {
   try {
     await bridge.attach();
     await bridge.setLines(Array.isArray(lines) ? lines.map(String) : []);
-    return { ok: true, ...(await bridge.sync()) };
+    return { ok: true, generation: engineGeneration, ...(await bridge.sync()) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -338,12 +338,11 @@ function startNeovim() {
     // Restart: a crash or a `:qa!` lands here. Backed off, so a flapping engine
     // does not spin. The renderer re-reads its blocks from Neovim on the next
     // sync, so a restart is visible but not fatal.
-    setTimeout(() => { try { startNeovim(); if (onRestart) onRestart(); } catch (e) { console.error("gryce: nvim restart failed", e); } }, verdict.delay);
+    setTimeout(() => { try { startNeovim(); } catch (e) { console.error("gryce: nvim restart failed", e); } }, verdict.delay);
   });
   return bridge;
 }
 let quitting = false;
-let onRestart = null; // set by the window: re-attach and resync the renderer
 
 
 app.whenReady().then(() => {
