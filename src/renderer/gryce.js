@@ -180,6 +180,21 @@ export async function run(canvas, ui = {}) {
       y: (size().h / 2 - (lat - cam.lat0) * r) / dpr,
     };
   };
+  // The order blocks are painted in (back to front). The active block is last --
+  // drawn on top -- and this reads the SAME list the render loop builds, so a test
+  // asserting "the active sheet renders on top" reads the real thing.
+  globalThis.gryceDrawOrder = () =>
+    bufs.blocks.map((_, i) => i).filter((i) => i !== bufs.active).concat(
+      bufs.blocks[bufs.active] ? [bufs.active] : [],
+    );
+  // The lattice corner (0,0) of the sheet a world point falls in -- the exact
+  // place an alt+drag snap lands a block. Exposed so a test can assert the snap
+  // against the app's OWN lattice maths, not a re-derivation that can drift.
+  globalThis.gryceCornerOf = (lon, lat) => {
+    const m = metricsFor(bk());
+    const { i, j } = sheet.sheetOf(lon, lat, m);
+    return sheet.sheetAnchor(i, j, m);
+  };
   globalThis.gryceSheetAt = (x, y) => {
     const ll = screenToLonLat(x * dpr, y * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
     if (!ll) return null; // past the limb: no sheet under the pointer
@@ -231,6 +246,12 @@ export async function run(canvas, ui = {}) {
   let latticeFill = new Float32Array(0);
   let latticeEdge = new Float32Array(0);
   let latticeKey = "";
+  // The ACTIVE block's own paper, re-drawn just before the active block so it
+  // sits on top of any other block it overlaps ("the active sheet renders on
+  // top"). Same shapes as the lattice fill/edge, but only for the sheets the
+  // active block occupies, and kept separately so they can be drawn LAST.
+  let activePaperFill = new Float32Array(0);
+  let activePaperEdge = new Float32Array(0);
   function latticeFor(rPx) {
     const { w, h } = size();
     const halfHUnits = (h / 2) / rPx;
@@ -239,17 +260,23 @@ export async function run(canvas, ui = {}) {
     const halfLat = halfHUnits * 1.05;
     const mm = m();
     const occ = sheet.occupied(bufs.blocks, mm);
-    // When sheets are off, only the active block's own sheets count -- the rest
-    // of the lattice is gone and the sheet you are writing on floats alone.
-    const keep = cam.sheets ? null : sheet.occupied([bk()], mm);
+    // The active block's own sheets, so its paper can be drawn on top of any
+    // other block that shares them. When sheets are off, only the active block's
+    // own sheets count -- the rest of the lattice is gone and the sheet you are
+    // writing on floats alone.
+    const mine = sheet.occupied([bk()], mm);
+    const keep = cam.sheets ? null : mine;
     const occKey = [...occ].join("|");
+    const mineKey = [...mine].join("|");
     const keepKey = keep ? [...keep].join("|") : "*";
-    const key = `${rPx.toFixed(2)}|${cam.lon0.toFixed(4)}|${cam.lat0.toFixed(4)}|${cam.curv.toFixed(4)}|${w}x${h}|${occKey}|${keepKey}`;
+    const key = `${rPx.toFixed(2)}|${cam.lon0.toFixed(4)}|${cam.lat0.toFixed(4)}|${cam.curv.toFixed(4)}|${w}x${h}|${occKey}|${mineKey}|${keepKey}`;
     if (key === latticeKey) return;
     const inView = sheet.sheetsInView(cam.lon0, cam.lat0, halfLon, halfLat, mm);
     const empties = [];
     const fills = [];
     const edges = [];
+    const activeFills = [];
+    const activeEdges = [];
     const halfRad = (GRID_PX / 2) / rPx;
     for (const { i, j } of inView) {
       const id = `${i},${j}`;
@@ -260,6 +287,12 @@ export async function run(canvas, ui = {}) {
         const corners = sheet.sheetCorners(i, j, mm);
         fills.push(geometry.pageFill(corners, 24, COLOR_SHEET_FILL));
         edges.push(geometry.pageBorder(corners, halfRad, 24, COLOR_SHEET_EDGE));
+        // the active block's sheets: same paper, remembered so it can be drawn
+        // above the other blocks (see the render pass below).
+        if (mine.has(id)) {
+          activeFills.push(geometry.pageFill(corners, 24, COLOR_SHEET_FILL));
+          activeEdges.push(geometry.pageBorder(corners, halfRad, 24, COLOR_SHEET_EDGE));
+        }
       } else if (cam.sheets) {
         // an empty slot: a faint outline only, "where you could create a sheet"
         empties.push(geometry.pageBorder(sheet.sheetCorners(i, j, mm), halfRad, 24, COLOR_SHEET_EMPTY));
@@ -268,6 +301,8 @@ export async function run(canvas, ui = {}) {
     latticeEmpty = geometry.merge(empties);
     latticeFill = geometry.merge(fills);
     latticeEdge = geometry.merge(edges);
+    activePaperFill = geometry.merge(activeFills);
+    activePaperEdge = geometry.merge(activeEdges);
     latticeKey = key;
   }
   function graticuleFor(rPx) {
@@ -1026,12 +1061,45 @@ export async function run(canvas, ui = {}) {
       canvas.setPointerCapture(e.pointerId);
       return;
     }
+    // alt+drag MOVES the block under the pointer (it snaps to a sheet on
+    // release). The grab records the offset from the pointer to the block's
+    // origin, so the block does not jump to the cursor on the first move. Only a
+    // block the pointer is actually on can be grabbed; on empty space the gesture
+    // does nothing (so it never silently teleports an unrelated block).
+    if (e.altKey) {
+      const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
+      const hit = ll ? buffers.blockAt(bufs, ll.lon, ll.lat, m()) : null;
+      journal(inputlog.mouseEvent("down", e, { route: hit === null ? "move-block:miss" : "move-block" }));
+      if (hit === null) return; // nothing under the pointer: not a grab
+      buffers.select(bufs, hit); // make the grabbed block active (keeps its caret)
+      const b = bk();
+      drag = { move: true, moved: false, grabLon: b.origin.lon - ll.lon, grabLat: b.origin.lat - ll.lat };
+      view.releaseAim(cam); // a hand owns the camera now; do not chase the block
+      canvas.setPointerCapture(e.pointerId);
+      dirty = true;
+      hud();
+      return;
+    }
     journal(inputlog.mouseEvent("down", e, { route: "drag" }));
     drag = { x: e.clientX, y: e.clientY, moved: false };
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", (e) => {
     if (!drag) return;
+    // alt+drag: carry the block with the pointer. The origin follows unsnapped
+    // while the pointer is down (the sheet it will land on is decided on
+    // release), so the block tracks the cursor exactly.
+    if (drag.move) {
+      const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
+      if (ll) {
+        drag.moved = true;
+        journal(inputlog.mouseEvent("move", e, { route: "move-block", drag: true }));
+        buffers.moveBlock(bufs, bufs.active, ll.lon + drag.grabLon, ll.lat + drag.grabLat);
+        dirty = true;
+        hud();
+      }
+      return;
+    }
     // shift+drag extends the Neovim selection; the balloon does not move.
     if (drag.nvim) {
       if (!drag.moved) drag.moved = true;
@@ -1055,6 +1123,28 @@ export async function run(canvas, ui = {}) {
     if (drag && drag.nvim) {
       journal(inputlog.mouseEvent("up", e, { route: "nvim", nvim: true, dragMoved: drag.moved }));
       nvimMouseAt(drag.moved ? "release" : "release", e.offsetX, e.offsetY);
+      drag = null;
+      canvas.releasePointerCapture(e.pointerId);
+      return;
+    }
+    // alt+drag: drop the block on the nearest sheet. Snap the block's ORIGIN to
+    // the sheet under the pointer, so it lands exactly on the lattice (its home
+    // sheet is that cell) rather than wherever the cursor stopped. A press with
+    // no movement is a plain grab-and-release: it just leaves the block active.
+    if (drag && drag.move) {
+      journal(inputlog.mouseEvent("up", e, { route: "move-block:drop", dragMoved: drag.moved }));
+      if (drag.moved) {
+        const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
+        // Snap to the sheet under the pointer. Past the limb screenToLonLat gives
+        // null; then snap by where the block itself now sits, so a drop always
+        // lands on a sheet corner rather than leaving the block unsnapped.
+        const b = bk();
+        const p = ll || b.origin;
+        buffers.moveBlockToSheet(bufs, bufs.active, p.lon, p.lat, m());
+        focusActiveBlock(); // the active block changed; Neovim must follow it
+      }
+      dirty = true;
+      hud();
       drag = null;
       canvas.releasePointerCapture(e.pointerId);
       return;
@@ -1649,8 +1739,13 @@ export async function run(canvas, ui = {}) {
     // to the text path, so a glyph the grid would skip is not lost.
     const useGrid = grid && buffers.count(bufs) >= 1 && !nvimBuftype;
     const active = bufs.active;
-    bufs.blocks.forEach((b, i) => {
-      const isActive = i === active;
+
+    // Draw one block. Split out so the pass can draw the active block LAST:
+    // gryce paints back-to-front, so the block drawn last covers the ones before
+    // it. Two blocks can share a sheet (docs/sheets-gutters-and-focus.md §5), and
+    // the one you are editing must be the one you can read -- "the active sheet
+    // renders on top".
+    const paintBlock = (b, i, isActive) => {
       if (isActive && useGrid && grid.cells.length) {
         const ck = `${key}|${grid.t}|${b.origin.lon},${b.origin.lat}`;
         if (ck !== cellBufKey) {
@@ -1665,7 +1760,22 @@ export async function run(canvas, ui = {}) {
         return;
       }
       draw(blockBufs[i], { colour: isActive ? COLOR_TEXT : COLOR_TEXT_DIM, solid: 0, fade: 1 });
-    });
+    };
+
+    // The draw order: the inactive blocks first (dim, in array order), then the
+    // active block LAST, so it lands on top of any block it overlaps. One list,
+    // used here and published as a seam (gryceDrawOrder), so a test reads the
+    // real order and cannot drift from what is drawn.
+    const order = bufs.blocks.map((_, i) => i).filter((i) => i !== active);
+    if (bufs.blocks[active]) order.push(active);
+    for (const i of order) {
+      if (i === active) {
+        // the active block's own paper over the others, then its text on its paper
+        if (cam.grid && activePaperFill.length) draw(activePaperFill, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
+        if (cam.grid && activePaperEdge.length) draw(activePaperEdge, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
+      }
+      paintBlock(bufs.blocks[i], i, i === active);
+    }
 
     // the clipboard cap, if shown: the yanked text wound around the north pole
     if (clip.shown && clip.text) {

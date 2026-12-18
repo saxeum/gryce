@@ -1595,3 +1595,189 @@ test("each block owns its own Neovim buffer, and undo survives a switch (G5)", a
   assert.equal(after.blocks[0].text, "ALPHA", "A's undo reached A's own edit");
   assert.equal(after.blocks[1].text, "BETA", "B is untouched by A's undo");
 });
+
+// --- alt+drag: move a block, snapping it to a sheet ---------------------------
+//
+// The app exposes the lattice seams so these tests aim with the app's OWN
+// projection and lattice maths (gryceScreenPoint, gryceSheetAt, gryceCornerOf),
+// never a re-derivation that can drift. A block's starting sheet is wherever the
+// shared page left it -- origins persist across tests -- so nothing here assumes
+// sheet (0,0).
+
+// Is a block's origin EXACTLY the corner of the sheet it falls in (the snap's
+// contract)? Uses the app's own lattice maths, so it cannot drift.
+async function snappedExactly(blockIndex) {
+  return b.eval(`(() => {
+    const b = gryceState.blocks[${blockIndex}];
+    const c = globalThis.gryceCornerOf(b.origin.lon, b.origin.lat);
+    return Math.abs(c.lon - b.origin.lon) < 1e-12 && Math.abs(c.lat - b.origin.lat) < 1e-12;
+  })()`);
+}
+// An on-screen CSS point on a DIFFERENT sheet from `avoid`, well clear of the
+// window edges (the HUD chrome and the limb live near the border).
+async function pointOnAnotherSheet(avoidKey) {
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  for (let y = 200; y < css.h - 150; y += 16) {
+    for (let x = 200; x < css.w - 200; x += 16) {
+      const sh = await b.eval(`globalThis.gryceSheetAt(${x}, ${y})`);
+      if (sh && `${sh.i},${sh.j}` !== avoidKey) return { x, y, sheet: `${sh.i},${sh.j}` };
+    }
+  }
+  return null;
+}
+
+test("alt+drag moves a block; on release it snaps onto the sheet under the pointer", async () => {
+  await reset();
+  await b.type("movable");
+  await settle();
+  const before = await state();
+  const o0 = before.blocks[0].origin;
+  assert.ok(await snappedExactly(0), "the block starts exactly on a lattice corner");
+  const startSheet = await b.eval(`(() => { const s = globalThis.gryceSheetAt(
+    globalThis.gryceScreenPoint(${o0.lon}, ${o0.lat}).x, globalThis.gryceScreenPoint(${o0.lon}, ${o0.lat}).y);
+    return s.i + ',' + s.j; })()`);
+
+  // grab a point on the block, drop it on another sheet that is on screen
+  const from = await projectPoint(o0.lon + 0.02, o0.lat - 0.004);
+  const dest = await pointOnAnotherSheet(startSheet);
+  assert.ok(dest, "an on-screen sheet other than the block's own exists");
+  await b.drag(Math.round(from.x), Math.round(from.y), dest.x, dest.y, 8, { alt: true });
+  await settle();
+
+  const after = await state();
+  assert.equal(after.blocks.length, 1, "the move does not create a block");
+  assert.equal(after.blocks[0].text, "movable", "the text is carried, not copied");
+  assert.equal(after.active, 0, "the moved block stays active");
+  assert.notDeepEqual(after.blocks[0].origin, o0, "it actually moved");
+  assert.ok(await snappedExactly(0), "the landed origin is exactly a lattice corner");
+  // and it is the corner of the sheet the pointer was dropped over
+  const landedSheet = await b.eval(`(() => {
+    const o = gryceState.blocks[0].origin;
+    const p = globalThis.gryceScreenPoint(o.lon, o.lat);
+    const s = globalThis.gryceSheetAt(p.x, p.y);
+    return s.i + ',' + s.j;
+  })()`);
+  assert.equal(landedSheet, dest.sheet, "it snapped to the sheet under the pointer");
+});
+
+test("alt+drag is logged: grab, moves and drop carry their own route", async () => {
+  await reset();
+  await b.type("logme");
+  await settle();
+  const o = (await state()).blocks[0].origin;
+  const from = await projectPoint(o.lon + 0.02, o.lat - 0.004);
+  const to = await projectPoint(o.lon + 0.05, o.lat - 0.01);
+  await b.drag(Math.round(from.x), Math.round(from.y), Math.round(to.x), Math.round(to.y), 5, { alt: true });
+  await frame();
+  const log = await b.eval("gryceInputLog()");
+  assert.match(log, /mouse down .*route=move-block/, "the grab is a move-block press");
+  assert.match(log, /mouse move .*route=move-block/, "and the drag is a move-block move");
+  assert.match(log, /mouse up .*route=move-block:drop/, "the release is the drop");
+});
+
+test("alt+drag on empty space grabs nothing, so it does not move a block", async () => {
+  await reset();
+  await b.type("stay");
+  await settle();
+  const o = (await state()).blocks[0].origin;
+  // a point far from the block's ink (well below and to the right)
+  const from = await projectPoint(o.lon + 0.4, o.lat - 0.3);
+  const to = await projectPoint(o.lon + 0.6, o.lat - 0.3);
+  await b.drag(Math.round(from.x), Math.round(from.y), Math.round(to.x), Math.round(to.y), 5, { alt: true });
+  const after = await state();
+  assert.deepEqual(after.blocks[0].origin, o, "the block did not move");
+  const log = await b.eval("gryceInputLog()");
+  assert.match(log, /route=move-block:miss/, "the miss is recorded as such");
+});
+
+test("a moved block re-anchors: ctrl+click on its new sheet focuses it", async () => {
+  await reset();
+  await b.type("anchor");
+  await settle();
+  const o = (await state()).blocks[0].origin;
+  const from = await projectPoint(o.lon + 0.02, o.lat - 0.004);
+  const startSheet = await b.eval(`(() => { const p = globalThis.gryceScreenPoint(${o.lon}, ${o.lat});
+    const s = globalThis.gryceSheetAt(p.x, p.y); return s.i + ',' + s.j; })()`);
+  const dest = await pointOnAnotherSheet(startSheet);
+  assert.ok(dest, "an on-screen sheet other than the block's own exists");
+  await b.drag(Math.round(from.x), Math.round(from.y), dest.x, dest.y, 8, { alt: true });
+  await settle();
+  const moved = await state();
+  assert.ok(await snappedExactly(0), "it landed exactly on a corner");
+  // the sheet the block now calls home is where a ctrl+click focuses it
+  const here = await projectPoint(moved.blocks[0].origin.lon + 0.02, moved.blocks[0].origin.lat - 0.005);
+  await b.click(Math.round(here.x), Math.round(here.y), { ctrl: true });
+  await settle();
+  const after = await state();
+  assert.equal(after.blocks.length, 1, "still one block -- ctrl+click focused it, did not add");
+  assert.equal(after.active, 0, "and the block on that sheet is active");
+});
+
+test("the active block draws on top when two blocks share a sheet", async () => {
+  await reset();
+  // block 0: the heavy glyph, on whatever corner the page is at now
+  await b.type("HHHHHHHH");
+  await settle();
+  // block 1: a fresh block (C-b c), the thin glyph, then alt+drag onto block 0
+  await b.key("Escape");
+  await b.gryce("c");
+  await settle();
+  await b.key("i");
+  await b.type("iiiiiiii");
+  await settle();
+  const two = await state();
+  assert.equal(two.blocks.length, 2, "two blocks");
+  const o1 = two.blocks[1].origin;
+  const dest = two.blocks[0].origin;
+  const from = await projectPoint(o1.lon + 0.04, o1.lat - 0.004);
+  const to = await projectPoint(dest.lon + 0.04, dest.lat - 0.004);
+  await b.drag(Math.round(from.x), Math.round(from.y), Math.round(to.x), Math.round(to.y), 8, { alt: true });
+  await settle();
+  const stacked = await state();
+  assert.deepEqual(stacked.blocks[0].origin, stacked.blocks[1].origin, "both blocks now share the corner");
+
+  // The renderer's own draw order: the active block is LAST (on top). This reads
+  // the same list the render loop paints, so it cannot drift from the screen.
+  let s = await state();
+  for (let i = 0; i < 4 && s.active !== 1; i++) { await b.gryce("n"); await settle(); s = await state(); }
+  assert.equal(s.active, 1, "the thin block is active");
+  assert.deepEqual(await b.eval("gryceDrawOrder()"), [0, 1], "block 1 (active) is painted last");
+  for (let i = 0; i < 4 && s.active !== 0; i++) { await b.gryce("p"); await settle(); s = await state(); }
+  assert.equal(s.active, 0, "the heavy block is active");
+  assert.deepEqual(await b.eval("gryceDrawOrder()"), [1, 0], "block 0 (active) is painted last");
+
+  // And the pixels agree: the active block is the BRIGHT one. Both runs share an
+  // origin, so where both draw ink the topmost wins.
+  const brightInSharedBox = async () => {
+    await frame(0);
+    const box = await b.eval(`(() => {
+      const s = gryceState, o = s.blocks[0].origin, dpr = s.w / innerWidth;
+      const FONT = 0.5 * Math.PI / 180, lineH = FONT * 1.5;
+      const a = gryceScreenPoint(o.lon, o.lat);
+      const c = gryceScreenPoint(o.lon + 8 * FONT, o.lat - 2 * lineH);
+      return { x0: Math.round(Math.min(a.x, c.x) * dpr) + 1, y0: Math.round(Math.min(a.y, c.y) * dpr) + 1,
+               x1: Math.round(Math.max(a.x, c.x) * dpr) - 1, y1: Math.round(Math.max(a.y, c.y) * dpr) - 1 };
+    })()`);
+    await b.eval("for (const id of ['hud','toast','cheat']) { const el=document.querySelector('#'+id); if (el) el.style.display='none'; }");
+    const p = await b.pixels();
+    let bright = 0;
+    for (let y = box.y0; y < box.y1; y++) {
+      for (let x = box.x0; x < box.x1; x++) {
+        if (x < 0 || y < 0 || x >= p.w || y >= p.h) continue;
+        if (p.data[(y * p.w + x) * 4 + 1] > 120) bright++;
+      }
+    }
+    return bright;
+  };
+  for (let i = 0; i < 4 && (await state()).active !== 0; i++) { await b.key("b"); await b.key("p"); await settle(); }
+  const brightHeavyTop = await brightInSharedBox();
+  for (let i = 0; i < 4 && (await state()).active !== 1; i++) { await b.gryce("n"); await settle(); }
+  const brightThinTop = await brightInSharedBox();
+  assert.ok(brightHeavyTop > brightThinTop,
+    `the active block is the bright one: heavy-active ${brightHeavyTop} > thin-active ${brightThinTop}`);
+
+  // Leave the shared page as this test found it: two blocks that both carry text
+  // cannot be collapsed by the delete command (it discards only an EMPTY block),
+  // and the next suite shares this app instance.
+  await reset();
+});

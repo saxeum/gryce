@@ -191,3 +191,90 @@ test("blockForSheet: finds the block anchored to a sheet, else its spiller", () 
   bufs.blocks[0].text = "z".repeat(FIELD_COLUMNS + 1);
   assert.equal(b.blockForSheet(bufs, 1, 0, undefined, undefined, sh.occupied), 0, "the spilling block owns it");
 });
+
+// --- moving a block, and grabbing the one on top -----------------------------
+
+test("moveBlock re-anchors a block and leaves text, caret and buffer handle alone", () => {
+  const bufs = b.createBuffers();
+  const blk = bufs.blocks[0];
+  blk.text = "hello world";
+  blk.caret = 6;
+  blk.nvBuf = 42;
+  b.moveBlock(bufs, 0, 0.2, -0.1);
+  assert.deepEqual(blk.origin, { lon: 0.2, lat: -0.1 });
+  assert.equal(blk.text, "hello world", "the text is untouched");
+  assert.equal(blk.caret, 6, "the caret index is untouched (it is an index, not a place)");
+  assert.equal(blk.nvBuf, 42, "the Neovim buffer handle survives the move");
+});
+
+test("moveBlock ignores a bad index rather than throwing", () => {
+  const bufs = b.createBuffers();
+  assert.doesNotThrow(() => b.moveBlock(bufs, 9, 0.1, 0.1));
+  assert.deepEqual(b.activeBlock(bufs).origin, { lon: ORIGIN.lon, lat: ORIGIN.lat });
+});
+
+test("moveBlockToSheet snaps the origin onto the sheet's (0,0) corner", () => {
+  const bufs = b.createBuffers();
+  // a point somewhere in the middle of sheet (2,1)
+  const corner = sh.sheetAnchor(2, 1, m);
+  const shap = sh.sheetShape();
+  const mid = { lon: corner.lon + 12 * m.advance, lat: corner.lat - 5 * m.lineH };
+  b.moveBlockToSheet(bufs, 0, mid.lon, mid.lat, m);
+  const origin = b.activeBlock(bufs).origin;
+  assert.ok(Math.abs(origin.lon - corner.lon) < 1e-12, "snapped to the sheet's left edge");
+  assert.ok(Math.abs(origin.lat - corner.lat) < 1e-12, "snapped to the sheet's top edge");
+  assert.deepEqual(b.blockSheet(b.activeBlock(bufs), m), { i: 2, j: 1 }, "and it reports that sheet");
+  // the snapped origin is exactly a lattice corner, not a fraction off
+  assert.deepEqual(origin, sh.sheetAnchor(2, 1, m));
+});
+
+test("moveBlockToSheet on a corner point is idempotent", () => {
+  const bufs = b.createBuffers();
+  const corner = sh.sheetAnchor(1, 0, m);
+  b.moveBlockToSheet(bufs, 0, corner.lon, corner.lat, m);
+  const once = { ...b.activeBlock(bufs).origin };
+  b.moveBlockToSheet(bufs, 0, once.lon, once.lat, m);
+  assert.deepEqual(b.activeBlock(bufs).origin, once);
+  assert.deepEqual(once, sh.sheetAnchor(1, 0, m));
+});
+
+test("blockExtent boxes the ink: width from the longest line, height from the line count", () => {
+  const blk = b.createBlock({ lon: 0.1, lat: 0.2 }, "abcd\nef");
+  const e = b.blockExtent(blk, m);
+  assert.ok(Math.abs(e.lon0 - 0.1) < 1e-12, "left edge at the origin");
+  assert.ok(Math.abs(e.lon1 - (0.1 + 4 * m.advance)) < 1e-12, "right edge after the longest line");
+  assert.ok(Math.abs(e.lat1 - 0.2) < 1e-12, "top at the origin (glyphs hang below)");
+  assert.ok(Math.abs(e.lat0 - (0.2 - 2 * m.lineH)) < 1e-12, "bottom after two lines");
+});
+
+test("blockExtent gives an empty block a one-line box, so it can still be grabbed", () => {
+  const blk = b.createBlock({ lon: 0, lat: 0 }, "");
+  const e = b.blockExtent(blk, m);
+  assert.equal(e.lon1, e.lon0, "no width");
+  assert.ok(Math.abs(e.lat0 - (0 - 1 * m.lineH)) < 1e-12, "but one line tall");
+});
+
+test("blockAt finds the block under a point, with a one-cell margin", () => {
+  const bufs = b.createBuffers();
+  bufs.blocks[0].text = "hello";
+  bufs.blocks[0].origin = { lon: 0, lat: 0 };
+  // on the text
+  assert.equal(b.blockAt(bufs, 2 * m.advance, -0.5 * m.lineH, m), 0, "on a glyph");
+  // just outside the ink, within the margin: still a hit (lets a short block be grabbed)
+  assert.equal(b.blockAt(bufs, 4.5 * m.advance, -0.5 * m.lineH, m), 0, "within a cell of the end");
+  // well clear of it
+  assert.equal(b.blockAt(bufs, 40 * m.advance, -0.5 * m.lineH, m), null, "far to the right");
+  assert.equal(b.blockAt(bufs, 0, -30 * m.lineH, m), null, "far below");
+});
+
+test("blockAt prefers the ACTIVE block when the point is on both (drawn on top)", () => {
+  const bufs = b.createBuffers();
+  bufs.blocks[0].text = "AAAA";
+  bufs.blocks[0].origin = { lon: 0, lat: 0 };
+  const second = b.addBlock(bufs, { lon: 0, lat: 0 }); // same corner: they overlap
+  second.blocks[1].text = "BBBB";
+  assert.equal(bufs.active, 1);
+  assert.equal(b.blockAt(bufs, m.advance, -0.5 * m.lineH, m), 1, "the active block wins");
+  bufs.active = 0;
+  assert.equal(b.blockAt(bufs, m.advance, -0.5 * m.lineH, m), 0, "and after a switch, the other one does");
+});

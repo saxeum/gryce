@@ -185,6 +185,20 @@ per-sheet inset is a pure function and is unit-tested for all four region cases.
   an old document with a mid-sheet origin still opens where it was. Only *new*
   blocks are anchored to a sheet corner. Snapping on load is a follow-up if the
   old placements prove confusing.
+- **Moving a block, and the sheets it lands on (built).** `alt`+drag moves the
+  block under the pointer; on release its origin SNAPS to the `(0,0)` corner of
+  the sheet the pointer was over, so a moved block is back on the lattice and its
+  home sheet is that cell (`buffers.moveBlockToSheet`). The grab takes the block
+  the pointer is actually on -- the active one wins where two overlap, since it is
+  drawn on top -- and a drag on empty space does nothing rather than teleporting an
+  unrelated block. The move re-anchors only: text, caret (an index, not a place),
+  file path and Neovim buffer all survive, so undo history is kept.
+- **Two blocks on one sheet: the active sheet renders on top (built).** Nothing
+  stops a moved block from landing on a sheet another block already occupies
+  (§5, multiple blocks per sheet). The renderer already paints back-to-front, so
+  the active block is drawn LAST -- its paper and then its text over every other
+  block -- and the one you are editing is the one you can read. `buffers.blockAt`
+  matches that order, so a later grab takes the block on top.
 
 ## 6. Summary of the change set
 

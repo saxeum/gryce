@@ -111,6 +111,7 @@ chords gryce already uses).
 | **`shift`+double-click** | **Neovim** | select the word (verified) |
 | **`shift`+wheel** | **Neovim** | scroll the buffer (three lines a notch) |
 | **`alt`+wheel** | gryce | zoom the camera (the wheel twin of `C-b +` / `C-b -`) |
+| **`alt`+drag** | gryce | move the block under the pointer; on release it snaps to a sheet |
 
 How a `shift` gesture becomes a Neovim cell: the screen point already maps to a
 `(lon,lat)` → nearest block + caret index (the code behind plain click). For

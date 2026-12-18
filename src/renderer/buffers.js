@@ -7,8 +7,8 @@
  * edit.
  */
 
-import { ORIGIN, clampCaret, nearestCaret, caretLonLat, metrics, toIndex } from "./text.js";
-import { sheetIndex, sheetAnchor, sheetShape, regionEdges } from "./sheet.js";
+import { ORIGIN, clampCaret, nearestCaret, caretLonLat, metrics, toIndex, splitLines } from "./text.js";
+import { sheetIndex, sheetAnchor, sheetOf, sheetShape, regionEdges } from "./sheet.js";
 
 export function createBlock(origin = ORIGIN, text = "") {
   return {
@@ -95,6 +95,71 @@ export function blockForSheet(bufs, i, j, m = metrics(), origin = ORIGIN, occupi
     }
   }
   return null;
+}
+
+// MOVE a block: re-anchor it to an arbitrary (u, v) on the surface. Only the
+// origin moves -- text, caret and the Neovim buffer handle are untouched, so the
+// block keeps its undo history and the caret stays on the same character. The
+// caret is an index into the text, not a position on the sheet, so it follows the
+// block (text.caretLonLat derives its (u, v) from the new origin).
+export function moveBlock(bufs, index, lon, lat) {
+  const b = bufs.blocks[index];
+  if (!b) return bufs;
+  b.origin = { lon, lat };
+  return bufs;
+}
+
+// MOVE a block so its home sheet is exactly the lattice cell the point (lon, lat)
+// falls in: SNAP. The block's origin becomes that sheet's (0,0) corner, so a
+// snapped block always sits on the lattice grid -- never a fraction of a sheet
+// off, which is what makes "the nearest sheet" legible. `m` is the cell metrics.
+export function moveBlockToSheet(bufs, index, lon, lat, m = metrics(), origin = ORIGIN) {
+  const { i, j } = sheetOf(lon, lat, m, origin);
+  const a = sheetAnchor(i, j, m, origin);
+  return moveBlock(bufs, index, a.lon, a.lat);
+}
+
+// A block's ink as a world-space box: lon0/lon1 across, lat1 (top) to lat0
+// (bottom). An empty block still has a box one line tall, so it can be grabbed.
+// This is the pure geometry the pointer hit-test and any "is this block here"
+// question read.
+export function blockExtent(b, m = metrics()) {
+  const lines = splitLines(b.text);
+  let cols = 0;
+  for (const line of lines) {
+    const n = Array.from(line).length; // display cells, one per glyph
+    if (n > cols) cols = n;
+  }
+  return {
+    lon0: b.origin.lon,
+    lon1: b.origin.lon + cols * m.advance,
+    lat1: b.origin.lat, // glyphs hang BELOW the origin line
+    lat0: b.origin.lat - lines.length * m.lineH,
+  };
+}
+
+// Is a world point inside a block's ink (plus a one-cell margin)? The margin lets
+// a short or empty block -- a single character, or a block you just made -- be
+// grabbed just outside its ink, which the eye reads as "on the block".
+export function blockHit(b, lon, lat, m = metrics(), margin = 1) {
+  const e = blockExtent(b, m);
+  const pad = margin * m.advance;
+  const padV = margin * m.lineH;
+  return lon >= e.lon0 - pad && lon <= e.lon1 + pad && lat <= e.lat1 + padV && lat >= e.lat0 - padV;
+}
+
+// The block under a world point, or null -- the one a grab should pick. The
+// ACTIVE block wins when the point is on it, because gryce draws the active block
+// last (on top): a grab must take what the eye sees. Otherwise the last matching
+// block in array order wins (the most recently added, also on top of the rest).
+export function blockAt(bufs, lon, lat, m = metrics(), margin = 1) {
+  const a = bufs.blocks[bufs.active];
+  if (a && blockHit(a, lon, lat, m, margin)) return bufs.active;
+  let hit = null;
+  bufs.blocks.forEach((b, i) => {
+    if (i !== bufs.active && blockHit(b, lon, lat, m, margin)) hit = i;
+  });
+  return hit;
 }
 
 // Which block is nearest to a point on the balloon, and the caret slot within
