@@ -49,22 +49,22 @@ suite("multigrid: the active window's grid is its buffer, with no split bleed", 
   await c.close();
 });
 
-suite("the grid is a fixed 90 columns", async () => {
+suite("the grid is a fixed 100 columns", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
-  const long = "Z".repeat(90);
+  const long = "Z".repeat(100);
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, [long]]);
   await s.fit([long]);
   await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   const row0 = trimmed(s.text())[0];
-  assert.equal(row0, long, "a 90-column line fits the fixed grid");
-  assert.equal(s.size().width, 90, "the grid width is the sheet width");
+  assert.equal(row0, long, "a 100-column line fits the fixed grid");
+  assert.equal(s.size().width, 100, "the grid width is the sheet width");
   await c.close();
 });
 
-suite("the grid shows the buffer text, and wraps long lines at 90 columns", async () => {
+suite("the grid shows the buffer text, and wraps long lines at 100 columns", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
@@ -77,18 +77,18 @@ suite("the grid shows the buffer text, and wraps long lines at 90 columns", asyn
   await c.close();
 });
 
-suite("a long line wraps into continuation rows inside the 90-column grid", async () => {
+suite("a long line wraps into continuation rows inside the 100-column grid", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
-  const long = "Z".repeat(120);
+  const long = "Z".repeat(130);
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, [long, "short"]]);
   const { rows } = await s.fit([long, "short"]);
-  assert.equal(rows, 85, "a page-tall grid holds the wrapped rows");
+  assert.equal(rows, 94, "a page-tall grid holds the wrapped rows");
   await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   const painted = trimmed(s.text());
-  assert.equal(painted[0], "Z".repeat(90), "first 90 columns on row 0");
+  assert.equal(painted[0], "Z".repeat(100), "first 100 columns on row 0");
   assert.equal(painted[1], "Z".repeat(30), "the overflow wraps to row 1");
   assert.equal(painted[2], "short", "the next buffer line follows after the wrapped rows");
   await c.close();
@@ -132,17 +132,17 @@ suite("the grid is at least a page tall, so Neovim paints ~ filler rows", async 
   await s.attach();
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["one", "two"]]);
   const { rows } = await s.fit(["one", "two"]);
-  assert.equal(rows, 85, "a short buffer still gets a page-tall window");
+  assert.equal(rows, 94, "a short buffer still gets a page-tall window");
   await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
-  assert.equal(s.size().height, 85);
+  assert.equal(s.size().height, 94);
   const cells = trimmed(s.text());
   assert.deepEqual(cells.slice(0, 2), ["one", "two"], "buffer lines at the top");
   assert.equal(cells[2], "~", "filler rows below the buffer");
   await c.close();
 });
 
-suite("the number gutter comes out of the 90 columns, leaving room for an 80-col file", async () => {
+suite("the number gutter comes out of the 100 columns, leaving room for an 80-col file", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
@@ -150,7 +150,7 @@ suite("the number gutter comes out of the 90 columns, leaving room for an 80-col
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, [line]]);
   await c.request("nvim_set_option_value", ["number", true, {}]);
   const { cols, layout } = await s.fit([line]);
-  assert.equal(cols, 90, "grid width stays 90");
+  assert.equal(cols, 100, "grid width stays 100");
   assert.ok(layout.gutter >= 4, "number gutter reserved");
   assert.ok(layout.textCols >= 80, `80 text columns still fit (${layout.textCols})`);
   await c.request("nvim_command", ["redraw!"]);
@@ -186,10 +186,10 @@ suite("fit un-scrolls a window Neovim scrolled vertically (the first line must s
   // to keep the cursor on the new line.
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["first"]]);
   await s.fit(["first"]);
-  // Grow past the 80-row page so the cursor leaves the grid and Neovim scrolls.
-  const many = Array.from({ length: 90 }, (_, i) => `line ${i + 1}`);
+  // Grow past the 94-row page so the cursor leaves the grid and Neovim scrolls.
+  const many = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`);
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, many]);
-  await c.request("nvim_win_set_cursor", [0, [90, 6]]);
+  await c.request("nvim_win_set_cursor", [0, [100, 6]]);
   await c.request("nvim_command", ["redraw!"]);
   await sleep(250);
   const scrolled = await c.request("nvim_call_function", ["winsaveview", []]);

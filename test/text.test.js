@@ -134,11 +134,11 @@ test("nearestCaret matches brute force with wrapping", () => {
   }
 });
 
-test("fieldAim is the middle of the 90-column field in longitude", () => {
+test("fieldAim is the middle of the 100-column field in longitude", () => {
   const m = t.metrics(0.05, 1.5);
   const origin = { lon: 1, lat: 2 };
   const a = t.fieldAim("hello", 3, m, origin);
-  assert.equal(a.lon, 1 + (t.FIELD_COLUMNS / 2) * 0.05, "column 45, not the caret's column");
+  assert.equal(a.lon, 1 + (t.FIELD_COLUMNS / 2) * 0.05, "column 50, not the caret's column");
 });
 
 test("fieldAim does not move as the caret does (that is the point)", () => {

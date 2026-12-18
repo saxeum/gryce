@@ -161,12 +161,13 @@ test("unknown events are ignored, not fatal", () => {
   }
 });
 
-test("the grid is a fixed 90 columns; long lines wrap into extra rows", () => {
-  assert.equal(FIELD_COLUMNS, 90);
+test("the grid is a fixed 100 columns; long lines wrap into extra rows", () => {
+  assert.equal(FIELD_COLUMNS, 100);
   assert.deepEqual(fitGrid(["abc", "de"]), { cols: FIELD_COLUMNS, rows: 2 });
   assert.deepEqual(fitGrid(["Z".repeat(40), "short"]), { cols: FIELD_COLUMNS, rows: 2 });
-  assert.equal(fitGrid(["Z".repeat(100)]).rows, 2, "100 chars wrap at 90 -> 2 rows");
-  assert.equal(fitGrid(["Z".repeat(181)]).rows, 3, "181 chars -> 3 rows");
+  assert.equal(fitGrid(["Z".repeat(100)]).rows, 1, "100 chars fit one row");
+  assert.equal(fitGrid(["Z".repeat(101)]).rows, 2, "101 chars wrap at 100 -> 2 rows");
+  assert.equal(fitGrid(["Z".repeat(201)]).rows, 3, "201 chars -> 3 rows");
 });
 
 test("fitGrid can be given a minimum height (page filler rows)", () => {
@@ -176,7 +177,7 @@ test("fitGrid can be given a minimum height (page filler rows)", () => {
 
 test("fitGrid can be given a narrower textCols (the number gutter)", () => {
   const r = fitGrid(["a".repeat(86)], { textCols: 86 });
-  assert.equal(r.cols, FIELD_COLUMNS, "grid width stays 90");
+  assert.equal(r.cols, FIELD_COLUMNS, "grid width stays 100");
   assert.equal(r.rows, 1, "86 text columns fit");
   assert.equal(fitGrid(["a".repeat(87)], { textCols: 86 }).rows, 2, "one more wraps");
 });

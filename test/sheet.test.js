@@ -11,7 +11,7 @@ const m = metrics(); // the one surface font, 1.5 line ratio
 test("a sheet is W columns by a whole number of lines (A4 portrait)", () => {
   const { cols, lines } = sh.sheetShape();
   assert.equal(cols, FIELD_COLUMNS, "W columns wide");
-  assert.equal(lines, 85, "85 lines, so 90x85");
+  assert.equal(lines, 94, "94 lines, so 100x94");
   // the page aspect is close to A4 portrait
   const aspect = (lines * 1.5) / cols;
   assert.ok(Math.abs(aspect - 297 / 210) < 0.01, `aspect ${aspect.toFixed(3)} is A4 portrait`);
@@ -23,7 +23,7 @@ test("sheets tile with no gutter: the pitch is exactly W x P cells", () => {
   const o01 = sh.sheetOrigin(0, 1, m);
   assert.deepEqual(o00, ORIGIN, "sheet (0,0) is anchored at the origin");
   assert.ok(Math.abs(o10.lon - (o00.lon + FIELD_COLUMNS * m.advance)) < 1e-12, "one sheet right is W columns, no gutter");
-  assert.ok(Math.abs(o00.lat - o01.lat - 85 * m.lineH) < 1e-12, "one sheet down is P lines, no gutter");
+  assert.ok(Math.abs(o00.lat - o01.lat - 94 * m.lineH) < 1e-12, "one sheet down is P lines, no gutter");
 });
 
 test("sheetIndex inverts sheetOrigin, and a boundary belongs to the sheet to its right", () => {
@@ -53,7 +53,7 @@ test("sheetsInView covers the window, and is capped", () => {
   for (const { i, j } of list) {
     const o = sh.sheetOrigin(i, j, m);
     assert.ok(Math.abs(o.lon - 0) < 0.3 + FIELD_COLUMNS * m.advance, "in x range");
-    assert.ok(Math.abs(o.lat - 0) < 0.3 + 85 * m.lineH, "in y range");
+    assert.ok(Math.abs(o.lat - 0) < 0.3 + 94 * m.lineH, "in y range");
   }
   // a huge window is capped, not unbounded
   const huge = sh.sheetsInView(0, 0, 1e6, 1e6, m, ORIGIN, 1.5, 8);
@@ -80,7 +80,7 @@ test("occupied keeps an empty block's home sheet, and a block below spans the sh
   const bufs = b.createBuffers();
   assert.ok(sh.occupied(bufs.blocks, m).has("0,0"), "empty block still occupies its home sheet");
   b.activeBlock(bufs).text = "a";
-  b.activeBlock(bufs).origin = { lon: ORIGIN.lon, lat: ORIGIN.lat - 85 * m.lineH - 0.001 };
+  b.activeBlock(bufs).origin = { lon: ORIGIN.lon, lat: ORIGIN.lat - 94 * m.lineH - 0.001 };
   const occ = sh.occupied(bufs.blocks, m);
   assert.ok(occ.has("0,1"), "a line a whole sheet down is sheet (0,1)");
   assert.ok(!occ.has("0,0"), "and it no longer occupies the old sheet");

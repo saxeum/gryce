@@ -139,7 +139,7 @@ text is the same apparent size it would be at any other ratio, not tiny. A
 ctrl+click block starts at the same standard scale, so a fresh block and a fresh
 session look alike.
 
-That unit is the block's *field* -- 90 columns (`FIELD_COLUMNS`) --
+That unit is the block's *field* -- 100 columns (`FIELD_COLUMNS`) --
 and it is what the comfort zoom holds: `comfortZoom(ratio)` is the zoom at which
 one field spans the short side of the frame, `1/(FIELD_COLUMNS*ratio*
 BASE_FRACTION)`, clamped to the camera range. The `min(w,h)` in the balloon
@@ -155,10 +155,10 @@ many glyphs fit round the balloon -- about 12,500 -- and the physical limit is
 smearing, when the on-screen advance falls below a pixel; the floor sits well
 above it, still drawing a few px per glyph at max zoom.
 
-Lines wrap at the sheet width (90 columns), like Neovim's default wrap; text
+Lines wrap at the sheet width (100 columns), like Neovim's default wrap; text
 never extends a sheet to the right. The camera is
 pinned to the block rather than to the caret: it settles on the middle of the
-block's field -- 90 columns, so column 45 -- and holds there as you
+block's field -- 100 columns, so column 50 -- and holds there as you
 type, so the text does not drag sideways under a pinned caret. Latitude still
 follows the line you are on, so a tall block scrolls. Any manual rotation
 (drag, `ctrl+arrows`, bare wheel) releases the follow, so the camera never
@@ -169,8 +169,9 @@ at the view centre when its sheet is empty (otherwise it focuses that sheet's
 block); `ctrl`+click activates the sheet under the pointer (starting
 a block there if the sheet is empty); `alt`+drag moves a block and snaps it to a
 sheet on release; double-click frames the clicked sheet at ~80% of the viewport
-width with its top edge at the top. A sheet is 90 columns wide (so an
-80-column file with `:set number` still has margin before wrapping). A bare click picks the nearest block and
+width with its top edge at the top; `ctrl`+double-click frames the clicked
+sheet plus its closest neighbour at 100% viewport width. A sheet is 100 columns
+wide (so an 80-column file with `:set number` still has margin before wrapping). A bare click picks the nearest block and
 places the caret there; `shift` hands the pointer to Neovim. The block being edited is drawn from
 Neovim's grid (bright, with its colours) and carries the caret; the rest are
 dimmed. `C-b n` / `C-b p` cycle blocks and `C-b d` takes back an empty one.

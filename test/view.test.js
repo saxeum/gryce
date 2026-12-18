@@ -21,13 +21,13 @@ test("rotate moves longitude east/west and latitude north/south", () => {
   const c = v.createView();
   const lon0 = c.lon0, lat0 = c.lat0;
   v.rotate(c, "ArrowRight");
-  assert.equal(c.lon0, lon0 + v.LIMITS.rotStep);
+  assert.ok(Math.abs(c.lon0 - (lon0 + v.LIMITS.rotStep)) < 1e-12);
   v.rotate(c, "ArrowLeft");
-  assert.equal(c.lon0, lon0);
+  assert.ok(Math.abs(c.lon0 - lon0) < 1e-12);
   v.rotate(c, "ArrowUp");
-  assert.equal(c.lat0, lat0 + v.LIMITS.rotStep);
+  assert.ok(Math.abs(c.lat0 - (lat0 + v.LIMITS.rotStep)) < 1e-12);
   v.rotate(c, "ArrowDown");
-  assert.equal(c.lat0, lat0);
+  assert.ok(Math.abs(c.lat0 - lat0) < 1e-12);
 });
 
 test("rotate lets the sheet scroll freely vertically, guarded at a far limit", () => {
@@ -280,12 +280,12 @@ test("pageZoom makes a sheet about 80% of the viewport width", () => {
   }
 });
 
-test("spreadZoom makes two adjacent sheets about 80% of the viewport width", () => {
+test("spreadZoom makes two adjacent sheets span 100% of the viewport width", () => {
   const w = 1000, h = 800;
   const z = v.spreadZoom(w, h);
   const r = v.balloonRadiusPx(w, h, { camZoom: z });
   const total = 2 * arcX((FIELD_COLUMNS * 2 / 2) * FONT, v.CURV.default) * r;
-  assert.ok(Math.abs(total - 0.8 * w) < 1e-6, `two sheets ${total.toFixed(1)} vs ${(0.8 * w).toFixed(1)}`);
+  assert.ok(Math.abs(total - w) < 1e-6, `two sheets ${total.toFixed(1)} vs ${w}`);
   assert.ok(z < v.pageZoom(w, h), "two-sheet spread is zoomed further out than one sheet");
 });
 

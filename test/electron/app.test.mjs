@@ -69,13 +69,13 @@ const deg = (r) => (r * 180) / Math.PI;
 // size (published per block as fontDeg). The comfort zoom makes that sheet span
 // the short side of the frame. Assert it from the published width/height/radius,
 // so the zoom's formula is not restated here.
-const FIELD_COLUMNS = 90;
+const FIELD_COLUMNS = 100;
 const fontRad = (block) => (block.fontDeg * Math.PI) / 180;
 const fieldFillsShortSide = (s, block) =>
   near(FIELD_COLUMNS * fontRad(block) * s.radiusPx, Math.min(s.w, s.h), 1e-6);
 // The comfort zoom now fits the WHOLE sheet (both axes), so both the sheet's
 // width and its height are inside the frame, and the binding axis is snug.
-const SHEET_LINES = 85; // text.FIELD_COLUMNS x A4 lines at the default ratio
+const SHEET_LINES = 94; // text.FIELD_COLUMNS x A4 lines at the default ratio
 const sheetFitsFrame = (s, block) => {
   const f = fontRad(block) * s.radiusPx;
   const ratio = s.metrics.lineH / s.metrics.advance;
@@ -430,19 +430,19 @@ test("the page lattice reports the sheet the text fills", async () => {
   await reset();
   await b.type("hello");
   const s = await state();
-  assert.equal(s.sheet.cols, 90, "a sheet is 90 columns");
-  assert.equal(s.sheet.lines, 85, "and 85 lines (A4 portrait)");
+  assert.equal(s.sheet.cols, 100, "a sheet is 100 columns");
+  assert.equal(s.sheet.lines, 94, "and 94 lines (A4 portrait)");
   assert.deepEqual(s.sheet.occupied, ["0,0"], "a short text fills just the first sheet");
 });
 
 test("typing past the sheet's width wraps onto the next row (no sheet to the right)", async () => {
   await reset();
-  await b.type("x".repeat(100));
+  await b.type("x".repeat(130));
   const s = await state();
   assert.deepEqual(s.sheet.occupied, ["0,0"], "the text stays on its sheet");
-  assert.equal(s.blocks[0].text.length, 100, "all text kept");
-  assert.ok(near(s.glyphs[90].lon, s.glyphs[0].lon, 1e-9), "char 91 wraps to column 0");
-  assert.ok(near(s.glyphs[0].lat - s.glyphs[90].lat, s.metrics.lineH, 1e-9), "one visual row down");
+  assert.equal(s.blocks[0].text.length, 130, "all text kept");
+  assert.ok(near(s.glyphs[FIELD_COLUMNS].lon, s.glyphs[0].lon, 1e-9), "char 101 wraps to column 0");
+  assert.ok(near(s.glyphs[0].lat - s.glyphs[FIELD_COLUMNS].lat, s.metrics.lineH, 1e-9), "one visual row down");
 });
 
 test("C-b v toggles the sheet grid", async () => {
@@ -604,9 +604,9 @@ test("scrolling to the bottom of the buffer keeps the last sheet above the HUD",
   await reset();
   assert.ok(SANDBOX, "the runner provided a sandbox dir");
   const fs = await import("node:fs");
-  // 85 lines fills exactly one 90x85 sheet, so its bottom border is at line 85
+  // 94 lines fills exactly one 100x94 sheet, so its bottom border is at line 94
   fs.writeFileSync(`${SANDBOX}/fullpage.txt`, Array.from({ length: SHEET_LINES }, (_, i) => `line ${i + 1}`).join("\n"));
-  await openFile("fullpage.txt", "line 85");
+  await openFile("fullpage.txt", "line 94");
   await b.key("G"); // last line of the buffer
   await frame();
   const s = await state();
@@ -836,7 +836,7 @@ test("ctrl+double-click frames the clicked sheet + closest neighbour, two sheets
   const left = await projectPoint(home.lon, home.lat);
   const right = await projectPoint(home.lon + 2 * u, home.lat);
   const css = await b.eval("({ w: innerWidth, h: innerHeight })");
-  assert.ok(Math.abs((right.x - left.x) - 0.8 * css.w) < 3, `two sheets span ~80% viewport width (${(right.x - left.x).toFixed(1)} vs ${(0.8 * css.w).toFixed(1)})`);
+  assert.ok(Math.abs((right.x - left.x) - css.w) < 3, `two sheets span 100% viewport width (${(right.x - left.x).toFixed(1)} vs ${css.w})`);
   assert.ok(Math.abs(left.y) < 2, `top of clicked sheet at viewport top (${left.y.toFixed(1)})`);
   assert.ok(Math.abs(right.y) < 2, "neighbour shares the same top row");
   assert.ok(Math.abs((left.x + right.x) / 2 - css.w / 2) < 3, "pair centred in the viewport");

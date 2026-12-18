@@ -89,9 +89,10 @@ function spanZoom(w, h, curv, sheets, fraction) {
 export function pageZoom(w, h, curv = CURV.default, fraction = PAGE_WIDTH_FRACTION) {
   return spanZoom(w, h, curv, 1, fraction);
 }
-// A two-sheet spread: `sheets` adjacent sheets span the same 80% of the
-// viewport width (used by ctrl+double-click).
-export function spreadZoom(w, h, curv = CURV.default, sheets = 2, fraction = PAGE_WIDTH_FRACTION) {
+// A two-sheet spread: `sheets` adjacent sheets span the full viewport width
+// (used by ctrl+double-click).
+export const SPREAD_WIDTH_FRACTION = 1;
+export function spreadZoom(w, h, curv = CURV.default, sheets = 2, fraction = SPREAD_WIDTH_FRACTION) {
   return spanZoom(w, h, curv, sheets, fraction);
 }
 

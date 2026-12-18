@@ -35,8 +35,8 @@ export const ORIGIN = { lon: -0.85, lat: 0.35 };
 
 // A sheet is W columns wide. Lines longer than W wrap onto the next visual row
 // (Neovim default wrap) -- they never extend the sheet to the right. The width
-// is 90 so an 80-column file plus a line-number gutter has margin before wrap.
-export const FIELD_COLUMNS = 90;
+// is 100 so an 80-column file plus a line-number gutter has margin before wrap.
+export const FIELD_COLUMNS = 100;
 
 // How many visual rows a logical line occupies at `cols` columns.
 export function lineRows(line, cols = FIELD_COLUMNS) {

@@ -27,7 +27,7 @@ export const PAGE_ASPECT = 297 / 210;
 export const DEFAULT_LINE_RATIO = 1.5;
 
 // How many lines tall a W-column page is, at a given cell aspect. At the default
-// 90 columns and 1.5 line ratio that is round(90 * 1.4142 / 1.5) = 85 lines.
+// 100 columns and 1.5 line ratio that is round(100 * 1.4142 / 1.5) = 94 lines.
 export function sheetLines(lineRatio = DEFAULT_LINE_RATIO, cols = FIELD_COLUMNS) {
   return Math.max(1, Math.round((PAGE_ASPECT * cols) / lineRatio));
 }

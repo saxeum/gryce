@@ -65,7 +65,7 @@
 const EMPTY_ROW = () => new Map();
 
 // How wide/tall to make a grid so it holds a whole (wrapped) buffer without
-// scrolling. The grid width is fixed to the sheet width (90 columns); Neovim
+// scrolling. The grid width is fixed to the sheet width (100 columns); Neovim
 // wraps long lines inside it like a normal window. The height is the wrapped
 // screen-row count, at least one page tall so Neovim paints ~ filler rows.
 //
@@ -76,9 +76,9 @@ const EMPTY_ROW = () => new Map();
 //     grid is pure data. gridsession sizes it to at least a page (sheetLines)
 //     so Neovim paints "~" filler rows below a short buffer, like a real
 //     window; the filler is shown on the sheet too.
-//  2. The grid width is the sheet width (90). Neovim wraps lines inside it
+//  2. The grid width is the sheet width (100). Neovim wraps lines inside it
 //     (wrap=true), so text never extends a sheet to the right; with 'number'
-//     on, the gutter comes out of that same 90 columns, leaving margin for an
+//     on, the gutter comes out of that same 100 columns, leaving margin for an
 //     80-column file.
 import { FIELD_COLUMNS } from "../renderer/text.js";
 
