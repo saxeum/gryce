@@ -160,11 +160,18 @@ test("unknown events are ignored, not fatal", () => {
   }
 });
 
-test("fitGrid sizes to the buffer: cols = longest line, rows = line count", () => {
+test("fitGrid sizes to the buffer: cols = longest line + 1, rows = line count", () => {
   // In multigrid the message/cmdline is its own grid, so the window grid is pure
   // data -- N lines need exactly N rows (an extra row paints a "~" filler).
+  //
+  // One column PAST the longest line: in insert mode the cursor sits at the end
+  // of the line (its column equals the line's length), one cell right of the
+  // last character. A grid exactly as wide as the line leaves that cursor
+  // outside it, and with 'nowrap' Neovim scrolls the window sideways (`leftcol`)
+  // and paints row 0 from the line's second character -- the left end walks off
+  // the sheet as you type. The extra column is blank (it paints no cells).
   assert.deepEqual(fitGrid(["abc", "de"]), { cols: MIN_COLS, rows: 2 });
-  assert.deepEqual(fitGrid(["Z".repeat(40), "short"]), { cols: 40, rows: 2 });
+  assert.deepEqual(fitGrid(["Z".repeat(40), "short"]), { cols: 41, rows: 2 });
   assert.deepEqual(fitGrid(["x"]), { cols: MIN_COLS, rows: 1 });
 });
 
@@ -178,9 +185,9 @@ test("fitGrid caps a pathological line and a very tall buffer", () => {
 test("fitGrid counts display cells, not code units", () => {
   // an astral char is one display glyph: [...str].length is 4 for these 4 emoji
   const { cols } = fitGrid(["😀😀😀😀"]);
-  assert.equal(cols, MIN_COLS); // 4 cells -> floor at MIN_COLS
+  assert.equal(cols, MIN_COLS); // 4 (+1) cells -> floor at MIN_COLS
   const { cols: c2 } = fitGrid(["a".repeat(20)]);
-  assert.equal(c2, 20);
+  assert.equal(c2, 21); // 20 cells + the end-of-line cursor column
 });
 
 // --- multigrid: one grid per window -----------------------------------------

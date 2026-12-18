@@ -92,7 +92,15 @@ export function fitGrid(lines, { maxCols = MAX_COLS, maxRows = MAX_ROWS } = {}) 
     const n = Array.from(String(line)).length;
     if (n > widest) widest = n;
   }
-  const cols = Math.max(MIN_COLS, Math.min(widest, maxCols));
+  // One column PAST the widest line. In insert mode the cursor sits at the end
+  // of the line -- its column equals the line's length -- so it is one cell
+  // right of the last character. A grid exactly as wide as the line leaves that
+  // cursor outside it, and with 'nowrap' Neovim scrolls the WINDOW sideways
+  // (`leftcol` 1) to keep the cursor on screen; row 0 is then painted from the
+  // line's SECOND character, so the left end walks off the sheet as you type
+  // (docs/grid-mode.md §3). The extra column is blank (it paints no cells), so
+  // it costs nothing and keeps `leftcol` at 0.
+  const cols = Math.max(MIN_COLS, Math.min(widest + 1, maxCols));
   const rows = Math.max(1, Math.min(lines.length, maxRows));
   return { cols, rows };
 }

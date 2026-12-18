@@ -125,6 +125,31 @@ dodging.
 - grid `(row, col)` maps 1:1 onto gryce's existing `(line, col)` -> `(lon, lat)`
   in `text.js`, which is already the mapping the renderer consumes.
 
+**The width must clear the end-of-line cursor, and the fit must un-scroll.** Two
+things the rule above does not say, both found by typing:
+
+- **Size the grid one column PAST the longest line.** In insert mode the cursor
+  sits at the end of the line -- its column equals the line's *length* -- so it is
+  one cell right of the last character. A grid exactly as wide as the line leaves
+  that cursor outside the window, and Neovim scrolls sideways (`leftcol`) to show
+  it. Because the grid is resized only *after* each keystroke, the key that grew
+  the line was already handled against the narrower window: the scroll happened
+  and the resize does not undo it (a resize changes size, not view state). Row 0
+  is then painted from the line's SECOND character, and the left end of the
+  sentence walks off the sheet as you type -- at 12 columns an 80-column sheet is
+  mostly empty, so it bites the moment the line passes `MIN_COLS`. The extra
+  column is blank (it paints no cells), so it costs nothing.
+- **Reset `leftcol` on every fit.** The extra column keeps the *steady* state at
+  `leftcol = 0`, but it does not clear a scroll that a keystroke already
+  triggered before the resize landed. `fit` therefore calls
+  `winrestview({'leftcol': 0})` after resizing: the window is un-scrolled before
+  the grid is read, every time. Cheap (a view set, no redraw of its own) and the
+  only place the grid is re-read.
+
+Both are needed: with the `+1` alone the transient scroll survives, and with the
+reset alone the window scrolls straight back on the next redraw. Pinned by
+`test/gridsession.test.js` ("fit un-scrolls a window Neovim scrolled sideways").
+
 The only cost is grid size, and §2 shows size is cheap (2000x80 is ~11 KB a
 paint). A cap keeps a pathological line from asking for a 100k-wide grid:
 

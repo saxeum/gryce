@@ -58,9 +58,9 @@ suite("multigrid: a grid wider than the window still shows the whole line", asyn
   await s.fit([long]);
   await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
-  const row0 = s.text()[0];
-  assert.equal(row0.length, 90, "the grid holds all 90 columns regardless of window width");
-  assert.equal(row0, long);
+  const row0 = trimmed(s.text())[0];
+  assert.equal(row0, long, "the grid holds all 90 columns regardless of window width");
+  assert.ok(s.size().width >= long.length, "the grid is at least as wide as the line");
   await c.close();
 });
 
@@ -86,9 +86,9 @@ suite("fit sizes wide enough that a long line stays on one row", async () => {
   await s.fit([long, "short"]);
   await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
-  const row0 = s.text()[0];
-  assert.equal(row0.length, 120, "the whole 120-char line is painted, not clipped");
-  assert.equal(row0, long, "and it is not folded onto the next row");
+  const row0 = trimmed(s.text())[0];
+  assert.equal(row0, long, "the whole 120-char line is painted, not clipped or folded");
+  assert.ok(s.size().width >= long.length, "the grid is at least as wide as the line");
   assert.equal(trimmed(s.text())[1], "short", "line 2 is still its own row");
   await c.close();
 });
@@ -138,5 +138,32 @@ suite("in multigrid the window grid is pure data: N lines, N rows, no filler", a
   await sleep(300);
   assert.equal(s.size().height, 2);
   assert.deepEqual(trimmed(s.text()), ["one", "two"], "no filler row below the buffer");
+  await c.close();
+});
+
+suite("fit un-scrolls a window Neovim scrolled sideways (the left edge must not walk off)", async () => {
+  const c = await fresh();
+  const s = createGridSession(c);
+  await s.attach();
+  // Start with a short line so the grid is narrow (its MIN width), then grow the
+  // buffer WITHOUT a fit -- this is the race a keystroke creates: Neovim handles
+  // the key against the old, narrower window and, with 'nowrap', scrolls the
+  // window horizontally (`leftcol`) to keep the end-of-line cursor on screen.
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["a"]]);
+  await s.fit(["a"]);
+  const line = "hello world this is a test of the sheet";
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, [line]]);
+  await c.request("nvim_win_set_cursor", [0, [1, line.length]]); // insert mode: one PAST the end
+  await c.request("nvim_command", ["redraw!"]);
+  await sleep(250);
+  const scrolled = await c.request("nvim_call_function", ["winsaveview", []]);
+  assert.ok(scrolled.leftcol > 0, "precondition: the window really did scroll sideways");
+
+  // Now the fit that follows the keystroke: it must both widen the grid AND reset
+  // leftcol, so row 0 starts at the line's first character again.
+  await s.fit([line]);
+  await c.request("nvim_command", ["redraw!"]);
+  await sleep(250);
+  assert.equal(trimmed(s.text())[0], line, "the whole line is drawn from its FIRST character");
   await c.close();
 });

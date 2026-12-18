@@ -87,6 +87,18 @@ export function createGridSession(client) {
       await client.request("nvim_ui_try_resize_grid", [id, cols, rows]);
       lastFit = { id, cols, rows };
     }
+    // Un-scroll the window. With 'nowrap' -- which the grid REQUIRES (docs/
+    // grid-mode.md §3) -- Neovim scrolls the window HORIZONTALLY (`leftcol`) to
+    // keep the cursor on screen, and in insert mode the cursor sits one cell
+    // PAST the end of the line. The grid resize above grows the window a column
+    // at a time, but the keystroke that grew the line was already processed
+    // against the narrower window, so `leftcol` is left at 1 and row 0 is
+    // painted from the line's SECOND character: the left end of the sentence
+    // walks off the sheet as you type. Resizing does NOT undo it (leftcol is
+    // view state, not a size), so reset it here, on every fit -- cheap, and the
+    // only place the grid is re-read. `fitGrid`'s extra column is what keeps it
+    // from scrolling straight back on the next redraw.
+    await client.request("nvim_command", ["noautocmd call winrestview({'leftcol': 0})"]);
     return { cols, rows };
   }
 
