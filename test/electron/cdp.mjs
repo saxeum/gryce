@@ -105,6 +105,10 @@ export async function launch({ port = 9333 } = {}) {
         ArrowDown: { code: "ArrowDown", vk: 40 },
         Home: { code: "Home", vk: 36 },
         End: { code: "End", vk: 35 },
+        // Tab is a real key with a virtual code: without it chromium delivers a
+        // keydown the app cannot match, and a tab can never be typed in a test
+        // (it is how a buffer gets a literal `\t`, which is the caret case).
+        Tab: { code: "Tab", vk: 9 },
       };
       const named = NAMED[key];
       const code = named ? named.code : key === " " ? "Space" : key;

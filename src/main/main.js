@@ -83,6 +83,21 @@ async function gridPayload() {
   };
 }
 
+// The active window's cursor in GRID CELLS: a SCREEN position, where a tab is up
+// to `tabstop` cells, the number gutter is already counted and wrapping is
+// Neovim's. Every reply that carries buffer state carries this too, because the
+// renderer places the active block's caret in the same cells it DRAWS the block
+// in (gridBuffer). A code-unit caret index cannot stand in for it: a tab is one
+// code unit but 8 cells, so reading the caret from the text drew it seven cells
+// left of the real insertion point after a single tab in hello.c.
+//
+// It has to ride along with the state reply rather than only with the cells:
+// a pure motion (h/j/k/l, arrows) deliberately SKIPS the grid re-read in the
+// renderer (gryce.js applyNvimState), and the cursor is the one thing that moved.
+// Evaluated after the bridge call in each handler, so it is the cursor as of the
+// redraws Neovim sent before answering -- the same ordering the caret relies on.
+const gridCursor = () => (gridsession ? gridsession.cursor() : null);
+
 // --- the editing bridge: input / sync / caret / attach -----------------------
 // The renderer is sandboxed; these are the only calls that reach Neovim. Each
 // returns a small plain result object (never a thrown error across the bridge).
@@ -91,7 +106,8 @@ ipcMain.handle("gryce:nv:input", async (_e, keys) => {
     // press() owns the whole round-trip: send, wait for the edit, read back --
     // and skip the read while a prefix key has the editor operator-pending,
     // where those calls would defer forever (bridge.js editorMode).
-    return { ok: true, generation: engineGeneration, ...(await bridge.press(String(keys))) };
+    const st = await bridge.press(String(keys));
+    return { ok: true, generation: engineGeneration, ...st, gridCursor: gridCursor() };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -101,7 +117,8 @@ ipcMain.handle("gryce:nv:input", async (_e, keys) => {
 // nvim_paste and read the resulting state back, so the caller sees the insert.
 ipcMain.handle("gryce:nv:paste", async (_e, text) => {
   try {
-    return { ok: true, generation: engineGeneration, ...(await bridge.paste(String(text ?? ""))) };
+    const st = await bridge.paste(String(text ?? ""));
+    return { ok: true, generation: engineGeneration, ...st, gridCursor: gridCursor() };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -109,7 +126,8 @@ ipcMain.handle("gryce:nv:paste", async (_e, text) => {
 
 ipcMain.handle("gryce:nv:sync", async () => {
   try {
-    return { ok: true, generation: engineGeneration, ...(await bridge.sync()) };
+    const st = await bridge.sync();
+    return { ok: true, generation: engineGeneration, ...st, gridCursor: gridCursor() };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -134,8 +152,8 @@ ipcMain.handle("gryce:nv:newBuffer", async (_e, lines) => {
 ipcMain.handle("gryce:nv:setLines", async (_e, lines) => {
   try {
     const r = await bridge.setLines(Array.isArray(lines) ? lines.map(String) : []);
-    if (r && r.blocking) return { ok: true, generation: engineGeneration, ...r };
-    return { ok: true, generation: engineGeneration, ...(await bridge.sync()) };
+    const st = r && r.blocking ? r : await bridge.sync();
+    return { ok: true, generation: engineGeneration, ...st, gridCursor: gridCursor() };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -143,7 +161,8 @@ ipcMain.handle("gryce:nv:setLines", async (_e, lines) => {
 
 ipcMain.handle("gryce:nv:useBuffer", async (_e, id) => {
   try {
-    return { ok: true, generation: engineGeneration, ...(await bridge.useBuffer(id === null ? null : Number(id))) };
+    const st = await bridge.useBuffer(id === null ? null : Number(id));
+    return { ok: true, generation: engineGeneration, ...st, gridCursor: gridCursor() };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -167,9 +186,10 @@ ipcMain.handle("gryce:nv:caret", async (_e, line, col) => {
 
 ipcMain.handle("gryce:nv:mouse", async (_e, action, line, col, button, mod) => {
   try {
-    return { ok: true, generation: engineGeneration, ...(await bridge.mouse(String(action), Number(line), Number(col), {
+    const st = await bridge.mouse(String(action), Number(line), Number(col), {
       button: String(button || "left"), mod: String(mod || ""),
-    })) };
+    });
+    return { ok: true, generation: engineGeneration, ...st, gridCursor: gridCursor() };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -193,7 +213,8 @@ ipcMain.handle("gryce:nv:complete", async (_e, arg) => {
 
 ipcMain.handle("gryce:nv:exitTerm", async () => {
   try {
-    return { ok: true, generation: engineGeneration, ...(await bridge.exitTerminal()) };
+    const st = await bridge.exitTerminal();
+    return { ok: true, generation: engineGeneration, ...st, gridCursor: gridCursor() };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -242,7 +263,8 @@ ipcMain.handle("gryce:nv:open", async (_e, lines) => {
   try {
     await bridge.attach();
     await bridge.setLines(Array.isArray(lines) ? lines.map(String) : []);
-    return { ok: true, generation: engineGeneration, ...(await bridge.sync()) };
+    const st = await bridge.sync();
+    return { ok: true, generation: engineGeneration, ...st, gridCursor: gridCursor() };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
