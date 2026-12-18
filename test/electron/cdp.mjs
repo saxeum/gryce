@@ -107,7 +107,7 @@ export async function launch({ port = 9333 } = {}) {
     },
     // a key press as the app would see it: a real keydown on window. Named keys
     // need their virtual key codes or chromium drops the event.
-    async key(key, { ctrl = false, shift = false } = {}) {
+    async key(key, { ctrl = false, shift = false, alt = false } = {}) {
       const NAMED = {
         Backspace: { code: "Backspace", vk: 8 },
         Delete: { code: "Delete", vk: 46 },
@@ -135,7 +135,7 @@ export async function launch({ port = 9333 } = {}) {
         nativeVirtualKeyCode: vk,
         text,
         unmodifiedText: text,
-        modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0),
+        modifiers: (alt ? 1 : 0) | (ctrl ? 2 : 0) | (shift ? 8 : 0),
       });
       // Keys now go out to Neovim and the state comes back asynchronously, so
       // wait for the app's in-flight round-trip before the caller reads state.
@@ -171,11 +171,16 @@ export async function launch({ port = 9333 } = {}) {
       else await this.key(cmd); // named keys (e.g. ArrowLeft) go through too
     },
     // modifiers: 1 alt, 2 ctrl, 4 meta, 8 shift (Electron's bitmask)
-    async wheel(deltaY, { ctrl = false, shift = false, alt = false } = {}) {
+    async wheel(deltaY, { ctrl = false, shift = false, alt = false, x, y } = {}) {
+      if (x === undefined || y === undefined) {
+        const c = await this.eval("({ x: innerWidth / 2, y: innerHeight / 2 })");
+        x = c.x;
+        y = c.y;
+      }
       await send("Input.dispatchMouseEvent", {
         type: "mouseWheel",
-        x: 10,
-        y: 10,
+        x,
+        y,
         deltaX: 0,
         deltaY,
         modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0) | (alt ? 1 : 0),

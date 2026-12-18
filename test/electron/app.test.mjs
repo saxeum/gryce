@@ -16,6 +16,7 @@ import { readFileSync, existsSync } from "node:fs";
 // the app actually clamps to rather than a magic number that drifts from it
 import { LIMITS } from "../../src/renderer/view.js";
 import { sheetLines } from "../../src/renderer/sheet.js";
+import { screenToLonLat } from "../../src/renderer/surface.js";
 
 let b;
 // the app publishes gryceState synchronously on every input, so a plain read is
@@ -271,6 +272,25 @@ test("ctrl+wheel zooms the camera; the font is the one fixed size", async () => 
   assert.ok(after.view.camZoom > before.view.camZoom, "camera zoomed in");
   assert.equal(after.blocks[after.active].fontDeg, before.blocks[before.active].fontDeg, "font untouched");
   assert.ok(after.radiusPx > before.radiusPx, "the sheet grew on screen");
+});
+
+test("ctrl+wheel zooms about the pointer, not the view centre", async () => {
+  await reset();
+  await b.type("anchor");
+  await settle();
+  const s0 = await state();
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  const cx = css.w * 0.3, cy = css.h * 0.7; // well off-centre
+  const dpr = await b.eval("devicePixelRatio");
+  const world = screenToLonLat(cx * dpr, cy * dpr, s0.w, s0.h, s0.radiusPx, s0.view.lon0, s0.view.lat0, s0.view.curv);
+  assert.ok(world, "the pointer is over the sheet");
+  await b.wheel(-300, { ctrl: true, x: cx, y: cy });
+  await frame();
+  const after = await state();
+  assert.ok(after.view.camZoom > s0.view.camZoom, "zoomed in");
+  const at = await projectPoint(world.lon, world.lat);
+  assert.ok(Math.abs(at.x - cx) < 1 && Math.abs(at.y - cy) < 1,
+    `the point under the pointer stayed put (${at.x.toFixed(1)},${at.y.toFixed(1)} vs ${cx.toFixed(1)},${cy.toFixed(1)})`);
 });
 
 test("C-b +/- zoom the camera: the one way to change text size", async () => {
@@ -905,13 +925,17 @@ test("double click does not zoom out to fit a long block", async () => {
   // sheet framing are genuinely different zooms.
   await b.type("short ".repeat(30).trim());
   await settle();
-  for (let i = 0; i < 5; i++) await b.wheel(-300, { ctrl: true });
+  const start = await state();
+  // Zoom in on a point inside the sheet, so the anchored zoom keeps it in view.
+  const target = { lon: start.fieldAt.lon, lat: start.fieldAt.lat - 10 * start.metrics.lineH };
+  const zoomAt = await projectPoint(target.lon, target.lat);
+  for (let i = 0; i < 5; i++) await b.wheel(-300, { ctrl: true, x: zoomAt.x, y: zoomAt.y });
   await settle();
   const before = await state();
   assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed in, past the comfort zoom");
 
   // Double-click a point that is on the block's sheet.
-  const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat - 0.4 * before.metrics.lineH);
+  const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat - 10 * before.metrics.lineH);
   assert.ok(at.x > 0 && at.x < before.w && at.y > 0 && at.y < before.h, "the target is on screen");
   await b.dblclick(Math.round(at.x), Math.round(at.y));
   await settle();
@@ -1490,6 +1514,44 @@ test("alt+wheel scrolls the active sheet while the camera and other sheets stay 
   await b.wheel(-300, { alt: true });
   const back = await state();
   assert.ok(Math.abs(back.blocks[1].origin.lat - origin1.lat) < 1e-12, "scroll up restores it");
+});
+
+test("alt+arrows move focus from sheet to sheet", async () => {
+  await reset();
+  await b.type("one");
+  const s0 = await state();
+  const m = s0.metrics;
+  await b.key("ArrowRight", { alt: true });
+  await settle();
+  let s = await state();
+  assert.equal(s.blocks.length, 2, "an empty sheet to the right got a block");
+  assert.equal(s.active, 1, "and is focused");
+  assert.ok(near(s.blocks[1].origin.lon - s.blocks[0].origin.lon, s.sheet.cols * m.advance, 1e-9), "one sheet to the right");
+  assert.ok(near(s.blocks[1].origin.lat, s.blocks[0].origin.lat, 1e-9), "same row");
+  assert.equal(s.blocks[0].text, "one", "Neovim got no alt+arrow");
+  await b.type("two");
+  await b.key("ArrowLeft", { alt: true });
+  await settle();
+  s = await state();
+  assert.equal(s.active, 0, "alt+left focuses the left sheet's block");
+  assert.equal(s.blocks.length, 2, "nothing new created");
+  assert.equal(s.blocks[0].caret, 0, "caret at its (0,0)");
+  await b.key("ArrowRight", { alt: true });
+  await settle();
+  s = await state();
+  assert.equal(s.active, 1, "alt+right focuses the right sheet again");
+  assert.equal(s.blocks[1].caret, 0, "caret at its (0,0)");
+  await b.key("ArrowDown", { alt: true });
+  await settle();
+  s = await state();
+  assert.equal(s.blocks.length, 3, "alt+down creates the sheet below");
+  assert.equal(s.active, 2);
+  assert.ok(near(s.blocks[2].origin.lon, s.blocks[1].origin.lon, 1e-9), "same column");
+  assert.ok(near(s.blocks[1].origin.lat - s.blocks[2].origin.lat, s.sheet.lines * m.lineH, 1e-9), "one sheet down");
+  await b.key("ArrowUp", { alt: true });
+  await settle();
+  s = await state();
+  assert.equal(s.active, 1, "alt+up focuses the sheet above");
 });
 
 test("the prefix creates and deletes blocks without touching Neovim's text", async () => {

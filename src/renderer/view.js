@@ -11,7 +11,7 @@
 
 import { ORIGIN, FONT, FIELD_COLUMNS } from "./text.js";
 import { sheetLines, DEFAULT_LINE_RATIO } from "./sheet.js";
-import { arcX, angleDelta, CURV, stepCurv, clampCurv } from "./surface.js";
+import { arcX, angleDelta, screenToLonLat, CURV, stepCurv, clampCurv } from "./surface.js";
 
 export const LIMITS = {
   camMin: 0.3,
@@ -240,6 +240,20 @@ export function zoomDamp(camZoom) {
 // ctrl+wheel: camera zoom.
 export function zoomCamera(view, deltaY, damp = 1) {
   view.camZoom = clamp(view.camZoom * Math.exp(-deltaY * LIMITS.camPerDelta * damp), LIMITS.camMin, LIMITS.camMax);
+  return view;
+}
+
+// ctrl+wheel at a pointer: zoom while keeping the sheet point under the pointer
+// (device px px,py in a w x h frame) at the same screen position. If the
+// pointer is past the limb, fall back to the plain centre zoom.
+export function zoomCameraAt(view, deltaY, damp, { px, py, w, h }) {
+  const under = screenToLonLat(px, py, w, h, balloonRadiusPx(w, h, view), view.lon0, view.lat0, view.curv);
+  zoomCamera(view, deltaY, damp);
+  if (!under) return view;
+  const off = screenToLonLat(px, py, w, h, balloonRadiusPx(w, h, view), 0, 0, view.curv);
+  if (!off) return view; // pushed past the limb by zooming out
+  view.lon0 = under.lon - off.lon;
+  view.lat0 = clamp(under.lat - off.lat, -LIMITS.vLimit, LIMITS.vLimit);
   return view;
 }
 

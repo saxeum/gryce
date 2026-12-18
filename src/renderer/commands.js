@@ -98,7 +98,7 @@ export const HELP_POINTER = [
   { key: "ctrl+double-click", what: "frame nearest two active sheets wide (or active + blank), top-aligned" },
   { key: "ctrl+click", what: "activate the sheet, caret at its 0,0 (new sheet if empty)" },
   { key: "alt+drag", what: "move a block; it snaps to a sheet" },
-  { key: "ctrl+wheel", what: "zoom the camera" },
+  { key: "ctrl+wheel", what: "zoom the camera about the pointer" },
   { key: "alt+wheel", what: "scroll the active sheet vertically (camera fixed)" },
   { key: "shift+click/drag", what: "Neovim: set cursor / visual selection" },
   { key: "shift+double-click", what: "Neovim: select the word" },

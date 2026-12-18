@@ -24,7 +24,8 @@
  *   ctrl+s / ctrl+o save / open a document (JSON file)
  *   ctrl+c / ctrl+x / ctrl+v   copy / cut / paste via the system clipboard
  *   ctrl+arrows     rotate the balloon
- *   ctrl+wheel      camera zoom (the only text-size control)
+ *   ctrl+wheel      camera zoom about the pointer (the only text-size control)
+ *   alt+arrows      move focus to the adjacent sheet (creating one if empty)
  *   ctrl +/-        camera zoom (the keyboard twin of ctrl+wheel)
  *   ctrl+shift+p    show the clipboard wound around the north pole
  *   ctrl+shift+[ ]  scale that polar cap
@@ -328,7 +329,6 @@ export async function run(canvas, ui = {}) {
   // --- state ---------------------------------------------------------------
   let bufs = buffers.createBuffers(); // one text block to start (replaced on load)
   const cam = view.createView();
-  let framedTopLat = 0; // top latitude of the page-framed sheet (for zoom keep-top)
   let dirty = true;
   const bk = () => buffers.activeBlock(bufs); // the block being edited
   // Neovim's OWN command line ("/" or ":" typed in normal mode), streamed back
@@ -577,6 +577,16 @@ export async function run(canvas, ui = {}) {
     if (ctrl && e.key.toLowerCase() === "c") { e.preventDefault(); rec.route = "gryce:copy"; copyBlock(); return; }
     if (ctrl && e.key.toLowerCase() === "x") { e.preventDefault(); rec.route = "gryce:cut"; cutBlock(); return; }
     if (ctrl && e.key.toLowerCase() === "v") { e.preventDefault(); rec.route = "gryce:paste"; paste().then((did) => done(did)); return; }
+
+    // --- alt+arrows: sheet-to-sheet focus -------------------------------
+    // The keyboard twin of ctrl+click: move to the neighbouring sheet in that
+    // direction, focusing its block (or starting one on an empty sheet).
+    if (e.altKey && !ctrl && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      rec.route = "focus-sheet";
+      stepSheetFocus(e.key);
+      return;
+    }
 
     // --- everything else is Neovim's ----------------------------------------
     // Translate the DOM event to Neovim's notation and forward it; read the
@@ -932,18 +942,18 @@ export async function run(canvas, ui = {}) {
         return;
       }
       // Bare wheel scrolls the canvas (turns the balloon north/south);
-      // ctrl+wheel zooms the camera.
+      // ctrl+wheel zooms the camera about the pointer.
       if (ctrl) {
         journal(inputlog.wheelEvent(e, { route: "zoom" }));
-        view.zoomCamera(cam, e.deltaY, view.zoomDamp(cam.camZoom));
-        if (cam.pageFramed) {
-          // Keep the page's top edge pinned to the top while zooming.
-          const { w, h } = size();
-          const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
-          cam.lat0 = view.topSnapLat(framedTopLat, h, rPx);
-          cam.aimLat = cam.lat0;
-          cam.following = false;
-        }
+        const { w, h } = size();
+        view.zoomCameraAt(cam, e.deltaY, view.zoomDamp(cam.camZoom), {
+          px: e.offsetX * dpr,
+          py: e.offsetY * dpr,
+          w,
+          h,
+        });
+        cam.aimLon = cam.lon0;
+        cam.aimLat = cam.lat0;
       } else {
         journal(inputlog.wheelEvent(e, { route: "turn" }));
         view.releaseAim(view.turnBalloon(cam, e.deltaY));
@@ -1158,7 +1168,6 @@ export async function run(canvas, ui = {}) {
       sheets = 2;
     }
     const topLat = sheet.sheetOrigin(i, j, mm).lat;
-    framedTopLat = topLat;
     const { w, h } = size();
     const zoom = view.spreadZoom(w, h, cam.curv, sheets);
     cam.camZoom = zoom;
@@ -1223,12 +1232,11 @@ export async function run(canvas, ui = {}) {
     hud();
   });
 
-  // Activate the sheet under a world point: focus the block that owns it and put
-  // the caret at that sheet's (0,0). An empty sheet takes the old ctrl+click --
-  // a new block anchored to the sheet corner, framed at 80% width top-aligned.
-  function activateSheetAt(lon, lat) {
+  // Activate sheet (i, j): focus the block that owns it and put the caret at
+  // that sheet's (0,0). An empty sheet gets the old ctrl+click -- a new block
+  // anchored to the sheet corner, framed at 80% width top-aligned.
+  function activateSheet(i, j) {
     const m = metricsFor(bk());
-    const { i, j } = sheet.sheetIndex(lon, lat, m);
     const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
     const created = owner === null;
     if (created) {
@@ -1239,6 +1247,25 @@ export async function run(canvas, ui = {}) {
     focusActiveBlock(); // Neovim must follow the block and caret
     if (created) frameSheetTop(i, j, bk());
     return created;
+  }
+
+  // Activate the sheet under a world point.
+  function activateSheetAt(lon, lat) {
+    const m = metricsFor(bk());
+    const { i, j } = sheet.sheetIndex(lon, lat, m);
+    return activateSheet(i, j);
+  }
+
+  // Move focus one sheet in the arrow's direction from the caret's sheet.
+  function stepSheetFocus(key) {
+    const m = metricsFor(bk());
+    const at = activeCaretLonLat(bk(), m);
+    const { i, j } = sheet.sheetIndex(at.lon, at.lat, m);
+    const di = key === "ArrowLeft" ? -1 : key === "ArrowRight" ? 1 : 0;
+    const dj = key === "ArrowUp" ? -1 : key === "ArrowDown" ? 1 : 0;
+    const created = activateSheet(i + di, j + dj);
+    if (!created) settleView(false, true); // an existing sheet: an explicit re-frame
+    done(false);
   }
 
   // Hand a screen point to Neovim as a pointer event (always gated by shift):
@@ -1429,7 +1456,6 @@ export async function run(canvas, ui = {}) {
     const corners = sheet.sheetCorners(i, j, mm);
     const topLon = (corners[0][0] + corners[1][0]) / 2;
     const topLat = corners[0][1];
-    framedTopLat = topLat;
     const { w, h } = size();
     const zoom = view.pageZoom(w, h, cam.curv);
     cam.camZoom = zoom;

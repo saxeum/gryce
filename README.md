@@ -89,13 +89,17 @@ Neovim equivalent use other modifiers.
 | double-click | gryce | frame the clicked sheet: 80% width, top-aligned |
 | `ctrl`+double-click | gryce | frame the clicked sheet + nearest active sheet left/right (or a blank neighbour), two sheets wide, top-aligned; noop on a black cell |
 | `ctrl`+click | gryce | activate the sheet, caret at its (0,0) (new sheet if empty) |
-| `ctrl`+wheel | gryce | zoom the camera |
+| `alt`+arrows | gryce | move focus to the adjacent sheet (new sheet if empty) |
+| `ctrl`+wheel | gryce | zoom the camera about the pointer |
 | `alt`+wheel | gryce | scroll the active sheet vertically (camera and other sheets fixed) |
 | `alt`+drag | gryce | move the block under the pointer; snap to a sheet on release |
 | **`shift`+click** | **Neovim** | set Neovim's cursor to that cell |
 | **`shift`+drag** | **Neovim** | visual selection |
 | **`shift`+double-click** | **Neovim** | select the word |
 | **`shift`+wheel** | **Neovim** | scroll the buffer |
+
+Keyboard: `alt`+arrow keys move focus to the adjacent sheet (the keyboard twin
+of `ctrl`+click), creating a block if the sheet is empty.
 
 ### Files
 

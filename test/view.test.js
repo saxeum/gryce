@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import * as v from "../src/renderer/view.js";
 import { FONT, FIELD_COLUMNS } from "../src/renderer/text.js";
 import { sheetLines, DEFAULT_LINE_RATIO } from "../src/renderer/sheet.js";
-import { arcX } from "../src/renderer/surface.js";
+import { arcX, screenToLonLat } from "../src/renderer/surface.js";
 
 test("defaults look at the text origin, grid on, and open zoomed to match the default font", () => {
   const c = v.createView();
@@ -47,6 +47,21 @@ test("camera zoom changes camZoom, and there is no font on the camera either", (
   v.zoomCamera(c, -500);
   assert.ok(c.camZoom > 1, "zoomed in");
   assert.ok(!("ratio" in c), "one font size for the surface, not on the camera");
+});
+
+test("ctrl+wheel zoom keeps the sheet point under the pointer fixed", () => {
+  const c = v.createView();
+  const w = 800, h = 600, px = 610, py = 430; // off-centre
+  const worldAt = () => screenToLonLat(px, py, w, h, v.balloonRadiusPx(w, h, c), c.lon0, c.lat0, c.curv);
+  const before = worldAt();
+  const lon0 = c.lon0, lat0 = c.lat0;
+  v.zoomCameraAt(c, -300, 1, { px, py, w, h });
+  const after = worldAt();
+  assert.ok(after, "the point is still on the visible face");
+  assert.ok(Math.abs(after.lon - before.lon) < 1e-9, "same longitude under the pointer");
+  assert.ok(Math.abs(after.lat - before.lat) < 1e-9, "same latitude under the pointer");
+  assert.ok(c.camZoom > v.createView().camZoom, "and it zoomed in");
+  assert.ok(c.lon0 !== lon0 && c.lat0 !== lat0, "the camera centre moved to compensate");
 });
 
 test("camera zoom is clamped at both ends", () => {
