@@ -51,6 +51,15 @@ export async function launch({ port = 9333 } = {}) {
       returnByValue: true,
     });
 
+  // The test window is never the focused/foreground window, so Chromium
+  // throttles requestAnimationFrame to ~1 frame/second and defers the compositor
+  // ack for an Input event until it next presents -- a wheel can hang for
+  // seconds. The runner's --disable-backgrounding-* flags do not cover focus;
+  // Emulation.setFocusEmulationEnabled makes the page report focus, which
+  // restores a live frame loop (measured 2 frames/1.5s -> 91, wheel 17.8s ->
+  // 47ms). Idempotent, safe to call on every attach.
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+
   const cdp = {
     on,
     send,
