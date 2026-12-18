@@ -261,7 +261,9 @@ npm run test:all
 ```
 
 The unit tests need only Node (and `nvim` for the bridge suite, skipped cleanly
-if absent). The integration suite drives the real Electron app over the
+if absent). `nvim-lib` (the msgpack-RPC client) is pinned to commit `059ff66` as
+an immutable HTTPS tarball and owns its own protocol/lifecycle tests;
+`test/nvim.test.js` keeps only the bridge behaviour gryce layers on top of it. The integration suite drives the real Electron app over the
 DevTools protocol using only Node built-ins (no puppeteer/playwright), via
 `test/electron/cdp.mjs`. `test/electron/runner.mjs` launches the app with
 `GRYCE_ROOT` pointed at a scratch temp dir, so tests read and write real files

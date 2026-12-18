@@ -1,7 +1,7 @@
 /* Tests for the embedded Neovim bridge (src/main/bridge.js), driving a REAL
- * `nvim --embed --headless`. Pure nvim-lib protocol/lifecycle coverage lives in
- * nvim-lib; these are the bridge behaviours gryce depends on. Skipped cleanly if
- * nvim is absent.
+ * `nvim --embed --headless`. nvim-lib (pinned to commit 059ff66) owns its own
+ * framing, dispatch and lifecycle tests; these are the bridge behaviours gryce
+ * layers on top. Skipped cleanly if nvim is absent.
  *
  * Run: npm test   (part of the default suite)
  */
@@ -125,31 +125,6 @@ suite("a prefix key (operator-pending) does not wedge the bridge", async () => {
   const s = await br.sync();
   assert.equal(s.text, "abcdef", "the text is intact after the chord");
   await c.close();
-});
-
-test("a spawn that never becomes a process does not crash, and is reported", async () => {
-  // Before this, a missing/unrunnable nvim emitted 'error' with no listener:
-  // Node rethrows it and takes the whole main process down, and every onExit
-  // callback (the logger, the auto-restart) is skipped. Assert the client
-  // instead settles once, reports the error, and rejects pending requests.
-  const c = createClient({ nvim: "/nonexistent/nvim-gryce-test", cwd: process.cwd() });
-  const exits = [];
-  c.onExit((info) => exits.push(info));
-  await assert.rejects(c.request("nvim_get_api_info"), /failed to start/, "pending request rejects");
-  // onExit fires on the next tick (the spawn error is async)
-  await new Promise((r) => setTimeout(r, 100));
-  assert.equal(exits.length, 1, "onExit fired exactly once");
-  assert.equal(exits[0].error?.code, "ENOENT", "the error is carried in the exit info");
-  assert.equal(c.exited, true, "the client reports itself exited");
-});
-
-suite("close() reaps the nvim process", async () => {
-  const tmp = createClient();
-  const pid = tmp.pid;
-  await tmp.close();
-  let alive = true;
-  try { process.kill(pid, 0); } catch { alive = false; }
-  assert.equal(alive, false, `pid ${pid} reaped`);
 });
 
 // --- the path and completion seam (added with file IO through Neovim) --------
