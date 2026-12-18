@@ -25,8 +25,6 @@ test("each command key maps to a command name", () => {
   assert.equal(c.commandFor(ev("-")), "zoomOut");
   assert.equal(c.commandFor(ev("g")), "toggleGrid");
   assert.equal(c.commandFor(ev("v")), "toggleSheets");
-  assert.equal(c.commandFor(ev("]")), "capGrow");
-  assert.equal(c.commandFor(ev("[")), "capShrink");
   assert.equal(c.commandFor(ev(":")), null, "Neovim owns ':', so it is not a gryce command");
   assert.equal(c.commandFor(ev("?")), "help");
   assert.equal(c.commandFor(ev("q")), "quit");

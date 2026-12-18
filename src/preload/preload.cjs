@@ -33,6 +33,9 @@ contextBridge.exposeInMainWorld("gryceLog", {
  */
 contextBridge.exposeInMainWorld("gryceNvim", {
   input: (keys) => ipcRenderer.invoke("gryce:nv:input", String(keys)),
+  // a bracketed paste from the DOM `paste` event; Neovim's nvim_paste owns the
+  // multiline/CRLF/mode handling, so gryce passes the raw clipboard text
+  paste: (text) => ipcRenderer.invoke("gryce:nv:paste", String(text ?? "")),
   sync: () => ipcRenderer.invoke("gryce:nv:sync"),
   caret: (line, col) => ipcRenderer.invoke("gryce:nv:caret", Number(line), Number(col)),
   open: (lines) => ipcRenderer.invoke("gryce:nv:open", lines),

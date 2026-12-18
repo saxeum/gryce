@@ -88,6 +88,16 @@ ipcMain.handle("gryce:nv:input", async (_e, keys) => {
   }
 });
 
+// A bracketed paste from the DOM `paste` event: hand the text to Neovim's
+// nvim_paste and read the resulting state back, so the caller sees the insert.
+ipcMain.handle("gryce:nv:paste", async (_e, text) => {
+  try {
+    return { ok: true, generation: engineGeneration, ...(await bridge.paste(String(text ?? ""))) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
 ipcMain.handle("gryce:nv:sync", async () => {
   try {
     return { ok: true, generation: engineGeneration, ...(await bridge.sync()) };

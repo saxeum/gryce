@@ -80,28 +80,6 @@ export async function launch({ port = 9333 } = {}) {
       if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.text);
       return r.result?.result?.value;
     },
-    // Replace navigator.clipboard with a controllable in-page store, so the
-    // copy/paste code paths can be driven without the OS clipboard. The app
-    // calls the same API either way; only the backing store differs.
-    async stubClipboard(initial = "") {
-      await send("Runtime.evaluate", {
-        expression: `(() => {
-          const store = { value: ${JSON.stringify(initial)} };
-          Object.defineProperty(navigator, "clipboard", {
-            configurable: true,
-            value: {
-              writeText: (t) => { store.value = String(t); return Promise.resolve(); },
-              readText: () => Promise.resolve(store.value),
-            },
-          });
-          window.__clipboard = store;
-        })()`,
-      });
-    },
-    // what the stubbed clipboard currently holds
-    clipboardText() {
-      return this.eval("window.__clipboard ? window.__clipboard.value : null");
-    },
     async setViewport(width, height, dpr = 1) {
       await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: dpr, mobile: false });
     },
@@ -155,6 +133,28 @@ export async function launch({ port = 9333 } = {}) {
           }
           await Promise.resolve(globalThis.gryceIdle);
         })()`,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+    },
+    // A bracketed paste, as the browser delivers it: dispatch a real `paste`
+    // event carrying the text. gryce forwards it to Neovim's nvim_paste, so the
+    // engine owns multiline/CRLF/mode handling (phedit does the same).
+    async paste(text) {
+      await send("Runtime.evaluate", {
+        expression: `(() => {
+          const data = new DataTransfer();
+          data.setData("text/plain", ${JSON.stringify(String(text))});
+          window.dispatchEvent(new ClipboardEvent("paste", {
+            clipboardData: data, bubbles: true, cancelable: true,
+          }));
+          return true;
+        })()`,
+        returnByValue: true,
+      });
+      // wait out the round-trip the paste event kicks off, like key()
+      await send("Runtime.evaluate", {
+        expression: "Promise.resolve(globalThis.gryceIdle)",
         awaitPromise: true,
         returnByValue: true,
       });

@@ -17,9 +17,8 @@ The split is deliberately narrow:
   `C-b` through to Neovim;
 - while the prefix is armed, the next key is looked up in the command table
   (`src/renderer/commands.js`) and never reaches Neovim;
-- a small set of documented direct chords with no Neovim equivalent (clipboard
-  `Ctrl-c/x/v`, `Alt`+arrows focus, meta-wheel camera gestures) is handled by
-  gryce;
+- a small set of documented direct chords with no Neovim equivalent (`Alt`+arrows
+  focus, meta-wheel camera gestures) is handled by gryce;
 - everything else — including `Esc`, `Tab`, arrows, `Ctrl-w`, `Ctrl-r`,
   printable keys and `:` — is Neovim's.
 
@@ -38,7 +37,6 @@ The split is deliberately narrow:
 | `g` | toggle the graticule |
 | `v` | toggle the sheet grid (page lattice) |
 | `,` / `.` | sheet curvature flatter / rounder |
-| `[` / `]` | clipboard polar cap smaller / larger |
 | `?` / `h` | the cheat sheet (stays up until the next key) |
 | `t` | leave Terminal-JOB mode |
 | `C-b` | send a literal `C-b` to Neovim |
@@ -51,9 +49,11 @@ not a mode, and the next key both dismisses it and acts.
 ## 3. Keys that are not Neovim's
 
 - **`Esc` is Neovim's**, always. Taking back an empty block is `C-b d`.
-- **Clipboard**: `Ctrl-c` / `Ctrl-x` / `Ctrl-v` copy / cut / paste the active
-  block through the system clipboard until Neovim's registers are wired to the
-  OS clipboard.
+- **Clipboard is Neovim's.** `Ctrl-c` / `Ctrl-x` / `Ctrl-v` are not intercepted:
+  they are Neovim's `<C-c>` (interrupt), `<C-x>` (decrement) and `<C-v>`
+  (blockwise-visual). Copy/cut are Neovim's registers; paste arrives as the
+  browser's `paste` event and is handed to `nvim_paste`, so multiline text, CRLF
+  and the mode are the engine's business (not a gryce clipboard).
 - **`Alt`+arrows** move focus to the adjacent sheet (the keyboard twin of
   `Ctrl`+click), creating a block if the sheet is empty.
 - **Zoom** is the camera zoom, not a per-block font step (there is one font).

@@ -53,8 +53,6 @@ export const COMMANDS = {
   // 1 = a unit cylinder, like a curved monitor)
   ",": "curveFlatter",
   ".": "curveRounder",
-  "]": "capGrow",
-  "[": "capShrink",
   // the camera by keyboard: rotate the balloon (the pointer is the primary way,
   // but a key step is handy and keeps the camera testable without a drag)
   ArrowLeft: "camLeft",
@@ -83,7 +81,6 @@ export const HELP_ROWS = [
   { key: "g", what: "toggle the graticule" },
   { key: "v", what: "toggle the sheet grid (page lattice)" },
   { key: ", / .", what: "sheet flatter / rounder" },
-  { key: "[ / ]", what: "polar cap smaller / larger" },
   { key: "arrows", what: "nudge the camera (the pointer is the primary way)" },
   { key: "? / h", what: "this helper" },
   { key: "C-b", what: "send a literal C-b to Neovim" },

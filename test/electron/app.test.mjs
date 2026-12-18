@@ -40,11 +40,6 @@ before(async () => {
   b = await launch({ port: Number(process.env.GRYCE_CDP_PORT || 9333) });
   await b.ready(); // gryceState and the keydown listener are both live
   await frame();
-  // Drive copy/paste against a controllable stand-in, so the tests do not
-  // touch the OS clipboard. The app calls navigator.clipboard the same either
-  // way; only the store behind it differs.
-  await b.stubClipboard();
-  await frame();
 });
 after(async () => await b?.close());
 
@@ -1185,34 +1180,50 @@ test("normal mode: x deletes the character under the caret", async () => {
   assert.equal((await state()).text, "bc");
 });
 
-// --- clipboard ------------------------------------------------------------
+// --- clipboard is Neovim's ------------------------------------------------
 
-test("ctrl+c copies the block, and ctrl+v inserts it at the caret", async () => {
+test("ctrl+c/x/v reach Neovim: nothing is intercepted by gryce", async () => {
   await reset();
-  await b.type("clip me");
+  await b.type("12");
   await b.key("Escape");
-  await b.key("c", { ctrl: true }); // gryce's copy (Neovim registers are M6)
-  await b.eval("Promise.resolve()");
-  assert.equal(await b.clipboardText(), "clip me", "ctrl+c put the block on the clipboard");
-  // paste into a fresh block, so we can tell the two apart
-  await b.key("i"); // back to insert
-  await newBlockOnEmptySheet();
+  // <C-x> decrements the number under the cursor -- a stock Neovim behaviour,
+  // and proof the chord reached the engine rather than a gryce clipboard.
+  await b.key("0");
+  await b.key("x", { ctrl: true });
+  assert.equal((await state()).text, "11", "<C-x> decremented through Neovim");
+  // <C-c> leaves insert mode (Neovim's interrupt), not a copy.
+  await b.key("i");
+  assert.equal((await state()).mode, "insert");
+  await b.key("c", { ctrl: true });
+  assert.equal((await state()).mode, "normal", "<C-c> left insert mode, as Neovim does");
+  // <C-v> starts blockwise-visual mode -- Neovim's, not a paste.
   await b.key("v", { ctrl: true });
-  await settle();
-  const s = await state();
-  assert.equal(s.blocks[1].text, "clip me", "the clipboard text landed in the new block");
+  const m = await state();
+  assert.ok(m.nvimMode === "\x16" || m.nvimMode.startsWith("\x16"), `<C-v> is blockwise-visual (${JSON.stringify(m.nvimMode)})`);
+  const log = await b.eval("gryceInputLog()");
+  assert.match(log, /key.*route=nvim/, "the chords are logged as Neovim's");
+  assert.ok(!/route=gryce:(copy|cut|paste)/.test(log), "no gryce clipboard route remains");
 });
 
-test("paste goes in at the caret, not at the end", async () => {
+test("a paste event goes in at the caret through Neovim (multiline, mode-aware)", async () => {
   await reset();
   await b.type("XY");
   await b.key("Escape");
-  await b.key("0"); // to the start
-  await b.key("l"); // one to the right
-  await b.eval("window.__clipboard.value = 'MM'");
-  await b.key("i");
-  await b.key("v", { ctrl: true });
+  await b.key("0");
+  await b.key("l"); // caret between X and Y
+  await b.key("i"); // insert mode: nvim_paste inserts at the caret
+  await b.paste("MM");
   assert.equal((await state()).text, "XMMY", "pasted between X and Y");
+  // multiline text: Neovim's bracketed paste splits the lines itself
+  await b.key("Escape");
+  await b.key("g");
+  await b.key("g");
+  await b.key("d");
+  await b.key("d"); // clear the line
+  await b.key("i");
+  await b.paste("one\r\ntwo");
+  const lines = (await state()).text.split("\n");
+  assert.deepEqual(lines, ["one", "two"], "CRLF paste became two lines via nvim_paste");
 });
 
 // --- save / load ----------------------------------------------------------

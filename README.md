@@ -74,7 +74,6 @@ key. Pressing `Ctrl-b` twice sends a literal `Ctrl-b` to Neovim.
 | `g` | toggle the graticule |
 | `v` | toggle the sheet grid (page lattice) |
 | `,` / `.` | sheet curvature flatter / rounder |
-| `[` / `]` | clipboard polar cap smaller / larger |
 | `ctrl+b` | send a literal `Ctrl-b` to Neovim |
 | `?` / `h` | the cheat sheet (stays up until the next key) |
 | `t` | leave Terminal-JOB mode for a `:terminal` |
@@ -82,16 +81,17 @@ key. Pressing `Ctrl-b` twice sends a literal `Ctrl-b` to Neovim.
 
 Direct (unprefixed) chords:
 
-- `Ctrl-c` / `Ctrl-x` / `Ctrl-v` copy / cut / paste the active block through the
-  system clipboard.
+- `Ctrl-c` / `Ctrl-x` / `Ctrl-v` are Neovim's own (`<C-c>` interrupt, `<C-x>`
+  decrement, `<C-v>` blockwise-visual); gryce does not intercept them. Copy and
+  cut are Neovim's registers (`y`/`d`, or `"+y` for the OS clipboard); **paste is
+  a browser event**: the DOM `paste` reaches Neovim's `nvim_paste`, so multiline
+  text, CRLF and the current mode are Neovim's business.
 - `Alt`+arrow keys move focus to the adjacent sheet (the keyboard twin of
   `Ctrl`+click), creating a block if the sheet is empty.
 - `Ctrl`+wheel (or `Ctrl-b +` / `-`) zooms the camera; wheel over a pointer
   keeps the sheet point under the cursor fixed.
 - `Alt`+wheel scrolls only the active sheet vertically while the camera and
   other sheets stay fixed.
-- `Ctrl`+`Shift` clipboard cap is shown/scaled by the prefix `[` / `]` commands
-  after a copy/yank.
 
 ### The pointer
 
@@ -237,7 +237,6 @@ src/
               gridcolour.js  Neovim hl id -> rgba. Pure.
               messageline.js message grid (cmdline/messages/:echo) -> coloured runs. Pure.
               serialize.js   save/load format: block set <-> plain object. Pure.
-              polarClip.js   clipboard laid out around the north pole. Pure.
               commands.js    prefix chord and command table. Pure.
               nvimkeys.js    DOM key -> Neovim key notation. Pure.
               inputlog.js    per-session input record. Pure.
