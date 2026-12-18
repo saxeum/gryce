@@ -1228,6 +1228,11 @@ export async function run(canvas, ui = {}) {
     cam.camZoom = zoom;
     const rPx = view.BASE_FRACTION * Math.min(w, h) * zoom;
     view.snapAim(cam, topLon, view.topSnapLat(topLat, h, rPx));
+    // Like a hand-placed camera: typing must not re-aim it back onto the sheet's
+    // top edge in the middle of the frame (that is what settleView does for the
+    // normal follow). An explicit re-frame (C-b =, double-click, block switch)
+    // still clears this.
+    cam.manual = true;
     dirty = true;
   }
 

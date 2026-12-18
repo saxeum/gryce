@@ -1267,6 +1267,12 @@ test("C-b c creates a sheet only on an empty cell", async () => {
   const framed = await sheetFrame(1);
   assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, `new sheet is ~80% of viewport width (${framed.width.toFixed(1)} vs ${(0.8 * framed.vw).toFixed(1)})`);
   assert.ok(Math.abs(framed.top) < 2, `top edge snapped to the viewport top (${framed.top.toFixed(1)})`);
+  // Typing must not re-aim the camera and shove the page halfway down.
+  if ((await state()).mode !== "insert") await b.key("i");
+  await b.type("hello");
+  const typed = await sheetFrame(1);
+  assert.ok(Math.abs(typed.top) < 2, `typing keeps the sheet snapped to the top (${typed.top.toFixed(1)})`);
+  assert.ok(Math.abs(typed.width - 0.8 * typed.vw) < 2, "and keeps the 80% width framing");
 });
 
 test("bare drag selects in Neovim instead of rotating the balloon", async () => {
