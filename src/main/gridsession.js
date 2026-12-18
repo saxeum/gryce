@@ -61,13 +61,13 @@ export function createGridSession(client) {
 
   async function attach() {
     if (attached) return { ok: true, already: true };
-    await client.request("nvim_ui_attach", 80, 24, {
+    await client.request("nvim_ui_attach", [80, 24, {
       ext_linegrid: true,
       ext_multigrid: true,
       rgb: true,
-    });
+    }]);
     for (const [name, value] of CHROME_OFF) {
-      await client.request("nvim_set_option_value", name, value, {});
+      await client.request("nvim_set_option_value", [name, value, {}]);
     }
     attached = true;
     return { ok: true };
@@ -84,7 +84,7 @@ export function createGridSession(client) {
     if (id === null) return { cols, rows, noGrid: true }; // window not announced yet
     activeGrid = id;
     if (!lastFit || lastFit.cols !== cols || lastFit.rows !== rows || lastFit.id !== id) {
-      await client.request("nvim_ui_try_resize_grid", id, cols, rows);
+      await client.request("nvim_ui_try_resize_grid", [id, cols, rows]);
       lastFit = { id, cols, rows };
     }
     return { cols, rows };
