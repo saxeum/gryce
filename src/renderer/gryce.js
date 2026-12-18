@@ -1567,7 +1567,9 @@ export async function run(canvas, ui = {}) {
   function drawCmdline() {
     if (!cmdEl) return;
     const cmdlineOpen = String((grid && grid.mode) || "").startsWith("cmdline");
-    const msg = grid ? messageLine(grid.message, { cmdlineOpen }) : { lines: [], caret: null };
+    // Keep typed trailing spaces on the command line: prompt + line length.
+    const keepCols = nvimCmdline.open ? 1 + nvimCmdline.line.length : 0;
+    const msg = grid ? messageLine(grid.message, { cmdlineOpen, keepCols }) : { lines: [], caret: null };
     const show = msg.lines.length > 0 || nvimCmdline.open;
     if (show) cmdEl.dataset.show = "";
     else delete cmdEl.dataset.show;

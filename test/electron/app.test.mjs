@@ -1374,6 +1374,22 @@ test("Neovim's ':' line is shown along the bottom, and streams what you type", a
   assert.ok(!(await b.eval('document.querySelector("#cmdline").hasAttribute("data-show")')), "the line hides");
 });
 
+test("a typed space echoes and advances the caret on Neovim's command line", async () => {
+  await reset();
+  await b.key("Escape");
+  await frame();
+  await b.key(":");
+  await b.type("e ");
+  await frame();
+  const s = await state();
+  assert.equal(s.cmdline.nvim.line, "e ", "the space reached Neovim's command line");
+  const shown = await b.eval('document.querySelector("#cmdline").textContent');
+  // prompt ':' + 'e' + the typed space + the caret block
+  assert.ok(shown.startsWith(":e  "), `typed space is shown before the caret (${JSON.stringify(shown)})`);
+  await b.key("Escape");
+  await frame();
+});
+
 test("Neovim's '/' search line shows too, and the caret tracks the position", async () => {
   await reset();
   await b.key("Escape");

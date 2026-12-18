@@ -43,10 +43,13 @@ export function cellColour(cell, defaults = {}, fallback = MSG_FG) {
 // Split a message row into runs of equal colour, so the DOM layer makes one span
 // per run rather than one per cell. Runs carry plain text and an rgba. Trailing
 // blanks are dropped (the grid is padded to its width).
-export function textRuns(row, defaults = {}, fallback = MSG_FG) {
-  const cells = (row || []).filter(Boolean);
+export function textRuns(row, defaults = {}, fallback = MSG_FG, keepCols = 0) {
+  const raw = row || [];
+  const cells = raw.map((c) => c || { ch: " ", hl: 0 });
   let end = cells.length;
-  while (end > 0 && (cells[end - 1].ch === " " || cells[end - 1].ch === "")) end--;
+  // Trim the grid's padding blanks, but keep at least `keepCols` columns: on an
+  // open command line, typed trailing spaces are content, not padding.
+  while (end > keepCols && (cells[end - 1].ch === " " || cells[end - 1].ch === "")) end--;
   const runs = [];
   for (let i = 0; i < end; i++) {
     const cell = cells[i];
@@ -71,16 +74,18 @@ const sameColour = (a, b) => a && b && a[0] === b[0] && a[1] === b[1] && a[2] ==
 // only when the caller says the cmdline is open. Each row keeps its own run
 // colours, which is how an error (Neovim sends it with its ErrorMsg highlight)
 // stays coloured and a plain message does not.
-export function messageLine(message, { cmdlineOpen = false } = {}) {
+export function messageLine(message, { cmdlineOpen = false, keepCols = 0 } = {}) {
   if (!message) return { lines: [], caret: null };
   const defaults = message.defaults || {};
   const rows = messageRows(message);
   if (!rows.length) return { lines: [], caret: null };
-  const lines = rows.map(({ row }) => ({ runs: textRuns(row, defaults, MSG_FG) }));
   const c = message.cursor;
   const caret =
     cmdlineOpen && c && Number.isFinite(c.col)
       ? { line: Math.max(0, c.row ?? 0), col: c.col }
       : null;
+  const lines = rows.map(({ row, index }) => ({
+    runs: textRuns(row, defaults, MSG_FG, caret && index === caret.line ? keepCols : 0),
+  }));
   return { lines, caret };
 }
