@@ -30,7 +30,7 @@
  * bridge is the *model*. G3 draws the active block from the grid; a test asserts
  * the two agree on the text.
  */
-import { createGridSet, fitGrid } from "./grid.js";
+import { createGridSet, fitGrid, MAX_ROWS } from "./grid.js";
 
 // The options that must be off for the grid to be the buffer: a statusline and
 // ruler would paint into rows we treat as data. `wrap=false` is the load-bearing
@@ -123,7 +123,17 @@ export function createGridSession(client) {
     // view state, not a size), so reset it here, on every fit -- cheap, and the
     // only place the grid is re-read. `fitGrid`'s extra column is what keeps it
     // from scrolling straight back on the next redraw.
-    await client.request("nvim_command", ["noautocmd call winrestview({'leftcol': 0})"]);
+    //
+    // The same race exists vertically: pressing Enter grows the line count while
+    // Neovim handles the key against the previous, shorter grid, so the cursor
+    // lands outside and Neovim scrolls (`topline`), hiding the first line once
+    // the grid has grown. When the grid holds the whole buffer (<= MAX_ROWS),
+    // reset topline to 1 too; for taller buffers the window scroll is real and
+    // must stay.
+    const view = lines.length <= MAX_ROWS
+      ? "{'leftcol': 0, 'topline': 1}"
+      : "{'leftcol': 0}";
+    await client.request("nvim_command", [`noautocmd call winrestview(${view})`]);
     return { cols, rows };
   }
 

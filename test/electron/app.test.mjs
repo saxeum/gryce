@@ -1267,12 +1267,21 @@ test("C-b c creates a sheet only on an empty cell", async () => {
   const framed = await sheetFrame(1);
   assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, `new sheet is ~80% of viewport width (${framed.width.toFixed(1)} vs ${(0.8 * framed.vw).toFixed(1)})`);
   assert.ok(Math.abs(framed.top) < 2, `top edge snapped to the viewport top (${framed.top.toFixed(1)})`);
-  // Typing must not re-aim the camera and shove the page halfway down.
+  // Typing must not re-aim the camera and shove the page halfway down; Enter
+  // another line while still in view must not scroll it either.
   if ((await state()).mode !== "insert") await b.key("i");
-  await b.type("hello");
+  const beforeLat = (await state()).view.lat0;
+  await b.type("first sentence");
+  await b.key("Enter");
+  await b.type("second line");
   const typed = await sheetFrame(1);
   assert.ok(Math.abs(typed.top) < 2, `typing keeps the sheet snapped to the top (${typed.top.toFixed(1)})`);
   assert.ok(Math.abs(typed.width - 0.8 * typed.vw) < 2, "and keeps the 80% width framing");
+  const after = await state();
+  assert.ok(Math.abs(after.view.lat0 - beforeLat) < 1e-9, "Entering a line in view does not scroll the camera");
+  assert.equal(after.view.pageFramed, true, "still page-framed");
+  const caretY = after.h / 2 - (after.caretAt.lat - after.view.lat0) * after.radiusPx;
+  assert.ok(caretY >= 0 && caretY <= after.h, `caret stays inside the viewport (y=${caretY.toFixed(1)})`);
 });
 
 test("bare drag selects in Neovim instead of rotating the balloon", async () => {

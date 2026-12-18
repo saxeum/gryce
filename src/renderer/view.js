@@ -115,6 +115,10 @@ export function createView() {
     aimLon: START_LON,
     aimLat: ORIGIN.lat,
     following: false,
+    // A newly created sheet was framed at its top edge: typing keeps the camera
+    // still until the caret reaches the bottom (or top) of the viewport, then
+    // scrolls just enough to keep it in view.
+    pageFramed: false,
     // A hand has taken the camera: a manual rotation, drag or wheel stopped the
     // automatic follow (releaseAim), and it stays stopped -- typing does NOT
     // drag the view back to the field. Only an explicit re-frame (a double
@@ -147,6 +151,7 @@ export function snapAim(view, lon, lat) {
   view.lat0 = la;
   view.following = false;
   view.manual = false; // an explicit re-frame hands the camera back to the follow
+  view.pageFramed = false;
   return view;
 }
 
@@ -157,7 +162,27 @@ export function releaseAim(view) {
   view.aimLat = view.lat0;
   view.following = false;
   view.manual = true;
+  view.pageFramed = false;
   return view;
+}
+
+// Keep the caret in view vertically without recentring: if the caret's screen y
+// is inside [topMargin, h - bottomMargin], leave the camera alone (typing does
+// not scroll). Otherwise pan just enough to put it on that boundary. Pure, so
+// the page-framing follow rule is unit-testable.
+export function followCaretLat(view, caretLat, h, radiusPx, { topMargin = 0, bottomMargin = 0 } = {}) {
+  if (!(radiusPx > 0)) return false;
+  const y = h / 2 - (caretLat - view.lat0) * radiusPx;
+  let target = null;
+  if (y > h - bottomMargin) target = caretLat + (h / 2 - bottomMargin) / radiusPx;
+  else if (y < topMargin) target = caretLat - (h / 2 - topMargin) / radiusPx;
+  if (target === null) return false;
+  const lat = clamp(target, -LIMITS.vLimit, LIMITS.vLimit);
+  if (Math.abs(lat - view.lat0) < 1e-9) return false;
+  view.lat0 = lat;
+  view.aimLat = lat;
+  view.following = false;
+  return true;
 }
 
 // One step of the ease, `dt` seconds after the last. Returns true while it is

@@ -1203,10 +1203,18 @@ export async function run(canvas, ui = {}) {
   // An *explicit* re-frame (a load, a block switch, a click, a double click,
   // C-b =) passes force=true: it clears `manual` and takes over again.
   function settleView(now = false, force = false) {
-    if (cam.manual && !force) return;
-    cam.manual = false;
     const b = bk();
     const a = text.fieldAim(b.text, b.caret, m(), b.origin);
+    if (cam.pageFramed && !force) {
+      const { w, h } = size();
+      const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
+      view.followCaretLat(cam, a.lat, h, rPx, { bottomMargin: m().lineH * rPx });
+      dirty = true;
+      return;
+    }
+    if (cam.manual && !force) return;
+    cam.manual = false;
+    cam.pageFramed = false;
     (now ? view.snapAim : view.aimAt)(cam, a.lon, a.lat);
   }
 
@@ -1228,11 +1236,10 @@ export async function run(canvas, ui = {}) {
     cam.camZoom = zoom;
     const rPx = view.BASE_FRACTION * Math.min(w, h) * zoom;
     view.snapAim(cam, topLon, view.topSnapLat(topLat, h, rPx));
-    // Like a hand-placed camera: typing must not re-aim it back onto the sheet's
-    // top edge in the middle of the frame (that is what settleView does for the
-    // normal follow). An explicit re-frame (C-b =, double-click, block switch)
-    // still clears this.
-    cam.manual = true;
+    // Page-framed: typing keeps the top edge pinned here until the caret reaches
+    // the viewport bottom (or top), instead of recentring the line on every key.
+    // An explicit re-frame (C-b =, double-click, block switch) clears this.
+    cam.pageFramed = true;
     dirty = true;
   }
 

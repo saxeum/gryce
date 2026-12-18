@@ -290,6 +290,32 @@ test("topSnapLat puts the sheet's top edge at the top of the viewport", () => {
   assert.ok(Math.abs(y) < 1e-9, `top edge y=${y}`);
 });
 
+test("followCaretLat leaves the camera alone while the caret is inside the viewport", () => {
+  const h = 700, r = 800, topLat = 0.35, lineH = 0.013;
+  const cam = v.createView();
+  cam.lat0 = v.topSnapLat(topLat, h, r);
+  const lat0 = cam.lat0;
+  assert.equal(v.followCaretLat(cam, topLat, h, r, { bottomMargin: lineH * r }), false, "top line is inside");
+  assert.equal(cam.lat0, lat0, "camera did not move");
+  assert.equal(v.followCaretLat(cam, topLat - 20 * lineH, h, r, { bottomMargin: lineH * r }), false, "mid-page is inside");
+  assert.equal(cam.lat0, lat0, "camera still did not move");
+});
+
+test("followCaretLat scrolls just enough at the bottom, and back up at the top", () => {
+  const h = 700, r = 800, topLat = 0.35, lineH = 0.013;
+  const cam = v.createView();
+  cam.lat0 = v.topSnapLat(topLat, h, r);
+  const bottomLat = topLat - 80 * lineH;
+  assert.equal(v.followCaretLat(cam, bottomLat, h, r, { bottomMargin: lineH * r }), true, "caret past the bottom scrolls");
+  const y = h / 2 - (bottomLat - cam.lat0) * r;
+  assert.ok(Math.abs(y - (h - lineH * r)) < 1e-6, `caret lands one line above the bottom (y=${y})`);
+  // now move back above the top: the camera follows back up so y == 0
+  const above = cam.lat0 + h / (2 * r) + 5 * lineH;
+  assert.equal(v.followCaretLat(cam, above, h, r, { bottomMargin: lineH * r }), true, "caret above the top scrolls back");
+  const y2 = h / 2 - (above - cam.lat0) * r;
+  assert.ok(Math.abs(y2) < 1e-6, `caret lands at the top (y=${y2})`);
+});
+
 // --- damping the size steps when zoomed in ---
 test("zoomDamp is a full step at or below the comfort zoom, finer above it", () => {
   assert.equal(v.zoomDamp(v.COMFORT_ZOOM), 1);

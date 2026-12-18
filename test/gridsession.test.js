@@ -167,3 +167,29 @@ suite("fit un-scrolls a window Neovim scrolled sideways (the left edge must not 
   assert.equal(trimmed(s.text())[0], line, "the whole line is drawn from its FIRST character");
   await c.close();
 });
+
+suite("fit un-scrolls a window Neovim scrolled vertically (the first line must stay visible)", async () => {
+  const c = await fresh();
+  const s = createGridSession(c);
+  await s.attach();
+  // One line fitted, then the buffer grows WITHOUT a fit -- the race an Enter
+  // creates: Neovim handles Enter against the 1-row grid and scrolls vertically
+  // to keep the cursor on the new line.
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["first"]]);
+  await s.fit(["first"]);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["first", "second"]]);
+  await c.request("nvim_win_set_cursor", [0, [2, 6]]);
+  await c.request("nvim_command", ["redraw!"]);
+  await sleep(250);
+  const scrolled = await c.request("nvim_call_function", ["winsaveview", []]);
+  assert.ok(scrolled.topline > 1, "precondition: the window really did scroll vertically");
+
+  // The fit that follows the Enter must reset topline so the grid is painted
+  // from the first line again, not from the cursor's line.
+  await s.fit(["first", "second"]);
+  await c.request("nvim_command", ["redraw!"]);
+  await sleep(250);
+  const rows = trimmed(s.text());
+  assert.deepEqual(rows.slice(0, 2), ["first", "second"], "both lines are drawn from the FIRST line");
+  await c.close();
+});
