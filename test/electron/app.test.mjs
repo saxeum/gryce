@@ -639,20 +639,16 @@ test("a plain click selects the nearest block to edit", async () => {
   assert.equal(typed.blocks[1].text, "right", "second untouched");
 });
 
-test("double click picks the block, sets the caret, and takes its comfort zoom", async () => {
+test("alt+double-click frames the clicked sheet at 80% width, top-aligned, caret at click", async () => {
   await reset();
   await b.type("label");
   await settle();
-  // Zoom out, so the comfort zoom is a real change and the target glyph is well
-  // inside the frame to click on -- but not so far that the glyph pitch goes
-  // sub-pixel. A click is rounded to a whole device px, so if the on-screen
-  // advance is under ~2px the round can move the point past the halfway mark and
-  // the nearest-caret snap lands on the next slot; that is the pixel grid, not a
-  // stray caret. Three notches leaves the pitch ~2.3px, comfortably resolvable.
+  // Zoom out, so framing is a real change and the target glyph is well inside
+  // the frame to click on -- but not so far that the glyph pitch goes sub-pixel.
   for (let i = 0; i < 3; i++) await b.wheel(300, { ctrl: true });
   await frame();
   const before = await state();
-  assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed out, away from the comfort zoom");
+  assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed out, away from the framing");
   // double click the third caret slot (3 glyph widths in), not halfway between
   // two slots, so the nearest-caret snap is unambiguous
   const home = before.blocks[0].origin;
@@ -661,38 +657,27 @@ test("double click picks the block, sets the caret, and takes its comfort zoom",
   await b.dblclick(Math.round(at.x), Math.round(at.y), { alt: true });
   await settle();
   const after = await state();
-  const b0 = after.blocks[0];
   assert.ok(near(after.caret, 3, 0.9), `caret landed on the click (got ${after.caret})`);
-  // the comfort zoom puts the block's WHOLE sheet -- all 80 columns and all 75
-  // lines -- inside the frame, so no part of the page is cropped
-  assert.ok(sheetFitsFrame(after, b0), "the comfort zoom fits the whole sheet");
-  // and the view sits on the field's centre (column 40), not on the caret
-  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "centred on the field");
-  assert.ok(near(after.view.lat0, after.fieldAt.lat, 1e-4), "at the insertion point's line");
-  assert.equal(after.view.following, false, "the ease finished, so nothing is still moving");
+  const framed = await sheetFrame(0);
+  assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, `clicked sheet is ~80% of viewport width (${framed.width.toFixed(1)} vs ${(0.8 * framed.vw).toFixed(1)})`);
+  assert.ok(Math.abs(framed.top) < 2, `clicked sheet top snapped to viewport top (${framed.top.toFixed(1)})`);
+  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "centred on the sheet's field");
+  assert.equal(after.view.following, false, "snapped, nothing still moving");
+  assert.equal(after.view.pageFramed, true, "page-framed for typing");
 });
 
 test("double click does not zoom out to fit a long block", async () => {
   await reset();
-  // A block longer than the 80-column field, so "fit the whole text" and "the
-  // comfort zoom" are genuinely different zooms: fitting every column would be
-  // less than half the comfort zoom.
+  // A block longer than the 80-column field, so "fit the whole text" and the
+  // sheet framing are genuinely different zooms.
   await b.type("short ".repeat(30).trim());
   await settle();
-  // Zoom in PAST the comfort zoom, so the double-click has to bring the zoom
-  // back to the comfort zoom rather than hold where it is. Without this a
-  // double-click that did nothing would leave the count already correct and the
-  // test would pass while covering nothing.
   for (let i = 0; i < 5; i++) await b.wheel(-300, { ctrl: true });
   await settle();
   const before = await state();
   assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed in, past the comfort zoom");
 
-  // Double-click a point that is actually on screen. The view is pinned to the
-  // field centre (column 40, text.fieldAim), so the block's ORIGIN is far off
-  // the left edge of the frame; the field centre is the point under the pointer.
-  // (The old version of this test aimed at origin + ratio, which lands off the
-  // window -- the browser never delivered it, so the handler never ran.)
+  // Double-click a point that is on the block's sheet.
   const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat);
   assert.ok(at.x > 0 && at.x < before.w && at.y > 0 && at.y < before.h, "the target is on screen");
   await b.dblclick(Math.round(at.x), Math.round(at.y), { alt: true });
@@ -700,19 +685,36 @@ test("double click does not zoom out to fit a long block", async () => {
 
   const after = await state();
   const b0 = after.blocks[after.active];
-  // It settled on the comfort zoom: the whole sheet inside the frame.
-  assert.ok(sheetFitsFrame(after, b0), "the comfort zoom fits the whole sheet");
-  // and it did NOT fall to fit the whole block. The zoom that would fit every
-  // glyph on screen is min(w,h) / (glyphs * font * radiusPx-per-unit-camZoom);
-  // the block is far longer than the field, so that zoom is well below the
-  // comfort zoom. Assert the actual zoom is above it -- the regression this test
-  // is named for is one that framed the whole thing and zoomed right out.
+  const framed = await sheetFrame(after.active);
+  assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, "frames the sheet at ~80% viewport width");
+  assert.ok(Math.abs(framed.top) < 2, "top edge snapped to the viewport top");
+  // and it did NOT fall to fit the whole block: the zoom that would fit every
+  // glyph on screen is well below the sheet framing zoom.
   assert.ok(after.glyphs.length > FIELD_COLUMNS, "the block is longer than the field");
   const radiusPerZoom = after.radiusPx / after.view.camZoom;
   const fitAllZoom = Math.min(after.w, after.h) / (after.glyphs.length * fontRad(b0) * radiusPerZoom);
   assert.ok(after.view.camZoom > fitAllZoom * 1.2, `did not zoom out to fit the block (${after.view.camZoom.toFixed(2)} vs fit ${fitAllZoom.toFixed(2)})`);
-  // and the view sits on the field centre, so the buffer's start is on screen
-  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "on the field centre");
+  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "centred on the sheet's field");
+});
+
+test("double-click on an empty area of a sheet frames that sheet", async () => {
+  await reset();
+  await b.type("a");
+  await b.click(300, 300, { ctrl: true }); // a second sheet with block 1
+  if ((await state()).mode !== "insert") await b.key("i");
+  await b.type("bb");
+  const s = await state();
+  const blk = s.blocks[1];
+  const f = fontRad(blk);
+  // a point in the middle of block 1's sheet, far from its two glyphs
+  const target = { lon: blk.origin.lon + 40 * f, lat: blk.origin.lat - 30 * s.metrics.lineH };
+  const pt = await projectPoint(target.lon, target.lat);
+  await b.dblclick(Math.round(pt.x), Math.round(pt.y)); // bare: empty sheet area
+  await frame();
+  assert.equal((await state()).active, 1, "the clicked sheet's block is active");
+  const framed = await sheetFrame(1);
+  assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, `clicked sheet is ~80% of viewport width (${framed.width.toFixed(1)})`);
+  assert.ok(Math.abs(framed.top) < 2, `clicked sheet top snapped to viewport top (${framed.top.toFixed(1)})`);
 });
 
 test("Tab lands on the next block, settled on a whole sheet", async () => {

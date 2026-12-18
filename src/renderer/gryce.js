@@ -1015,20 +1015,42 @@ export async function run(canvas, ui = {}) {
   // bare press/release pairs (forwarded to Neovim above), and two pairs in one
   // cell is Neovim's word-select. Sending another event here would make four
   // clicks (visual-block). alt+double-click is gryce's comfort zoom instead.
+  // Frame the sheet under a world point: zoom to ~80% of viewport width and
+  // snap its top edge to the top of the view. If the sheet has an owner block,
+  // focus it and put the caret nearest the click.
+  function frameClickedSheet(ll) {
+    const m = metricsFor(bk());
+    const { i, j } = sheet.sheetIndex(ll.lon, ll.lat, m);
+    const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
+    if (owner !== null) {
+      const b = bufs.blocks[owner];
+      buffers.select(bufs, owner, text.nearestCaret(b.text, ll.lon, ll.lat, m, b.origin));
+      focusActiveBlock(); // Neovim must follow the focus/caret
+    }
+    frameSheetTop(i, j, bk());
+  }
   canvas.addEventListener("dblclick", (e) => {
+    const ll = worldAtEvent(e);
+    // Bare double-click on a block is Neovim's word-select (the press/release
+    // pairs were already forwarded). On an empty part of a sheet there is no
+    // Neovim text under the pointer, so it frames the clicked sheet instead.
     if (!e.altKey) {
-      journal(inputlog.mouseEvent("dblclick", e, { route: "nvim", nvim: true }));
+      const hit = ll ? buffers.blockAt(bufs, ll.lon, ll.lat, m()) : null;
+      if (hit !== null) {
+        journal(inputlog.mouseEvent("dblclick", e, { route: "nvim", nvim: true }));
+        return;
+      }
+      journal(inputlog.mouseEvent("dblclick", e, { route: "zoom-sheet" }));
+      if (!ll) return;
+      frameClickedSheet(ll);
+      dirty = true;
+      hud();
       return;
     }
-    journal(inputlog.mouseEvent("dblclick", e, { route: "zoom-block" }));
-    const ll = worldAtEvent(e);
+    // alt+double-click always frames the clicked sheet (even over text).
+    journal(inputlog.mouseEvent("dblclick", e, { route: "zoom-sheet" }));
     if (!ll) return;
-    const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
-    buffers.select(bufs, n.block, n.caret);
-    const b = bk();
-    cam.camZoom = comfortZoom(); // the WHOLE sheet now fits, not just its width
-    focusActiveBlock(); // the caret moved; Neovim must follow
-    settleView(false, true); // frame the block's field at the sheet zoom
+    frameClickedSheet(ll);
     dirty = true;
     hud();
   });

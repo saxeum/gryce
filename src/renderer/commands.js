@@ -100,7 +100,7 @@ export const HELP_POINTER = [
   { key: "ctrl/alt+wheel", what: "zoom the camera" },
   { key: "ctrl+shift+wheel", what: "turn the balloon north/south" },
   { key: "alt+drag", what: "move a block; it snaps to a sheet" },
-  { key: "alt+double-click", what: "comfort-zoom the block" },
+  { key: "double-click sheet", what: "frame the clicked sheet: 80% width, top-aligned" },
 ];
 
 // A literal prefix: pressing the prefix twice sends the prefix chord itself on

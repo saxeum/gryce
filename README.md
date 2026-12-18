@@ -83,14 +83,15 @@ mouse+modifier is a gryce meta gesture that has no Neovim equivalent.**
 | --- | --- | --- |
 | click | Neovim | set Neovim's cursor (focusing the block under the pointer) |
 | drag | Neovim | visual selection |
-| double-click | Neovim | select the word |
+| double-click text | Neovim | select the word |
+| double-click empty sheet | gryce | frame the clicked sheet: 80% width, top-aligned |
 | wheel | Neovim | scroll the buffer |
 | `ctrl`+drag | gryce | rotate the balloon |
 | `ctrl`+click | gryce | activate the sheet, caret at its (0,0) (new block if empty) |
 | `ctrl`+wheel / `alt`+wheel | gryce | zoom the camera |
 | `ctrl`+shift+wheel | gryce | turn the balloon north/south |
 | `alt`+drag | gryce | move the block under the pointer; snap to a sheet on release |
-| `alt`+double-click | gryce | comfort-zoom the block |
+| `alt`+double-click | gryce | frame the clicked sheet: 80% width, top-aligned |
 
 ### Files
 
@@ -163,7 +164,8 @@ There can be more than one text block on the balloon. `C-b c` makes a new block
 at the view centre when its sheet is empty (otherwise it focuses that sheet's
 block); `ctrl`+click activates the sheet under the pointer (starting
 a block there if the sheet is empty); `alt`+drag moves a block and snaps it to a
-sheet on release; `alt`+double-click settles on a block's comfort zoom. A bare
+sheet on release; `alt`+double-click (or double-click on an empty sheet) frames the clicked
+sheet at ~80% of the viewport width with its top edge at the top. A bare
 click focuses the block under the pointer and is forwarded to Neovim, so bare
 pointer input edits text like phedit. The block being edited is drawn from
 Neovim's grid (bright, with its colours) and carries the caret; the rest are
