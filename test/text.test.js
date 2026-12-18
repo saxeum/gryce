@@ -67,6 +67,25 @@ test("nearestCaret: a click at a caret's position returns that caret", () => {
   }
 });
 
+test("nearestCaret matches a brute-force scan of every caret index", () => {
+  const s = "ab\ncde\n\nf\nlonger line here";
+  const brute = (lon, lat) => {
+    let best = 0, bestD = Infinity;
+    const c = Math.cos(lat) || 1e-6;
+    for (let i = 0; i <= s.length; i++) {
+      const p = t.caretLonLat(s, i, m);
+      const dl = (p.lon - lon) * c, db = p.lat - lat;
+      const d = dl * dl + db * db;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  };
+  const pts = [[0, 0], [-0.85, 0.35], [0.5, -0.2], [-2, 1], [1.234, -0.567], [-0.8, 0.34]];
+  for (const [lon, lat] of pts) {
+    assert.equal(t.nearestCaret(s, lon, lat, m), brute(lon, lat), `point (${lon}, ${lat})`);
+  }
+});
+
 test("nearestCaret: a click just past a glyph snaps to the nearer slot", () => {
   const s = "ab";
   const p1 = t.caretLonLat(s, 1, m);

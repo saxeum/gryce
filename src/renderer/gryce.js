@@ -246,19 +246,30 @@ export async function run(canvas, ui = {}) {
   // active block occupies, and kept separately so they can be drawn LAST.
   let activePaperFill = new Float32Array(0);
   let activePaperEdge = new Float32Array(0);
-  function latticeFor(rPx) {
+  // Sheet occupancy depends only on the blocks (text + origins + active), not on
+  // the camera. Cache it so panning/scrolling a long file does not re-walk every
+  // glyph on every frame.
+  let occupiedKey = "";
+  let occupiedCache = new Set();
+  let activeOccupiedCache = new Set();
+  function latticeFor(rPx, blocksKey) {
     const { w, h } = size();
     const halfHUnits = (h / 2) / rPx;
     const halfWUnits = (w / 2) / rPx;
     const halfLon = visibleHalfSpan(halfWUnits, cam.curv) * 1.05;
     const halfLat = halfHUnits * 1.05;
     const mm = m();
-    const occ = sheet.occupied(bufs.blocks, mm);
+    if (blocksKey !== occupiedKey) {
+      occupiedCache = sheet.occupied(bufs.blocks, mm);
+      activeOccupiedCache = sheet.occupied([bk()], mm);
+      occupiedKey = blocksKey;
+    }
+    const occ = occupiedCache;
     // The active block's own sheets, so its paper can be drawn on top of any
     // other block that shares them. When sheets are off, only the active block's
     // own sheets count -- the rest of the lattice is gone and the sheet you are
     // writing on floats alone.
-    const mine = sheet.occupied([bk()], mm);
+    const mine = activeOccupiedCache;
     const keep = cam.sheets ? null : mine;
     const occKey = [...occ].join("|");
     const mineKey = [...mine].join("|");
@@ -385,7 +396,8 @@ export async function run(canvas, ui = {}) {
   // drawn from its own text, so a slow attach is not a blank canvas.
   let grid = null; // { cells, cursor, defaults }
   let gridBusy = false; // a fetch is in flight
-  let gridAgain = null; // lines to re-fetch with once it lands (coalesced)
+  let gridAgain = null; // text to re-fetch with once it lands (coalesced)
+  let lastFitText = null; // buffer text the grid was last SIZED to
 
   // Pull the grid for a buffer. The main process sizes the grid to the lines,
   // redraws, and returns the cells -- one round-trip, and the redraw! it sends
@@ -395,15 +407,24 @@ export async function run(canvas, ui = {}) {
   // A keypress can arrive mid-fetch; rather than drop it (which would leave the
   // screen one edit stale), remember the latest `lines` and run once more when
   // the current fetch lands. So at most one extra round-trip per burst.
-  async function fetchGrid(lines) {
+  async function fetchGrid(text) {
     if (!ngrid) return;
-    if (gridBusy) { gridAgain = lines; return; }
+    if (gridBusy) { gridAgain = text; return; }
     gridBusy = true;
     try {
-      let want = lines;
+      let want = text;
       do {
         gridAgain = null;
-        const r = want ? await ngrid.fit(want) : await ngrid.read();
+        // Only resize/refit when the buffer text actually changed; a wheel or
+        // motion on a long file just needs the current grid re-read (redraw),
+        // not the whole lines array sent over IPC and a fit/winrestview.
+        let r;
+        if (want && want !== lastFitText) {
+          r = await ngrid.fit(want.split("\n"));
+          if (r && r.ok) lastFitText = want;
+        } else {
+          r = await ngrid.read();
+        }
         if (r && r.ok && Array.isArray(r.cells)) {
           grid = {
             cells: r.cells,
@@ -767,7 +788,7 @@ export async function run(canvas, ui = {}) {
     // only draw path for the active block, so a state read is not complete
     // until its cells are here. Skip while Neovim is operator-pending: it
     // defers every RPC call except get_mode, so a grid fit now would wedge.
-    if (!st.blocking) await fetchGrid(b.text.split("\n"));
+    if (!st.blocking) await fetchGrid(b.text);
   }
 
   // Point Neovim at the active block. Each block owns its own Neovim buffer
@@ -1241,17 +1262,17 @@ export async function run(canvas, ui = {}) {
   }
 
   // Publish the live state so the integration suite (and any debugging) can read
-  // it. Called on every input and every frame, so it never lags behind the
-  // model. Cheap: a handful of small objects.
+  // it. Called on every input and every frame. Heavy, model-wide views (glyph
+  // lists, doc, occupancy) are lazy getters: the app itself never pays for them
+  // on a scroll frame, while a test or debugger reading gryceState still gets
+  // the same fields.
   function publish() {
     const { w, h } = size();
-    const b = bk();
-    const mm = metricsFor(b);
-    const c = text.caretLonLat(b.text, b.caret, mm, b.origin);
+    const mm = m();
     globalThis.gryceState = {
-      doc: serialize.toDoc(bufs), // exactly what save would write
-      text: b.text, // the active block's text (the common case)
-      caret: b.caret,
+      get doc() { return serialize.toDoc(bufs); }, // exactly what save would write
+      get text() { return bk().text; }, // the active block's text (the common case)
+      get caret() { return bk().caret; },
       // Derived live from Neovim's mode and the line we are mirroring.
       mode: gryceMode(nvimMode), // "insert" | "normal" | "command"
       nvimMode, // the raw Neovim mode string ("n", "i", "v", ...)
@@ -1267,26 +1288,28 @@ export async function run(canvas, ui = {}) {
       // Each block's Neovim buffer id (G5), so a test can prove one buffer per
       // block and that a switch is a switch, not a rewrite. null before the
       // buffer is made; a runtime handle, never saved.
-      nvBufs: bufs.blocks.map((b) => b.nvBuf),
+      get nvBufs() { return bufs.blocks.map((b) => b.nvBuf); },
       pending: keys.pending,
       hasNvim: !!nv,
-      active: bufs.active,
-      blocks: bufs.blocks.map((k) => ({
-        text: k.text,
-        caret: k.caret,
-        fontDeg: (text.FONT * 180) / Math.PI,
-        origin: { ...k.origin },
-        path: k.path,
-        dirty: k.dirty,
-        glyphs: text.glyphs(k.text, metricsFor(k), k.origin),
-      })),
+      get active() { return bufs.active; },
+      get blocks() {
+        return bufs.blocks.map((k) => ({
+          text: k.text,
+          caret: k.caret,
+          fontDeg: (text.FONT * 180) / Math.PI,
+          origin: { ...k.origin },
+          path: k.path,
+          dirty: k.dirty,
+          glyphs: text.glyphs(k.text, metricsFor(k), k.origin),
+        }));
+      },
       view: { ...cam },
       sheet: {
         cols: sheet.sheetShape().cols,
         lines: sheet.sheetShape().lines,
         // the sheets that currently hold text (the active block only when the
         // lattice is off), so a test can assert the page the text fills
-        occupied: [...(cam.sheets ? sheet.occupied(bufs.blocks, mm) : sheet.occupied([bk()], mm))],
+        get occupied() { return [...(cam.sheets ? sheet.occupied(bufs.blocks, mm) : sheet.occupied([bk()], mm))]; },
       },
       // the glyph raster: which texel density the atlas was built at, so a test
       // can assert it re-rasterises when the camera magnifies the glyphs.
@@ -1295,10 +1318,10 @@ export async function run(canvas, ui = {}) {
       h,
       radiusPx: radius(),
       metrics: mm,
-      caretAt: c,
-      fieldAt: text.fieldAim(b.text, b.caret, mm, b.origin),
-      glyphs: text.glyphs(b.text, mm, b.origin),
-      caretVisible: isVisible(c.lon, c.lat, cam.lon0, cam.lat0, cam.curv),
+      get caretAt() { const b = bk(); return text.caretLonLat(b.text, b.caret, mm, b.origin); },
+      get fieldAt() { const b = bk(); return text.fieldAim(b.text, b.caret, mm, b.origin); },
+      get glyphs() { const b = bk(); return text.glyphs(b.text, mm, b.origin); },
+      get caretVisible() { const b = bk(); const c = text.caretLonLat(b.text, b.caret, mm, b.origin); return isVisible(c.lon, c.lat, cam.lon0, cam.lat0, cam.curv); },
       // the input log's identity and size, so a test can assert events were
       // recorded and name the session file a bug report should read.
       session: { ...globalThis.gryceSession, logged: inputLog.size() },
@@ -1542,6 +1565,10 @@ export async function run(canvas, ui = {}) {
     gl.uniform2f(U.Res, w, h);
 
     const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
+    // One model key per frame: text + origin + active block. Reused by the
+    // lattice occupancy cache, the block buffers and the grid cell cache.
+    const active = bufs.active;
+    const key = `${active}|` + bufs.blocks.map((b) => `${b.text}@${b.origin.lon},${b.origin.lat}`).join("\u0000");
     if (cam.grid) {
       gl.bufferData(gl.ARRAY_BUFFER, graticuleFor(rPx), gl.STATIC_DRAW);
       gl.uniform1f(U.Solid, 1);
@@ -1552,16 +1579,18 @@ export async function run(canvas, ui = {}) {
       // The page lattice under the graticule: filled sheets first (so their glyphs
       // sit on paper), then the empty slots as outlines. Drawn before the text so
       // nothing covers a glyph.
-      latticeFor(rPx);
+      latticeFor(rPx, key);
       if (latticeFill.length) draw(latticeFill, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
       if (latticeEmpty.length) draw(latticeEmpty, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
       if (latticeEdge.length) draw(latticeEdge, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
     }
 
-    // rebuild the block buffers when any text or origin changed
-    const key = bufs.blocks.map((b) => `${b.text}@${b.origin.lon},${b.origin.lat}`).join("\u0000");
+    // rebuild the block buffers when any text or origin changed. The active
+    // block is drawn from the grid, so only inactive blocks need text buffers.
     if (dirty || key !== carryKey) {
-      blockBufs = bufs.blocks.map((b) => geometry.textBuffer(b.text, metricsFor(b), allCells, b.origin));
+      blockBufs = bufs.blocks.map((b, i) => (
+        i === active ? new Float32Array(0) : geometry.textBuffer(b.text, metricsFor(b), allCells, b.origin)
+      ));
       carryKey = key;
       dirty = false;
     }
@@ -1569,7 +1598,6 @@ export async function run(canvas, ui = {}) {
     // the selection as highlight backgrounds). An inactive block is frozen text
     // (Neovim is not showing it), so it stays on the text path, dim. There is
     // no text fallback for the active block.
-    const active = bufs.active;
 
     // Draw one block. Split out so the pass can draw the active block LAST:
     // gryce paints back-to-front, so the block drawn last covers the ones before
@@ -1669,7 +1697,7 @@ export async function run(canvas, ui = {}) {
   if (ngrid) {
     queue(async () => {
       const r = await ngrid.attach();
-      if (r && r.ok) fetchGrid(bk().text.split("\n"));
+      if (r && r.ok) fetchGrid(bk().text);
     });
   }
 

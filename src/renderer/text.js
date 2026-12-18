@@ -100,19 +100,32 @@ export function glyphs(text, m, origin = ORIGIN) {
 
 // nearest caret index to a point on the balloon. Longitude is scaled by cos(lat)
 // so a glyph near the pole is not over-weighted in longitude.
+//
+// Walk lines, not every caret index: for a given line the nearest column is the
+// rounded/clamped offset, so one candidate per line is enough. (The old loop
+// called caretLonLat for every index, which is O(n^2) on a long file and made a
+// wheel/click event take hundreds of ms.)
 export function nearestCaret(text, lon, lat, m, origin = ORIGIN) {
   let best = 0;
   let bestD = Infinity;
   const c = Math.cos(lat) || 1e-6;
-  for (let i = 0; i <= text.length; i++) {
-    const p = caretLonLat(text, i, m, origin);
-    const dl = (p.lon - lon) * c;
-    const db = p.lat - lat;
+  const lines = splitLines(text);
+  let start = 0;
+  for (let line = 0; line < lines.length; line++) {
+    const len = lines[line].length;
+    const lineLat = origin.lat - line * m.lineH;
+    // Nearest integer column, ties to the lower index (matching a left-to-right
+    // scan of every caret index).
+    const x = (lon - origin.lon) / m.advance;
+    const col = Math.max(0, Math.min(len, Math.ceil(x - 0.5)));
+    const dl = (origin.lon + col * m.advance - lon) * c;
+    const db = lineLat - lat;
     const d = dl * dl + db * db;
     if (d < bestD) {
       bestD = d;
-      best = i;
+      best = start + col;
     }
+    start += len + 1;
   }
   return best;
 }
