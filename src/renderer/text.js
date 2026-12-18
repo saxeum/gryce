@@ -38,21 +38,74 @@ export const ORIGIN = { lon: -0.85, lat: 0.35 };
 // is 100 so an 80-column file plus a line-number gutter has margin before wrap.
 export const FIELD_COLUMNS = 100;
 
+// A tab is ONE code unit (and one byte, which is all Neovim's cursor counts),
+// but a sheet column is a CELL: Neovim paints a tab out to the next tab stop.
+// The active block is drawn straight from Neovim's grid, so the text path has to
+// expand tabs the same way or an inactive block's text (and a click on it) drifts
+// from what the sheet shows. 8 is Neovim's default under `-u NONE`; the renderer
+// passes the value the engine actually reports for the window.
+export const DEFAULT_TABSTOP = 8;
+const tabstopOf = (opts) => (opts && opts.tabstop > 0 ? opts.tabstop : DEFAULT_TABSTOP);
+
+// How many CELLS a character occupies, given the cell column it starts at.
+export function charCells(ch, col, tabstop = DEFAULT_TABSTOP) {
+  if (ch !== "\t") return 1;
+  const ts = tabstop > 0 ? tabstop : DEFAULT_TABSTOP;
+  return ts - (((col % ts) + ts) % ts);
+}
+
+// A line's width in CELLS -- what it wraps on.
+export function displayWidth(line, tabstop = DEFAULT_TABSTOP) {
+  let col = 0;
+  for (const ch of line) col += charCells(ch, col, tabstop);
+  return col;
+}
+
+// Code-unit index within `line` -> its CELL column.
+export function displayColumn(line, cuCol = line.length, tabstop = DEFAULT_TABSTOP) {
+  const end = Math.max(0, Math.min(cuCol, line.length));
+  let col = 0;
+  let i = 0;
+  while (i < end) {
+    const ch = String.fromCodePoint(line.codePointAt(i));
+    col += charCells(ch, col, tabstop);
+    i += ch.length; // a surrogate pair is one cell, two code units
+  }
+  return col;
+}
+
+// CELL column within `line` -> the code-unit index that matches it: the character
+// whose cells CONTAIN the column (a click in the middle of a tab lands on the
+// tab, as in Neovim), or the line end past its last cell.
+export function codeUnitAt(line, cellCol, tabstop = DEFAULT_TABSTOP) {
+  let col = 0;
+  let i = 0;
+  while (i < line.length) {
+    const ch = String.fromCodePoint(line.codePointAt(i));
+    const w = charCells(ch, col, tabstop);
+    if (col + w > cellCol) return i;
+    col += w;
+    i += ch.length;
+  }
+  return line.length;
+}
+
 // How many visual rows a logical line occupies at `cols` columns.
-export function lineRows(line, cols = FIELD_COLUMNS) {
-  return Math.max(1, Math.ceil(line.length / cols));
+export function lineRows(line, cols = FIELD_COLUMNS, tabstop = DEFAULT_TABSTOP) {
+  return Math.max(1, Math.ceil(displayWidth(line, tabstop) / cols));
 }
 
 // logical caret index -> visual { row, col } (wrapped at cols). `col` is the
 // visual column within the sheet (without any number-gutter offset).
-export function visualLineCol(text, caret, cols = FIELD_COLUMNS) {
+export function visualLineCol(text, caret, cols = FIELD_COLUMNS, tabstop = DEFAULT_TABSTOP) {
   const c = clampCaret(text, caret);
   const lines = splitLines(text);
   const { line, col } = lineCol(text, c);
   let row = 0;
-  for (let l = 0; l < line; l++) row += lineRows(lines[l], cols);
-  row += Math.floor(col / cols);
-  return { row, col: col % cols };
+  for (let l = 0; l < line; l++) row += lineRows(lines[l], cols, tabstop);
+  const cell = displayColumn(lines[line], col, tabstop);
+  row += Math.floor(cell / cols);
+  return { row, col: cell % cols };
 }
 
 // Where the camera settles for a block: the middle of that field in longitude,
@@ -92,19 +145,24 @@ export function toIndex(text, line, col) {
   return idx + Math.max(0, Math.min(col, lines[l].length));
 }
 
-// caret index -> (lon, lat) of that slot on the balloon. opts: { cols, offset }
-// where cols is the wrap width and offset the number-gutter columns.
+// caret index -> (lon, lat) of that slot on the balloon. opts: { cols, offset,
+// tabstop } where cols is the wrap width, offset the number-gutter columns and
+// tabstop the engine's tab width.
 export function caretLonLat(text, caret, m, origin = ORIGIN, opts = {}) {
   const cols = opts.cols || FIELD_COLUMNS;
   const offset = opts.offset || 0;
-  const v = visualLineCol(text, caret, cols);
+  const v = visualLineCol(text, caret, cols, tabstopOf(opts));
   return { lon: origin.lon + (v.col + offset) * m.advance, lat: origin.lat - v.row * m.lineH };
 }
 
-// every glyph of the text as { ch, lon, lat }, wrapped at cols
+// every glyph of the text as { ch, lon, lat }, wrapped at cols. A tab takes its
+// cells (see charCells) and yields NO glyph: it is blank space on the sheet, not
+// a character. (It used to reach the atlas, which has no tab cell, and was drawn
+// as "?" -- and the columns after it were one cell out.)
 export function glyphs(text, m, origin = ORIGIN, opts = {}) {
   const cols = opts.cols || FIELD_COLUMNS;
   const offset = opts.offset || 0;
+  const ts = tabstopOf(opts);
   const out = [];
   let row = 0;
   let col = 0;
@@ -114,8 +172,9 @@ export function glyphs(text, m, origin = ORIGIN, opts = {}) {
       continue;
     }
     if (col >= cols) { row++; col = 0; }
-    out.push({ ch, lon: origin.lon + (col + offset) * m.advance, lat: origin.lat - row * m.lineH });
-    col++;
+    const w = charCells(ch, col, ts);
+    if (ch !== "\t") out.push({ ch, lon: origin.lon + (col + offset) * m.advance, lat: origin.lat - row * m.lineH });
+    col += w;
   }
   return out;
 }
@@ -130,24 +189,27 @@ export function glyphs(text, m, origin = ORIGIN, opts = {}) {
 export function nearestCaret(text, lon, lat, m, origin = ORIGIN, opts = {}) {
   const cols = opts.cols || FIELD_COLUMNS;
   const offset = opts.offset || 0;
+  const ts = tabstopOf(opts);
   let best = 0;
   let bestD = Infinity;
   const c = Math.cos(lat) || 1e-6;
   const lines = splitLines(text);
-  let start = 0;
+  let start = 0; // code units before this line's first character
   let rowBase = 0;
   for (let line = 0; line < lines.length; line++) {
-    const len = lines[line].length;
-    const rows = lineRows(lines[line], cols);
+    const src = lines[line];
+    const width = displayWidth(src, ts);
+    const rows = lineRows(src, cols, ts);
     const vx = (lon - origin.lon) / m.advance - offset;
     for (let r = 0; r < rows; r++) {
       const startCol = r * cols;
-      // Non-final visual rows cover glyph columns up to cols-1; the final row
-      // also includes the end-of-line caret slot (startCol..len).
-      const endCol = r === rows - 1 ? len : Math.min(len, startCol + cols - 1);
+      // Non-final visual rows cover CELL columns up to cols-1; the final row
+      // also includes the end-of-line caret slot (startCol..width).
+      const endCol = r === rows - 1 ? width : Math.min(width, startCol + cols - 1);
       const vcol = Math.ceil(vx - 0.5);
-      const col = Math.max(startCol, Math.min(endCol, startCol + vcol));
-      const visualCol = col - startCol;
+      const cellCol = Math.max(startCol, Math.min(endCol, startCol + vcol));
+      const col = codeUnitAt(src, cellCol, ts);
+      const visualCol = cellCol - startCol;
       const dl = (origin.lon + (visualCol + offset) * m.advance - lon) * c;
       const lineLat = origin.lat - (rowBase + r) * m.lineH;
       const db = lineLat - lat;
@@ -157,7 +219,7 @@ export function nearestCaret(text, lon, lat, m, origin = ORIGIN, opts = {}) {
         best = start + col;
       }
     }
-    start += len + 1;
+    start += src.length + 1;
     rowBase += rows;
   }
   return best;

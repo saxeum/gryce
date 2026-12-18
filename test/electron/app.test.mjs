@@ -666,6 +666,48 @@ test("a tab does not leave the caret left of the insertion point", async () => {
   assert.ok(col > 17, "and it moved past the tab, not back onto it");
 });
 
+// The text path -- an INACTIVE block, and the click mapping -- counts a tab as
+// up to `tabstop` cells too (text.js charCells). Before this it was one cell: a
+// tab in a block's text drew as "?" (the atlas has no tab cell) and every glyph
+// after it sat a cell short of where the sheet puts it, so a click past a tab
+// landed on the wrong character.
+test("a tab in the text path takes its cells, and a click past it lands right", async () => {
+  await reset();
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const fs = await import("node:fs");
+  // a name of its own: the caret test above leaves tabbed.c MODIFIED, and `:e`
+  // on a modified buffer of the same name is E37 ("No write since last
+  // change"), which leaves the file unloaded (and, separately, wedges the next
+  // block switch -- filed as its own bug, not something this test should trip).
+  fs.writeFileSync(`${SANDBOX}/tab-text.c`, 'int main() {\n\tprintf("hi");\n}\n');
+  await openFile("tab-text.c", 'printf("hi"');
+  await b.key("Escape");
+  const s0 = await state();
+  // the published glyphs are the text path (no grid cells involved): the tab is
+  // not a glyph, and the 'p' after it sits at the tab stop (cell 8)
+  const glyphs = s0.blocks[s0.active].glyphs;
+  assert.ok(glyphs.every((g) => g.ch !== "\t"), "a tab is never a glyph (it used to draw as ?)");
+  const afterTab = glyphs.find((g) => g.ch === "p");
+  const cell = (afterTab.lon - s0.blocks[s0.active].origin.lon) / s0.metrics.advance;
+  assert.equal(Math.round(cell), 8, `the character after a tab starts at the tab stop (${cell})`);
+
+  // a click on cell 10 of the indented line ('i' of printf: code unit 3, the tab
+  // covering cells 0-7) must put the caret on that character, not seven cells left
+  await b.gryce("="); // comfort zoom: the whole sheet in frame, so cell 10 is on screen
+  await settle();
+  const framed = await state();
+  const origin = framed.blocks[framed.active].origin;
+  const target = { lon: origin.lon + 10 * framed.metrics.advance, lat: origin.lat - framed.metrics.lineH };
+  const pt = await projectPoint(target.lon, target.lat);
+  assert.ok(pt.x > 0 && pt.x < framed.w && pt.y > 0 && pt.y < framed.h, "the target cell is on screen");
+  await b.click(Math.round(pt.x), Math.round(pt.y));
+  await frame();
+  const clicked = await state();
+  // line 1 starts at index 13; 'i' is code unit 3 of that line
+  assert.equal(clicked.blocks[clicked.active].caret, 16, `the caret is on the 'i' (${clicked.blocks[clicked.active].caret})`);
+  assert.equal(clicked.blocks[clicked.active].text[16], "i", "and that is the character there");
+});
+
 test("clicking places the caret and the view stays on the block's field", async () => {
   await reset();
   await b.type("abcdefghijklmnopqrstuvwxyz0123456789");

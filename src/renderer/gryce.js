@@ -385,9 +385,19 @@ export async function run(canvas, ui = {}) {
       ? Math.max(0, Math.round((innerHeight - r.top + 6) * dpr))
       : 0;
   }
-  // Wrapped layout for the ACTIVE block: Neovim wraps at textCols and shifts
-  // text right by the number gutter. Inactive blocks use the plain sheet width.
-  const textOpts = () => ({ cols: gridLayout.textCols || text.FIELD_COLUMNS, offset: gridLayout.gutter || 0 });
+  // Wrapped layout for the text path (an inactive block, or a caret before the
+  // grid has answered): Neovim wraps at textCols and shifts text right by the
+  // number gutter. `tabstop` comes from the engine (gridsession.fit) because a
+  // tab is one code unit but up to `tabstop` cells -- without it a tab in an
+  // inactive block drew as "?" and pushed every following glyph one cell left.
+  const textOpts = () => ({
+    cols: gridLayout.textCols || text.FIELD_COLUMNS,
+    offset: gridLayout.gutter || 0,
+    tabstop: gridLayout.tabstop || text.DEFAULT_TABSTOP,
+  });
+  // The text path for an INACTIVE block: the plain sheet width, no gutter, but
+  // the engine's tab width (all blocks share the one window option).
+  const blockOpts = () => ({ tabstop: gridLayout.tabstop || text.DEFAULT_TABSTOP });
   // The caret's SCREEN cell on the active block, straight from Neovim's grid
   // cursor. The active block is drawn from the grid (gridBuffer: one cell per
   // sheet column, a tab is `tabstop` cells, the gutter is included, wrapping is
@@ -1103,7 +1113,7 @@ export async function run(canvas, ui = {}) {
           } else {
             // plain click picks the nearest block and places its caret.
             journal(inputlog.mouseEvent("up", e, { route: "click:select" }));
-            const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
+            const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor, blockOpts());
             buffers.select(bufs, n.block, n.caret);
             focusActiveBlock();
             dirty = true;
@@ -1178,7 +1188,7 @@ export async function run(canvas, ui = {}) {
     const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
     if (owner !== null) {
       const b = bufs.blocks[owner];
-      buffers.select(bufs, owner, text.nearestCaret(b.text, ll.lon, ll.lat, m, b.origin));
+      buffers.select(bufs, owner, text.nearestCaret(b.text, ll.lon, ll.lat, m, b.origin, blockOpts()));
       focusActiveBlock(); // Neovim must follow the focus/caret
     }
     if (sheets === 2) frameSheetSpread(i, j);
@@ -1473,7 +1483,7 @@ export async function run(canvas, ui = {}) {
           origin: { ...k.origin },
           path: k.path,
           dirty: k.dirty,
-          glyphs: text.glyphs(k.text, metricsFor(k), k.origin),
+          glyphs: text.glyphs(k.text, metricsFor(k), k.origin, blockOpts()),
         }));
       },
       view: { ...cam },
@@ -1769,7 +1779,7 @@ export async function run(canvas, ui = {}) {
     // block is drawn from the grid, so only inactive blocks need text buffers.
     if (dirty || key !== carryKey) {
       blockBufs = bufs.blocks.map((b, i) => (
-        i === active ? new Float32Array(0) : geometry.textBuffer(b.text, metricsFor(b), allCells, b.origin)
+        i === active ? new Float32Array(0) : geometry.textBuffer(b.text, metricsFor(b), allCells, b.origin, geometry.WHITE, blockOpts())
       ));
       carryKey = key;
       dirty = false;
