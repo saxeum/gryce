@@ -89,7 +89,8 @@ Neovim equivalent use other modifiers.
 | double-click | gryce | frame the clicked sheet: 80% width, top-aligned |
 | `ctrl`+double-click | gryce | frame the clicked sheet + nearest active sheet left/right (or a blank neighbour), two sheets wide, top-aligned; noop on a black cell |
 | `ctrl`+click | gryce | activate the sheet, caret at its (0,0) (new sheet if empty) |
-| `ctrl`+wheel / `alt`+wheel | gryce | zoom the camera |
+| `ctrl`+wheel | gryce | zoom the camera |
+| `alt`+wheel | gryce | scroll the active sheet vertically (camera and other sheets fixed) |
 | `alt`+drag | gryce | move the block under the pointer; snap to a sheet on release |
 | **`shift`+click** | **Neovim** | set Neovim's cursor to that cell |
 | **`shift`+drag** | **Neovim** | visual selection |
@@ -115,7 +116,7 @@ Because gryce *hosts* the editor, quitting a window (`:q`) never kills the
 engine: the next `:e`/`:w` keeps working. `ctrl+b t` leaves terminal job mode.
 
 Both size steps get finer once you are zoomed in past the standard reading zoom
-(`view.stepDamp`): above it a wheel notch or a `ctrl +/-` press moves the picture
+(`view.stepDamp`): above it a `ctrl`+wheel notch or a `ctrl +/-` press moves the picture
 by a smaller fraction, where a full step would be a jump across the screen. Below
 it the step is what it always was.
 

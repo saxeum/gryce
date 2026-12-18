@@ -921,9 +921,19 @@ export async function run(canvas, ui = {}) {
         nvimMouseAt(e.deltaY < 0 ? "up" : "down", e.offsetX, e.offsetY, { button: "wheel" });
         return;
       }
+      // alt+wheel scrolls ONLY the active sheet vertically: the camera and the
+      // other sheets stay fixed (so one of two side-by-side files can scroll).
+      if (e.altKey) {
+        journal(inputlog.wheelEvent(e, { route: "move-sheet" }));
+        const b = bk();
+        b.origin = { lon: b.origin.lon, lat: b.origin.lat + e.deltaY * view.LIMITS.latPerDelta };
+        dirty = true;
+        hud();
+        return;
+      }
       // Bare wheel scrolls the canvas (turns the balloon north/south);
-      // ctrl/alt+wheel zooms the camera.
-      if (ctrl || e.altKey) {
+      // ctrl+wheel zooms the camera.
+      if (ctrl) {
         journal(inputlog.wheelEvent(e, { route: "zoom" }));
         view.zoomCamera(cam, e.deltaY, view.zoomDamp(cam.camZoom));
         if (cam.pageFramed) {

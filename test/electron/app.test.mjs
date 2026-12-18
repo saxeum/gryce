@@ -1470,14 +1470,26 @@ test("a plain key goes to Neovim (the bridge is the editor)", async () => {
   assert.equal(s.mode, "insert", "and is in insert mode");
 });
 
-test("alt+wheel zooms the camera, like ctrl+wheel", async () => {
+test("alt+wheel scrolls the active sheet while the camera and other sheets stay fixed", async () => {
   await reset();
-  await b.type("x");
+  await b.type("first");
+  await newBlockOnEmptySheet();
+  await b.type("second");
   const before = await state();
-  await b.wheel(-100, { alt: true }); // wheel up = zoom in
+  const camBefore = { ...before.view };
+  const origin0 = { ...before.blocks[0].origin };
+  const origin1 = { ...before.blocks[1].origin };
+  await b.wheel(+300, { alt: true }); // scroll down: active sheet moves up, camera fixed
   const after = await state();
-  assert.ok(after.view.camZoom > before.view.camZoom, "the camera zoomed in");
-  assert.equal(after.blocks[after.active].fontDeg, before.blocks[before.active].fontDeg, "the font did not change");
+  assert.equal(after.view.lon0, camBefore.lon0, "camera longitude fixed");
+  assert.equal(after.view.lat0, camBefore.lat0, "camera latitude fixed");
+  assert.equal(after.view.camZoom, camBefore.camZoom, "camera zoom fixed");
+  assert.deepEqual(after.blocks[0].origin, origin0, "the other sheet did not move");
+  assert.ok(after.blocks[1].origin.lat > origin1.lat, "active sheet moved up on scroll down");
+  assert.equal(after.blocks[1].origin.lon, origin1.lon, "only vertical movement");
+  await b.wheel(-300, { alt: true });
+  const back = await state();
+  assert.ok(Math.abs(back.blocks[1].origin.lat - origin1.lat) < 1e-12, "scroll up restores it");
 });
 
 test("the prefix creates and deletes blocks without touching Neovim's text", async () => {
