@@ -192,13 +192,13 @@ export async function run(canvas, ui = {}) {
   // against the app's OWN lattice maths, not a re-derivation that can drift.
   globalThis.gryceCornerOf = (lon, lat) => {
     const m = metricsFor(bk());
-    const { i, j } = sheet.sheetOf(lon, lat, m);
-    return sheet.sheetAnchor(i, j, m);
+    const { i, j } = sheet.sheetIndex(lon, lat, m);
+    return sheet.sheetOrigin(i, j, m);
   };
   globalThis.gryceSheetAt = (x, y) => {
     const ll = screenToLonLat(x * dpr, y * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
     if (!ll) return null; // past the limb: no sheet under the pointer
-    return sheet.sheetOf(ll.lon, ll.lat, metricsFor(bk()));
+    return sheet.sheetIndex(ll.lon, ll.lat, metricsFor(bk()));
   };
 
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
@@ -597,7 +597,7 @@ export async function run(canvas, ui = {}) {
         // a new, empty block anchored to the sheet under the view centre: text
         // begins at a sheet's (0,0), never at an arbitrary point.
         const m = metricsFor(bk());
-        const { i, j } = sheet.sheetOf(cam.lon0, cam.lat0, m);
+        const { i, j } = sheet.sheetIndex(cam.lon0, cam.lat0, m);
         buffers.addBlockAtSheet(bufs, i, j, m);
         focusActiveBlock();
         settleView(false, true); // a new block is an explicit re-frame
@@ -1219,7 +1219,7 @@ export async function run(canvas, ui = {}) {
   // §3b, with the empty-sheet decision from §5.)
   function activateSheetAt(lon, lat) {
     const m = metricsFor(bk());
-    const { i, j } = sheet.sheetOf(lon, lat, m);
+    const { i, j } = sheet.sheetIndex(lon, lat, m);
     const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
     if (owner === null) {
       buffers.addBlockAtSheet(bufs, i, j, m); // an empty sheet: start text there
@@ -1342,20 +1342,16 @@ export async function run(canvas, ui = {}) {
     if (!s) return false;
     // Insert the clipboard text through Neovim, so it lands in the real buffer
     // (and the undo tree). A newline in the paste becomes <CR>.
-    if (nv) {
-      // nvim_input reads "<...>" as key notation, so a literal "<" must be sent
-      // as "<<" FIRST; only then turn line breaks into <CR> (else our own <CR>
-      // would be escaped).
-      const keys = s
-        .replace(/\r\n?/g, "\n")
-        .replace(/</g, "<<")
-        .replace(/\n/g, "<CR>");
-      await queue(() => nv.input(keys));
-      await resync();
-    } else {
-      const b = bk();
-      ({ text: b.text, caret: b.caret } = text.insert(b.text, b.caret, s));
-    }
+    if (!nv) return false;
+    // nvim_input reads "<...>" as key notation, so a literal "<" must be sent
+    // as "<<" FIRST; only then turn line breaks into <CR> (else our own <CR>
+    // would be escaped).
+    const keys = s
+      .replace(/\r\n?/g, "\n")
+      .replace(/</g, "<<")
+      .replace(/\n/g, "<CR>");
+    await queue(() => nv.input(keys));
+    await resync();
     flash("pasted");
     return true;
   }

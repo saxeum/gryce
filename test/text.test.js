@@ -35,18 +35,6 @@ test("toIndex clamps an over-long column to the line end", () => {
   assert.equal(t.toIndex(s, 99, 0), 3); // line clamped to last, col 0 => its start
 });
 
-test("moveLine keeps the column where it can, clamps where it cannot", () => {
-  // indices: 0a1b2c3d 4\n 5x6y 7\n 8a..13f
-  const s = "abcd\nxy\nabcdef";
-  assert.equal(t.moveLine(s, 3, +1), 7); // col 3 -> "xy" is 2 long, clamp to col 2
-  assert.equal(t.moveLine(s, 2, +1), 7); // col 2 fits "xy" exactly
-  assert.equal(t.moveLine(s, 6, +1), 9); // line 1 col 1 -> line 2 col 1
-  assert.equal(t.moveLine(s, 6, -1), 1); // back up to line 0, col 1
-  assert.equal(t.moveLine(s, 14, -1), 7); // col 6 clamped into "xy"
-  assert.equal(t.moveLine(s, 0, -1), 0); // top edge: no move
-  assert.equal(t.moveLine(s, s.length, +1), s.length); // bottom edge: no move
-});
-
 test("caretLonLat: column moves in longitude, line moves down in latitude", () => {
   const s = "ab\nc";
   const a = t.caretLonLat(s, 0, m);
@@ -86,67 +74,10 @@ test("nearestCaret: a click just past a glyph snaps to the nearer slot", () => {
   assert.equal(near, 1);
 });
 
-test("editing: insert, backspace and delete keep the caret sensible", () => {
-  let r = t.insert("ac", 1, "b");
-  assert.deepEqual(r, { text: "abc", caret: 2 });
-  r = t.backspace("abc", 2);
-  assert.deepEqual(r, { text: "ac", caret: 1 });
-  r = t.backspace("abc", 0); // at the start: no-op
-  assert.deepEqual(r, { text: "abc", caret: 0 });
-  r = t.del("abc", 1);
-  assert.deepEqual(r, { text: "ac", caret: 1 });
-  r = t.del("abc", 3); // at the end: no-op
-  assert.deepEqual(r, { text: "abc", caret: 3 });
-});
-
-test("insert a newline splits the line", () => {
-  const r = t.insert("abcd", 2, "\n");
-  assert.deepEqual(r, { text: "ab\ncd", caret: 3 });
-  assert.deepEqual(t.lineCol(r.text, r.caret), { line: 1, col: 0 });
-});
-
-test("moveCaret clamps at both ends", () => {
-  assert.equal(t.moveCaret("ab", 0, -1), 0);
-  assert.equal(t.moveCaret("ab", 2, +1), 2);
-  assert.equal(t.moveCaret("ab", 1, +1), 2);
-});
-
 test("splitLines always yields at least one line", () => {
   assert.deepEqual(t.splitLines(""), [""]);
   assert.deepEqual(t.splitLines("a\nb"), ["a", "b"]);
   assert.deepEqual(t.splitLines("a\n"), ["a", ""]);
-});
-
-// --- word motions (helix h/j/k/l companions: w, b, e) ---
-test("wordForward lands on the next word start", () => {
-  const w = "hello world foo";
-  assert.equal(t.wordForward(w, 0), 6);
-  assert.equal(t.wordForward(w, 6), 12);
-  assert.equal(t.wordForward(w, 12), w.length, "past the last word -> end");
-});
-
-test("wordForward skips trailing whitespace and reaches the end", () => {
-  assert.equal(t.wordForward("a   b", 0), 4);
-  assert.equal(t.wordForward("a   ", 0), 4);
-});
-
-test("wordBack lands on the previous word start", () => {
-  const w = "hello world foo";
-  assert.equal(t.wordBack(w, 15), 12);
-  assert.equal(t.wordBack(w, 12), 6);
-  assert.equal(t.wordBack(w, 6), 0);
-  assert.equal(t.wordBack(w, 0), 0, "at the start, stays");
-});
-
-test("wordBack from mid-word goes to that word's start", () => {
-  assert.equal(t.wordBack("hello world", 9), 6);
-});
-
-test("wordEnd lands on the last character of the current/next word", () => {
-  const w = "hello world foo";
-  assert.equal(t.wordEnd(w, 0), 4, "end of 'hello'");
-  assert.equal(t.wordEnd(w, 6), 10, "end of 'world'");
-  assert.equal(t.wordEnd(w, w.length), w.length);
 });
 
 // --- the field: where the camera settles (not on the caret) ---

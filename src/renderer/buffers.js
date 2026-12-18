@@ -8,7 +8,7 @@
  */
 
 import { ORIGIN, clampCaret, nearestCaret, caretLonLat, metrics, toIndex, splitLines } from "./text.js";
-import { sheetIndex, sheetAnchor, sheetOf, sheetShape, regionEdges } from "./sheet.js";
+import { sheetIndex, sheetOrigin, sheetShape } from "./sheet.js";
 
 export function createBlock(origin = ORIGIN, text = "") {
   return {
@@ -57,7 +57,7 @@ export function blockSheet(b, m = metrics(), origin = ORIGIN) {
 // A new block anchored to sheet (i, j)'s (0,0) corner -- the lattice form of
 // "start writing here". The origin is the sheet corner, not the click point.
 export function addBlockAtSheet(bufs, i, j, m = metrics(), origin = ORIGIN) {
-  return addBlock(bufs, sheetAnchor(i, j, m, origin));
+  return addBlock(bufs, sheetOrigin(i, j, m, origin));
 }
 
 // The caret index at which text enters sheet (i, j) of block `b`. For the block's
@@ -114,8 +114,8 @@ export function moveBlock(bufs, index, lon, lat) {
 // snapped block always sits on the lattice grid -- never a fraction of a sheet
 // off, which is what makes "the nearest sheet" legible. `m` is the cell metrics.
 export function moveBlockToSheet(bufs, index, lon, lat, m = metrics(), origin = ORIGIN) {
-  const { i, j } = sheetOf(lon, lat, m, origin);
-  const a = sheetAnchor(i, j, m, origin);
+  const { i, j } = sheetIndex(lon, lat, m, origin);
+  const a = sheetOrigin(i, j, m, origin);
   return moveBlock(bufs, index, a.lon, a.lat);
 }
 

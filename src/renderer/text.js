@@ -75,30 +75,10 @@ export function toIndex(text, line, col) {
   return idx + Math.max(0, Math.min(col, lines[l].length));
 }
 
-// move the caret up/down a line, keeping the column where possible
-export function moveLine(text, caret, dir) {
-  const { line, col } = lineCol(text, caret);
-  const target = line + dir;
-  const lines = splitLines(text);
-  if (target < 0 || target >= lines.length) return caret;
-  return toIndex(text, target, col);
-}
-
-export const lineStart = (text, caret) => toIndex(text, lineCol(text, caret).line, 0);
-export const lineEnd = (text, caret) => {
-  const { line } = lineCol(text, caret);
-  return toIndex(text, line, splitLines(text)[line].length);
-};
-
 // caret index -> (lon, lat) of that slot on the balloon
 export function caretLonLat(text, caret, m, origin = ORIGIN) {
   const { line, col } = lineCol(text, caret);
   return { lon: origin.lon + col * m.advance, lat: origin.lat - line * m.lineH };
-}
-
-// a character's quad origin: (lon, lat) of its top-left corner
-export function charLonLat(text, index, m, origin = ORIGIN) {
-  return caretLonLat(text, index, m, origin);
 }
 
 // every glyph of the text as { ch, lon, lat }
@@ -135,60 +115,6 @@ export function nearestCaret(text, lon, lat, m, origin = ORIGIN) {
     }
   }
   return best;
-}
-
-// insert / delete, returning the new { text, caret }. Kept pure so the editor
-// behaviour is testable without a DOM.
-export function insert(text, caret, s) {
-  const c = clampCaret(text, caret);
-  return { text: text.slice(0, c) + s + text.slice(c), caret: c + s.length };
-}
-
-export function backspace(text, caret) {
-  const c = clampCaret(text, caret);
-  if (c === 0) return { text, caret: c };
-  return { text: text.slice(0, c - 1) + text.slice(c), caret: c - 1 };
-}
-
-export function del(text, caret) {
-  const c = clampCaret(text, caret);
-  if (c >= text.length) return { text, caret: c };
-  return { text: text.slice(0, c) + text.slice(c + 1), caret: c };
-}
-
-export function moveCaret(text, caret, dir) {
-  return clampCaret(text, caret + dir);
-}
-
-// --- word motions (helix/vi style) ---------------------------------------
-const isWord = (ch) => ch !== undefined && /[A-Za-z0-9_]/.test(ch);
-const isSpace = (ch) => ch === " " || ch === "\t";
-
-// next word start: skip the current run, then any whitespace
-export function wordForward(text, caret) {
-  let i = clampCaret(text, caret);
-  const startIsWord = isWord(text[i]);
-  while (i < text.length && isWord(text[i]) === startIsWord && !isSpace(text[i])) i++;
-  while (i < text.length && isSpace(text[i])) i++;
-  return i;
-}
-
-// previous word start
-export function wordBack(text, caret) {
-  let i = clampCaret(text, caret);
-  while (i > 0 && isSpace(text[i - 1])) i--;
-  while (i > 0 && isWord(text[i - 1])) i--;
-  return i;
-}
-
-// end of the current/next word
-export function wordEnd(text, caret) {
-  let i = clampCaret(text, caret);
-  if (i >= text.length) return text.length;
-  i++;
-  while (i < text.length && isSpace(text[i])) i++;
-  while (i < text.length && isWord(text[i])) i++;
-  return Math.max(0, Math.min(text.length, i - 1));
 }
 
 const countNewlines = (s) => {
