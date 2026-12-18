@@ -1671,9 +1671,14 @@ export async function run(canvas, ui = {}) {
   globalThis.gryceRenderOnce = () => {
     try { renderFrame(); return null; } catch (e) { return String((e && e.stack) || e); }
   };
+  // The animation loop. renderFrame() draws one frame and NEVER schedules the
+  // next: only render() does, and only when a live loop was asked for. Keeping
+  // the requeue here is what makes __GREEN_NO_LOOP__ real -- and what stops the
+  // test seams (gryceRenderOnce/gryceSettle, which call renderFrame directly)
+  // from leaking a fresh 60fps loop on every call.
   function render() {
-    if (globalThis.__GREEN_NO_LOOP__) { renderFrame(); return; }
     try { renderFrame(); } catch (e) { globalThis.__gryceRenderError = String(e && e.stack || e); throw e; }
+    if (!globalThis.__GREEN_NO_LOOP__) requestAnimationFrame(render);
   }
   function renderFrame() {
     frames++;
@@ -1786,7 +1791,6 @@ export async function run(canvas, ui = {}) {
     gl.bindVertexArray(null);
 
     publish();
-    requestAnimationFrame(render);
   }
 
   addEventListener("resize", () => { measureBottomInset(); dirty = true; });
@@ -1849,8 +1853,8 @@ export async function run(canvas, ui = {}) {
   // The default view frames the home sheet at ~80% of the viewport width with
   // its top edge at the top, same as a newly created or double-clicked sheet.
   frameSheetTop(0, 0, bk());
-  if (!globalThis.__GREEN_NO_LOOP__) requestAnimationFrame(render);
-  else render(); // one frame, for deterministic tests
+  if (globalThis.__GREEN_NO_LOOP__) render(); // one frame, for deterministic tests
+  else requestAnimationFrame(render);
   hud();
   return { get state() { return globalThis.gryceState; } };
 }
