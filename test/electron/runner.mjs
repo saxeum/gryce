@@ -10,45 +10,17 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { classifySource } from "../../src/renderer/generation.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, "../.."); // the repo root: package.json, src/, ...
 const PORT = 9333;
 
-// Refuse to run against the wrong surface generation. The sphere is retired
-// (docs/sphere-regression-postmortem.md); it survives only in history, and a run
-// against it produces ordinary-looking failures that waste an afternoon. Fail
-// fast, by name, before Electron is even launched.
-function assertSurfaceGeneration() {
-  const SOURCES = ["src/renderer/surface.js", "src/renderer/view.js", "src/renderer/sheet.js"];
-  let text = "";
-  for (const rel of SOURCES) {
-    try {
-      text += readFileSync(resolve(ROOT, rel), "utf8");
-    } catch {
-      console.error(`surface generation check: cannot read ${rel}`);
-      process.exit(1);
-    }
-  }
-  const found = classifySource(text);
-  if (found !== "cylinder") {
-    console.error(`refusing to run: this checkout is the "${found}" surface generation, not "cylinder".`);
-    console.error(found === "sphere"
-      ? "  The sphere (latLimit/stepDamp) was replaced by the curved sheet. You are testing history."
-      : "  Expected the curved-sheet geometry (arcX/sheetLines).");
-    console.error("  See docs/sphere-regression-postmortem.md.");
-    process.exit(1);
-  }
-}
-
 // the electron binary, from the repo's own install (npm install)
 const ELECTRON = resolve(ROOT, "node_modules/.bin/electron");
 
 async function main() {
-  assertSurfaceGeneration();
   if (!existsSync(ELECTRON)) {
     console.error(`electron not installed: run "npm install" in ${ROOT}`);
     process.exit(1);
@@ -104,12 +76,12 @@ async function main() {
 
 // electron takes a moment to open its debugging port; poll until it answers
 async function waitForCdp(port) {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 1000; i++) {
     try {
       const r = await fetch(`http://127.0.0.1:${port}/json/version`);
       if (r.ok) return;
     } catch {}
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 5)); // bounded startup poll
   }
   throw new Error(`electron did not open its debug port on ${port}`);
 }

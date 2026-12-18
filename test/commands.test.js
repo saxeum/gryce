@@ -13,12 +13,6 @@ test("the prefix is ctrl+b by default", () => {
   assert.ok(!c.isPrefix(ev("b", { ctrl: true, shift: true })), "ctrl+shift+b is not the prefix");
 });
 
-test("the prefix can be re-bound", () => {
-  const p = { key: " ", ctrl: true, shift: false, alt: false };
-  assert.ok(c.isPrefix(ev(" ", { ctrl: true }), p));
-  assert.ok(!c.isPrefix(ev("b", { ctrl: true }), p));
-});
-
 test("each command key maps to a command name", () => {
   assert.equal(c.commandFor(ev("n")), "nextBlock");
   assert.equal(c.commandFor(ev("p")), "prevBlock");

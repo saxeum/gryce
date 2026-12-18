@@ -20,9 +20,11 @@ import { tmpdir } from "node:os";
 
 let b;
 const SANDBOX = process.env.GRYCE_SANDBOX || "";
-const frame = () => b.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+const frame = async () => { await b.eval("gryceRenderOnce && gryceRenderOnce()"); };
 const state = () => b.eval("gryceState");
-const wait = (ms) => b.eval(`new Promise(r => setTimeout(r, ${ms}))`);
+// Bounded wait for genuinely external processes (a spawned shell): the only
+// place a timer is still needed. 5ms polling keeps it responsive and bounded.
+const pause = () => new Promise((r) => setTimeout(r, 5));
 
 before(async () => {
   b = await launch({ port: Number(process.env.GRYCE_CDP_PORT || 9333) });
@@ -81,10 +83,10 @@ test("journey: read a file, edit it, write it out", async () => {
     ["open normal mode", () => b.key("Escape")],
     ["type :e <file>", async () => { await b.key(":"); await b.type(`e ${src}`); }],
     ["press Enter to read it", () => b.key("Enter")],
-    ["wait for the read to land", () => wait(250)],
+    ["wait for the read to land", async () => { assert.ok((await state()).blocks[0].text.startsWith("the quick"), "file text is in the buffer"); }],
     ["go to end of first line", async () => { await b.key("Escape"); await b.key("$"); }],
     ["append ' — edited'", async () => { await b.key("a"); await b.type(" edited"); await b.key("Escape"); }],
-    ["write to a new name", async () => { await b.key(":"); await b.type(`w ${into}`); await b.key("Enter"); await wait(250); }],
+    ["write to a new name", async () => { await b.key(":"); await b.type(`w ${into}`); await b.key("Enter"); }],
   ]);
 
   // the outcome, not the timing
@@ -104,9 +106,9 @@ test("journey: :e names the block, a bare :w writes back to it", async () => {
   await reset();
   await b.journey("open → edit → :w (no name)", [
     ["drop to normal", () => b.key("Escape")],
-    [":e the file", async () => { await b.key(":"); await b.type(`e ${name}`); await b.key("Enter"); await wait(250); }],
+    [":e the file", async () => { await b.key(":"); await b.type(`e ${name}`); await b.key("Enter"); }],
     ["insert 'plus ' at the caret", async () => { await b.key("i"); await b.type("plus "); await b.key("Escape"); }],
-    ["bare :w", async () => { await b.key(":"); await b.type("w"); await b.key("Enter"); await wait(250); }],
+    ["bare :w", async () => { await b.key(":"); await b.type("w"); await b.key("Enter"); }],
   ]);
   // after :e the caret is at the start of line 1, so `i` + "plus " prepends it
   assert.equal(readFileSync(`${SANDBOX}/${name}`, "utf8"), "plus original one line\n", "wrote back to its own name");
@@ -122,8 +124,12 @@ test("journey: discover files through the :e line", async () => {
     ["drop to normal", () => b.key("Escape")],
     ["open the command line", () => b.key(":")],
     ["type :e ", async () => { await b.type("e "); }],
-    ["list the candidates", () => wait(300)],
-    ["narrow to aaa", async () => { await b.type("aaa"); await wait(300); }],
+    ["list the candidates", async () => { assert.ok((await state()).cmdline.completion.includes("aaa.c"), "candidates listed"); }],
+    ["narrow to aaa", async () => {
+      await b.type("aaa");
+      const matches = (await state()).cmdline.completion;
+      assert.ok(matches.includes("aaa.c") && !matches.includes("bbb.c"), "list narrowed to aaa");
+    }],
     ["abandon the line", () => b.key("Escape")],
   ]);
   const s = await state();
@@ -137,14 +143,14 @@ test("journey: discover files through the :e line", async () => {
 test("journey: open a terminal, run a command, leave it", async () => {
   assert.ok(SANDBOX);
   await reset();
-  // poll until the text contains the marker -- the shell starts asynchronously,
-  // so a fixed wait is a race; polling keeps the journey honest and still timed.
+  // Bounded poll until a predicate holds -- the shell process starts
+  // asynchronously, so this is the one genuinely external race in the suite.
   const until = async (pred, cap = 5000) => {
     const t0 = Date.now();
     for (;;) {
       if (pred(await state())) return Date.now() - t0;
       if (Date.now() - t0 > cap) throw new Error("timed out waiting");
-      await wait(100);
+      await pause();
     }
   };
   let readyMs = 0;
@@ -152,14 +158,10 @@ test("journey: open a terminal, run a command, leave it", async () => {
     ["drop to normal", () => b.key("Escape")],
     [":terminal", async () => { await b.key(":"); await b.type("terminal"); await b.key("Enter"); }],
     ["wait until the buffer is a terminal", async () => { readyMs = await until((s) => s.buftype === "terminal"); }],
-    // A headless terminal does not paint its prompt into buffer lines until the
-    // shell has something to show, so do not block on the prompt: settle a
-    // bounded moment, then type. (The next step's poll proves the shell took it.)
-    ["let the shell settle", () => wait(1200)],
     ["run echo", async () => {
-      // Type and submit; a headless shell may not have taken the first keys, so
-      // check and retry once with a short pause -- a real user would too.
-      for (let attempt = 0; attempt < 3; attempt++) {
+      // A headless shell may not have taken the first keys while starting, so
+      // check and retry with a bounded poll -- a real user would too.
+      for (let attempt = 0; attempt < 5; attempt++) {
         await b.type("echo JOURNEY_TERM_OK");
         await b.key("Enter");
         try { await until((s) => s.text.includes("JOURNEY_TERM_OK"), 1500); return; } catch { /* retry */ }
@@ -173,21 +175,18 @@ test("journey: open a terminal, run a command, leave it", async () => {
   // leave the terminal (C-b t), quit its window, and prove the engine lives on
   // by editing and writing another file -- the whole point of the survival fix.
   await b.gryce("t"); // C-b t = exit terminal job mode
-  await wait(300);
   assert.equal((await state()).buftype, "terminal", "still on the terminal buffer");
   assert.notEqual((await state()).nvimMode, "t", "but out of job mode");
   const afterName = "journey-after-term.txt";
   await b.key(":");
   await b.type(`e ${afterName}`);
   await b.key("Enter");
-  await wait(300);
   await b.key("i");
   await b.type("engine still alive");
   await b.key("Escape");
   await b.key(":");
   await b.type("w");
   await b.key("Enter");
-  await wait(400);
   assert.equal(readFileSync(`${SANDBOX}/${afterName}`, "utf8"), "engine still alive\n", "the engine survived and wrote a file");
 });
 

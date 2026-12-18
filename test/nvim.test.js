@@ -1,10 +1,11 @@
-/* Tests for the embedded Neovim bridge (src/main/{nvim,bridge}.js), driving a
- * REAL `nvim --embed --headless`. The spike probes (#3, #6) are throwaway; these
- * are the checks they made, kept as real tests. Skipped cleanly if nvim is absent.
+/* Tests for the embedded Neovim bridge (src/main/bridge.js), driving a REAL
+ * `nvim --embed --headless`. Pure nvim-lib protocol/lifecycle coverage lives in
+ * nvim-lib; these are the bridge behaviours gryce depends on. Skipped cleanly if
+ * nvim is absent.
  *
  * Run: npm test   (part of the default suite)
  */
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createClient } from "nvim-lib";
@@ -12,7 +13,6 @@ import { createBridge } from "../src/main/bridge.js";
 
 const haveNvim = spawnSync("nvim", ["--version"], { encoding: "utf8" }).status === 0;
 const suite = haveNvim ? test : test.skip;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Each test drives its OWN client on a fresh buffer, so a mode left over from
 // one test (insert still active, a stray key) can never change another's result.
@@ -23,54 +23,6 @@ async function fresh() {
   await c.request("nvim_set_current_buf", [buf]);
   return c;
 }
-
-suite("handshake + a real edit round-trip", async () => {
-  const c = await fresh();
-  const api = await c.request("nvim_get_api_info");
-  assert.ok(Array.isArray(api) && typeof api[1].version.major === "number", "api info");
-  const chan = api[0];
-  assert.equal(typeof chan, "number", "channel id");
-
-  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["hello world"]]);
-  await c.request("nvim_input", ["A!"]); // async: processed on the event loop
-  await sleep(150);
-  const lines = await c.request("nvim_buf_get_lines", [0, 0, -1, false]);
-  assert.equal(lines[0], "hello world!", "nvim_input edits and get_lines reads back");
-  await c.close();
-});
-
-suite("ext types: buffer/window/tabpage handles decode to ids", async () => {
-  const c = await fresh();
-  assert.equal(typeof await c.request("nvim_get_current_buf"), "number", "buffer handle (ext 0)");
-  assert.equal(typeof await c.request("nvim_get_current_win"), "number", "window handle (ext 1)");
-  const tabs = await c.request("nvim_list_tabpages");
-  assert.ok(tabs.every((t) => typeof t === "number"), `tabpage handles (ext 2): ${JSON.stringify(tabs)}`);
-  // a decoded handle is usable as an argument, not just printable
-  const win = await c.request("nvim_get_current_win");
-  assert.ok(Array.isArray(await c.request("nvim_win_get_cursor", [win])));
-  await c.close();
-});
-
-suite("framing: 100 concurrent calls demux cleanly (0/1 not inverted)", async () => {
-  const c = await fresh();
-  const all = await Promise.all(Array.from({ length: 100 }, (_, i) =>
-    c.request("nvim_exec_lua", ["return ...", [i]])));
-  assert.deepEqual(all, Array.from({ length: 100 }, (_, i) => i));
-  await c.close();
-});
-
-suite("notifications interleave with responses", async () => {
-  const c = await fresh();
-  const seen = [];
-  c.onNotify("nvim_buf_lines_event", (p) => seen.push(p));
-  await c.request("nvim_buf_attach", [0, false, {}]);
-  await c.request("nvim_feedkeys", ["oxyz", "x", false]); // "x" executes now
-  await sleep(150);
-  assert.ok(seen.length > 0, "lines event arrived");
-  const after = await c.request("nvim_get_mode");
-  assert.equal(typeof after.mode, "string", "a request after the burst still resolves");
-  await c.close();
-});
 
 suite("the input path is nvim_input, and sync() sees the edit and mode", async () => {
   const c = await fresh();
@@ -97,10 +49,8 @@ suite("undo comes from Neovim", async () => {
   await br.attach();
   await br.setLines(["keep"]);
   await br.input("A!"); // append -> "keep!"
-  await sleep(60);
   await br.input("<Esc>");
   await br.input("u"); // undo
-  await sleep(60);
   const s = await br.sync();
   assert.equal(s.text, "keep", "u undoes through Neovim's undo tree");
   await c.close();
@@ -114,7 +64,6 @@ suite("byte<->code-unit: the cursor column converts to the right glyph index", a
   await br.setLines([line]);
   // put the cursor at the byte end (9) in insert; sync's caret is a code unit
   await br.input("A");
-  await sleep(60);
   const s = await br.sync();
   assert.equal(s.byteCol, 9, "nvim reports a byte column");
   assert.equal(s.caret, 6, "the bridge maps it to 6 code units");
@@ -142,13 +91,13 @@ suite("caret clamp: normal vs insert set_cursor at end-of-line", async () => {
   await br.setLines(["héllo☃"]); // 9 bytes, 6 glyphs
   // normal mode clamps the cursor to the last glyph (byte 8), insert keeps 9
   await br.input("<Esc>");
-  await sleep(40);
+  await br.sync(); // same-channel RPC ordering: Esc has been processed
   await br.caret(0, 6);
   const [rN, cN] = await c.request("nvim_win_get_cursor", [0]);
   // "héllo☃": the last glyph (☃) starts at byte 6, so normal mode clamps 9 -> 6
   assert.equal(cN, 6, "normal mode clamps to the last glyph");
   await br.input("A");
-  await sleep(40);
+  await br.sync();
   await br.caret(0, 6);
   const [rI, cI] = await c.request("nvim_win_get_cursor", [0]);
   assert.equal(cI, 9, "insert mode keeps the end-of-line column");
@@ -263,25 +212,22 @@ suite("one buffer per block: a switch keeps each block's undo history (G5)", asy
   // block A's buffer, edited
   const aId = await br.newBuffer([""]);
   await br.useBuffer(aId);
-  await c.request("nvim_command", ["startinsert"]);
-  await c.request("nvim_input", ["alpha"]);
-  await c.request("nvim_input", ["<Esc>"]);
-  await sleep(120);
+  await br.press("i");
+  await br.press("alpha");
+  await br.press("<Esc>");
   assert.equal((await br.sync()).text, "alpha");
   // block B's buffer, edited differently
   const bId = await br.newBuffer([""]);
   await br.useBuffer(bId);
-  await c.request("nvim_command", ["startinsert"]);
-  await c.request("nvim_input", ["beta"]);
-  await c.request("nvim_input", ["<Esc>"]);
-  await sleep(120);
+  await br.press("i");
+  await br.press("beta");
+  await br.press("<Esc>");
   assert.equal((await br.sync()).text, "beta");
   assert.notEqual(aId, bId, "two blocks have two buffers");
   // back to A: its text is intact and its OWN undo still walks its own edit
   await br.useBuffer(aId);
   assert.equal((await br.sync()).text, "alpha", "A's text survived B's edit");
-  await c.request("nvim_command", ["undo"]);
-  await sleep(120);
+  await br.press("u");
   assert.equal((await br.sync()).text, "", "A's undo reaches A's edit");
   assert.equal((await br.useBuffer(bId)).text, "beta", "B is untouched by A's undo");
   await c.close();
@@ -386,7 +332,12 @@ suite("sync reports buftype, so a terminal buffer is distinguishable from a file
   // a terminal buffer is a different buffer, and its buftype says so
   await br.press(":terminal");
   await br.press("<CR>");
-  for (let i = 0; i < 40; i++) { if ((await br.sync()).buftype === "terminal") break; await sleep(25); }
+  // A terminal's process starts asynchronously; poll with a short bounded wait
+  // (the only remaining external-process race in this file).
+  for (let i = 0; i < 200; i++) {
+    if ((await br.sync()).buftype === "terminal") break;
+    await new Promise((r) => setTimeout(r, 1));
+  }
   const t = await br.sync();
   assert.equal(t.buftype, "terminal", "the terminal buffer reports its type");
   assert.notEqual(t.bufferId, id, "and it is not the block's buffer");
