@@ -81,11 +81,18 @@ export function sheetZoom(w, h, lineRatio = DEFAULT_LINE_RATIO, cols = FIELD_COL
 // whole-sheet fit): the page is wider than the whole-sheet zoom but taller than
 // the frame, so the top edge is snapped to the top of the view.
 export const PAGE_WIDTH_FRACTION = 0.8;
-export function pageZoom(w, h, curv = CURV.default, fraction = PAGE_WIDTH_FRACTION) {
+function spanZoom(w, h, curv, sheets, fraction) {
   const minSide = Math.min(w, h);
-  const halfArc = arcX((FIELD_COLUMNS / 2) * FONT, curv);
-  const z = (fraction * w / 2) / (halfArc * BASE_FRACTION * minSide);
-  return clamp(z, LIMITS.camMin, LIMITS.camMax);
+  const halfArc = arcX((FIELD_COLUMNS * sheets / 2) * FONT, curv);
+  return clamp((fraction * w / 2) / (halfArc * BASE_FRACTION * minSide), LIMITS.camMin, LIMITS.camMax);
+}
+export function pageZoom(w, h, curv = CURV.default, fraction = PAGE_WIDTH_FRACTION) {
+  return spanZoom(w, h, curv, 1, fraction);
+}
+// A two-sheet spread: `sheets` adjacent sheets span the same 80% of the
+// viewport width (used by ctrl+double-click).
+export function spreadZoom(w, h, curv = CURV.default, sheets = 2, fraction = PAGE_WIDTH_FRACTION) {
+  return spanZoom(w, h, curv, sheets, fraction);
 }
 
 // The camera latitude that puts a sheet's top edge (latitude `topLat`) at the

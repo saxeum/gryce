@@ -1082,10 +1082,32 @@ export async function run(canvas, ui = {}) {
     canvas.releasePointerCapture(e.pointerId);
   });
 
+  // Frame a two-sheet spread: the clicked sheet and the adjacent sheet on the
+  // side of the click (left/right half), both spanning ~80% of viewport width
+  // with the clicked sheet's top edge snapped to the top.
+  function frameSheetSpread(i, j, ll) {
+    const mm = metricsFor(bk());
+    const pitch = text.FIELD_COLUMNS * mm.advance;
+    const clickedLeft = sheet.sheetOrigin(i, j, mm).lon;
+    const clickedCenter = clickedLeft + pitch / 2;
+    const dir = ll.lon >= clickedCenter ? 1 : -1; // neighbour on the clipped side
+    const centerLon = clickedCenter + dir * pitch / 2;
+    const topLat = sheet.sheetOrigin(i, j, mm).lat;
+    framedTopLat = topLat;
+    const { w, h } = size();
+    const zoom = view.spreadZoom(w, h, cam.curv, 2);
+    cam.camZoom = zoom;
+    const rPx = view.BASE_FRACTION * Math.min(w, h) * zoom;
+    view.snapAim(cam, centerLon, view.topSnapLat(topLat, h, rPx));
+    cam.pageFramed = true;
+    dirty = true;
+  }
+
   // Frame the sheet under a world point: zoom to ~80% of viewport width and
   // snap its top edge to the top of the view. If the sheet has an owner block,
-  // focus it and put the caret nearest the click.
-  function frameClickedSheet(ll) {
+  // focus it and put the caret nearest the click. `sheets=2` gives the two-sheet
+  // spread used by ctrl+double-click.
+  function frameClickedSheet(ll, { sheets = 1 } = {}) {
     const m = metricsFor(bk());
     const { i, j } = sheet.sheetIndex(ll.lon, ll.lat, m);
     const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
@@ -1094,7 +1116,8 @@ export async function run(canvas, ui = {}) {
       buffers.select(bufs, owner, text.nearestCaret(b.text, ll.lon, ll.lat, m, b.origin));
       focusActiveBlock(); // Neovim must follow the focus/caret
     }
-    frameSheetTop(i, j, bk());
+    if (sheets === 2) frameSheetSpread(i, j, ll);
+    else frameSheetTop(i, j, bk());
   }
   canvas.addEventListener("dblclick", (e) => {
     // shift+double-click is Neovim's word-select: the two shift press/release
@@ -1103,11 +1126,14 @@ export async function run(canvas, ui = {}) {
       journal(inputlog.mouseEvent("dblclick", e, { route: "nvim", nvim: true }));
       return;
     }
-    // Bare double-click frames the clicked sheet at 80% width, top-aligned.
-    journal(inputlog.mouseEvent("dblclick", e, { route: "zoom-sheet" }));
+    const two = e.ctrlKey || e.metaKey;
+    // double-click frames the clicked sheet at 80% width, top-aligned;
+    // ctrl+double-click frames the clicked sheet plus its closest neighbour
+    // (two sheets wide), also top-aligned.
+    journal(inputlog.mouseEvent("dblclick", e, { route: two ? "zoom-sheet-pair" : "zoom-sheet" }));
     const ll = worldAtEvent(e);
     if (!ll) return;
-    frameClickedSheet(ll);
+    frameClickedSheet(ll, { sheets: two ? 2 : 1 });
     dirty = true;
     hud();
   });

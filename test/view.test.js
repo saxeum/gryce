@@ -280,6 +280,15 @@ test("pageZoom makes a sheet about 80% of the viewport width", () => {
   }
 });
 
+test("spreadZoom makes two adjacent sheets about 80% of the viewport width", () => {
+  const w = 1000, h = 800;
+  const z = v.spreadZoom(w, h);
+  const r = v.balloonRadiusPx(w, h, { camZoom: z });
+  const total = 2 * arcX((FIELD_COLUMNS * 2 / 2) * FONT, v.CURV.default) * r;
+  assert.ok(Math.abs(total - 0.8 * w) < 1e-6, `two sheets ${total.toFixed(1)} vs ${(0.8 * w).toFixed(1)}`);
+  assert.ok(z < v.pageZoom(w, h), "two-sheet spread is zoomed further out than one sheet");
+});
+
 test("topSnapLat puts the sheet's top edge at the top of the viewport", () => {
   const w = 1000, h = 700;
   const z = v.pageZoom(w, h);

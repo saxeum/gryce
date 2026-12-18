@@ -823,6 +823,25 @@ test("double-click frames the clicked sheet at 80% width, top-aligned, caret at 
   assert.equal(after.view.pageFramed, true, "page-framed for typing");
 });
 
+test("ctrl+double-click frames the clicked sheet + closest neighbour, two sheets wide", async () => {
+  await reset();
+  const s0 = await state();
+  const home = s0.blocks[0].origin;
+  const f = fontRad(s0.blocks[0]);
+  const u = FIELD_COLUMNS * f;
+  // click in the right half of the home sheet -> pair is home + sheet to the right
+  const pt = await projectPoint(home.lon + 0.7 * u, home.lat - 5 * s0.metrics.lineH);
+  await b.dblclick(Math.round(pt.x), Math.round(pt.y), { ctrl: true });
+  await frame();
+  const left = await projectPoint(home.lon, home.lat);
+  const right = await projectPoint(home.lon + 2 * u, home.lat);
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  assert.ok(Math.abs((right.x - left.x) - 0.8 * css.w) < 3, `two sheets span ~80% viewport width (${(right.x - left.x).toFixed(1)} vs ${(0.8 * css.w).toFixed(1)})`);
+  assert.ok(Math.abs(left.y) < 2, `top of clicked sheet at viewport top (${left.y.toFixed(1)})`);
+  assert.ok(Math.abs(right.y) < 2, "neighbour shares the same top row");
+  assert.ok(Math.abs((left.x + right.x) / 2 - css.w / 2) < 3, "pair centred in the viewport");
+});
+
 test("double click does not zoom out to fit a long block", async () => {
   await reset();
   // A block longer than the 80-column field, so "fit the whole text" and the
