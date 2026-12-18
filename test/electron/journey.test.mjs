@@ -8,9 +8,9 @@
  *
  * Every test prints a table (via b.journey) and asserts the OUTCOME of the task,
  * not the timing -- a timing is a signal to read, not a thing to fail on. The
- * journeys mirror docs/keymap-proposal.md and docs/neovim-plan.md: read a file,
- * edit it, write it back; discover files; drive a terminal; move the camera and
- * the blocks; use the mouse as a selector.
+ * journeys mirror README.md and docs/keymap-proposal.md: read a file, edit it,
+ * write it back; discover files; drive a terminal; move the camera and the
+ * blocks; use the mouse as a selector.
  */
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
