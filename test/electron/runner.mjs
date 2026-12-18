@@ -56,7 +56,17 @@ async function main() {
   const sandbox = mkdtempSync(resolve(tmpdir(), "gryce-electron-"));
   // The geometry tests read the live devicePixelRatio when they project a click,
   // so they hold on a HiDPI window as well as a 1x one -- no scale flag needed.
-  const app = spawn(ELECTRON, [".", `--remote-debugging-port=${PORT}`, "--no-sandbox"], {
+  // Keep the renderer painting even when the test window is occluded or not the
+  // focused window: Chromium otherwise throttles rAF, so a camera ease stalls
+  // and borderline tests time out instead of exercising the app.
+  const app = spawn(ELECTRON, [
+    ".",
+    `--remote-debugging-port=${PORT}`,
+    "--no-sandbox",
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+  ], {
     cwd: ROOT,
     stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, GRYCE_ROOT: sandbox, GRYCE_WINDOW: "700x700" },

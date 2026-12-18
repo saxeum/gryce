@@ -77,16 +77,15 @@ suite("the input path is nvim_input, and sync() sees the edit and mode", async (
   const br = createBridge(c);
   await br.attach();
   await br.setLines(["abc"]);
-  // start insert, type; nvim_input must process it (guards the feedkeys 'x' trap)
+  // start insert, type; nvim_input must process it (guards the feedkeys 'x' trap).
+  // sync() reads immediately with NO sleep/poll: Neovim processes queued input
+  // before answering the next non-fast RPC, which is what press() relies on.
   await br.input("i");
-  const tick = await br.changedtick();
   await br.input("XY");
-  await br.settled(tick);
   const s = await br.sync();
-  assert.equal(s.text, "XYabc", "sync sees the nvim_input edit");
+  assert.equal(s.text, "XYabc", "sync immediately sees the nvim_input edit");
   assert.ok(s.mode.startsWith("i"), `mode is insert (${s.mode})`);
   await br.input("<Esc>");
-  await br.settled(tick);
   const n = await br.sync();
   assert.equal(n.mode, "n", "Esc returns to normal");
   await c.close();

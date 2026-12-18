@@ -1627,6 +1627,29 @@ test("shift+drag selects in Neovim instead of rotating the balloon", async () =>
   assert.equal(after.view.lon0, before.view.lon0, "the balloon did not rotate");
 });
 
+test("shift+click on another block focuses it, then Neovim sets the caret", async () => {
+  await reset();
+  await b.type("left");
+  await settle();
+  await newBlockOnEmptySheet();
+  await b.type("right");
+  await settle();
+  await b.gryce("p"); // focus block 0 again so the click must switch
+  await settle();
+  assert.equal((await state()).active, 0, "block 0 is active before the click");
+  const s = await state();
+  const o1 = s.blocks[1].origin;
+  const target = { lon: o1.lon + 3 * fontRad(s.blocks[1]), lat: o1.lat - 0.5 * s.metrics.lineH };
+  const at = await zoomUntilVisible(target.lon, target.lat);
+  await b.click(Math.round(at.x), Math.round(at.y), { shift: true });
+  await frame();
+  const after = await state();
+  assert.equal(after.active, 1, "the block under the pointer became active");
+  assert.ok(after.blocks[1].caret >= 2 && after.blocks[1].caret <= 5,
+    `Neovim placed the caret at the click (got ${after.blocks[1].caret})`);
+  assert.equal(after.blocks[0].text, "left", "the other block is untouched");
+});
+
 test("shift+double-click word-selects in Neovim", async () => {
   await reset();
   await b.type("alpha beta");
