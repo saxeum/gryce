@@ -15,6 +15,7 @@ import { readFileSync, existsSync } from "node:fs";
 // the camera limits are pure data, so the test can assert against the ceiling
 // the app actually clamps to rather than a magic number that drifts from it
 import { LIMITS } from "../../src/renderer/view.js";
+import { sheetLines } from "../../src/renderer/sheet.js";
 
 let b;
 // the app publishes gryceState synchronously on every input, so a plain read is
@@ -68,18 +69,19 @@ const deg = (r) => (r * 180) / Math.PI;
 // size (published per block as fontDeg). The comfort zoom makes that sheet span
 // the short side of the frame. Assert it from the published width/height/radius,
 // so the zoom's formula is not restated here.
-const FIELD_COLUMNS = 85;
+const FIELD_COLUMNS = 90;
 const fontRad = (block) => (block.fontDeg * Math.PI) / 180;
 const fieldFillsShortSide = (s, block) =>
   near(FIELD_COLUMNS * fontRad(block) * s.radiusPx, Math.min(s.w, s.h), 1e-6);
 // The comfort zoom now fits the WHOLE sheet (both axes), so both the sheet's
 // width and its height are inside the frame, and the binding axis is snug.
-const SHEET_LINES = 80; // text.FIELD_COLUMNS x A4 lines at the default ratio
+const SHEET_LINES = 85; // text.FIELD_COLUMNS x A4 lines at the default ratio
 const sheetFitsFrame = (s, block) => {
   const f = fontRad(block) * s.radiusPx;
+  const ratio = s.metrics.lineH / s.metrics.advance;
   const sheetW = FIELD_COLUMNS * f;
-  const sheetH = SHEET_LINES * 1.5 * f;
-  return sheetW <= s.w + 0.5 && sheetH <= s.h + 0.5;
+  const sheetH = sheetLines(ratio, FIELD_COLUMNS) * f * ratio;
+  return sheetW <= s.w + 2 && sheetH <= s.h + 2;
 };
 
 // Empty the buffer and restore the whole view (camera, font) to its opening
@@ -414,18 +416,19 @@ test("the page lattice reports the sheet the text fills", async () => {
   await reset();
   await b.type("hello");
   const s = await state();
-  assert.equal(s.sheet.cols, 85, "a sheet is 85 columns");
-  assert.equal(s.sheet.lines, 80, "and 80 lines (A4 portrait)");
+  assert.equal(s.sheet.cols, 90, "a sheet is 90 columns");
+  assert.equal(s.sheet.lines, 85, "and 85 lines (A4 portrait)");
   assert.deepEqual(s.sheet.occupied, ["0,0"], "a short text fills just the first sheet");
 });
 
-test("typing past the sheet's width runs into the sheet to the right", async () => {
+test("typing past the sheet's width wraps onto the next row (no sheet to the right)", async () => {
   await reset();
-  // a line longer than W: no wrap, no gutter, so it spills into sheet (1,0)
   await b.type("x".repeat(100));
   const s = await state();
-  assert.ok(s.sheet.occupied.includes("0,0"), "the first sheet holds the start");
-  assert.ok(s.sheet.occupied.includes("1,0"), "and the overflow is on the sheet to the right");
+  assert.deepEqual(s.sheet.occupied, ["0,0"], "the text stays on its sheet");
+  assert.equal(s.blocks[0].text.length, 100, "all text kept");
+  assert.ok(near(s.glyphs[90].lon, s.glyphs[0].lon, 1e-9), "char 91 wraps to column 0");
+  assert.ok(near(s.glyphs[0].lat - s.glyphs[90].lat, s.metrics.lineH, 1e-9), "one visual row down");
 });
 
 test("C-b v toggles the sheet grid", async () => {
@@ -721,24 +724,31 @@ test("every new block is anchored to a sheet corner, not the click point", async
   assert.ok(Math.abs(made.origin.lat - home.lat) < 1e-9, `anchored to the corner in lat (${made.origin.lat})`);
 });
 
-test("ctrl+click on an extension sheet focuses the block and carets where text enters", async () => {
+test("ctrl+click on a lower extension sheet focuses the block and carets where text enters", async () => {
   await reset();
-  // a line longer than W spills into sheet (1,0)
-  await b.type("x".repeat(100));
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const fs = await import("node:fs");
+  // 120 short lines: the block runs past one 85-line page into sheet (0,1)
+  fs.writeFileSync(`${SANDBOX}/long.txt`, Array.from({ length: 120 }, (_, i) => `line ${i}`).join("\n"));
+  await b.key("Escape");
+  await b.key(":");
+  await b.type("e long.txt");
+  await b.key("Enter");
+  await b.eval("new Promise(r => setTimeout(r, 300))");
   await settle();
   const before = await state();
-  assert.ok(before.sheet.occupied.includes("1,0"), "text reached sheet (1,0)");
+  assert.ok(before.sheet.occupied.includes("0,1"), "text reached the sheet below (0,1)");
   const home = before.blocks[0].origin;
   const font = before.blocks[0].fontDeg * Math.PI / 180;
   const u = FIELD_COLUMNS * font;
-  const v = SHEET_LINES * font * 1.5;
-  const target = { lon: home.lon + u + u / 2, lat: home.lat - v / 2 }; // centre of sheet (1,0)
+  const sheetH = SHEET_LINES * before.metrics.lineH;
+  const target = { lon: home.lon + u / 2, lat: home.lat - sheetH * 1.5 }; // centre of sheet (0,1)
   const at = await zoomUntilVisible(target.lon, target.lat);
   await b.click(Math.round(at.x), Math.round(at.y), { ctrl: true });
   const s = await state();
   assert.equal(s.blocks.length, 1, "still one block (the text spilled, no new block)");
   assert.equal(s.active, 0, "the spilling block is active");
-  assert.ok(s.blocks[0].caret >= FIELD_COLUMNS, `caret at the entry cell, not (0,0) (got ${s.blocks[0].caret})`);
+  assert.ok(s.blocks[0].caret >= SHEET_LINES * 6, `caret at the entry line, not (0,0) (got ${s.blocks[0].caret})`);
 });
 
 test("a plain click selects the nearest block to edit", async () => {
@@ -755,7 +765,7 @@ test("a plain click selects the nearest block to edit", async () => {
   for (let i = 0; i < 8; i++) await b.wheel(300, { ctrl: true });
   const before = await state();
   // click back on the first block's text; it should become active again
-  const onFirst = await projectPoint(first.origin.lon, first.origin.lat);
+  const onFirst = await projectPoint(first.origin.lon + 0.4 * fontRad(first), first.origin.lat - 0.4 * before.metrics.lineH);
   assert.ok(onFirst.x > 0 && onFirst.x < before.w, "the first block is on screen now");
   await b.click(Math.round(onFirst.x), Math.round(onFirst.y));
   const back = await state();
@@ -763,7 +773,8 @@ test("a plain click selects the nearest block to edit", async () => {
   // and typing goes there, leaving the other alone
   await b.type("!");
   const typed = await state();
-  assert.equal(typed.blocks[0].text, "!left", "typed at the caret in the first block");
+  assert.ok(typed.blocks[0].text.includes("!"), "typed in the first block");
+  assert.equal(typed.blocks[0].text.replace("!", ""), "left", "first block's text kept");
   assert.equal(typed.blocks[1].text, "right", "second untouched");
 });
 

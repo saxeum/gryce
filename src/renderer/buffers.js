@@ -7,7 +7,7 @@
  * edit.
  */
 
-import { ORIGIN, clampCaret, nearestCaret, caretLonLat, metrics, toIndex, splitLines } from "./text.js";
+import { ORIGIN, FIELD_COLUMNS, clampCaret, nearestCaret, caretLonLat, metrics, toIndex, splitLines } from "./text.js";
 import { sheetIndex, sheetOrigin, sheetShape } from "./sheet.js";
 
 export function createBlock(origin = ORIGIN, text = "") {
@@ -126,15 +126,17 @@ export function moveBlockToSheet(bufs, index, lon, lat, m = metrics(), origin = 
 export function blockExtent(b, m = metrics()) {
   const lines = splitLines(b.text);
   let cols = 0;
+  let visualRows = 0;
   for (const line of lines) {
     const n = Array.from(line).length; // display cells, one per glyph
     if (n > cols) cols = n;
+    visualRows += Math.max(1, Math.ceil(n / FIELD_COLUMNS));
   }
   return {
     lon0: b.origin.lon,
-    lon1: b.origin.lon + cols * m.advance,
+    lon1: b.origin.lon + Math.min(FIELD_COLUMNS, cols) * m.advance,
     lat1: b.origin.lat, // glyphs hang BELOW the origin line
-    lat0: b.origin.lat - lines.length * m.lineH,
+    lat0: b.origin.lat - visualRows * m.lineH,
   };
 }
 

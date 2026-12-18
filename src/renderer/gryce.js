@@ -382,6 +382,15 @@ export async function run(canvas, ui = {}) {
   let nvimBuftype = "";
   const metricsFor = (b) => buffers.metricsOf(b, atlas.lineRatio);
   const m = () => metricsFor(bk()); // the active block's metrics
+  // Wrapped layout for the ACTIVE block: Neovim wraps at textCols and shifts
+  // text right by the number gutter. Inactive blocks use the plain sheet width.
+  const textOpts = () => ({ cols: gridLayout.textCols || text.FIELD_COLUMNS, offset: gridLayout.gutter || 0 });
+  function activeCaretLonLat(b = bk(), mm = m()) {
+    return text.caretLonLat(b.text, b.caret, mm, b.origin, textOpts());
+  }
+  function activeFieldAim(b = bk(), mm = m()) {
+    return text.fieldAim(b.text, b.caret, mm, b.origin, textOpts());
+  }
   const size = () => ({ w: Math.floor(innerWidth * dpr), h: Math.floor(innerHeight * dpr) });
   const radius = () => view.balloonRadiusPx(size().w, size().h, cam);
   const allCells = (ch) => atlas.cellFor(ch); // read the CURRENT atlas: it is replaced on a re-raster
@@ -394,6 +403,7 @@ export async function run(canvas, ui = {}) {
   let gridBusy = false; // a fetch is in flight
   let gridAgain = null; // text to re-fetch with once it lands (coalesced)
   let lastFitText = null; // buffer text the grid was last SIZED to
+  let gridLayout = { cols: text.FIELD_COLUMNS, gutter: 0, textCols: text.FIELD_COLUMNS };
 
   // Pull the grid for a buffer. The main process sizes the grid to the lines,
   // redraws, and returns the cells -- one round-trip, and the redraw! it sends
@@ -425,6 +435,7 @@ export async function run(canvas, ui = {}) {
           r = await ngrid.read();
         }
         if (r && r.ok && Array.isArray(r.cells)) {
+          if (r.layout) gridLayout = r.layout;
           grid = {
             cells: r.cells,
             cursor: r.cursor,
@@ -1119,10 +1130,13 @@ export async function run(canvas, ui = {}) {
     const ll = screenToLonLat(offsetX * dpr, offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
     if (!ll) return;
     const b = bk();
-    const caret = text.nearestCaret(b.text, ll.lon, ll.lat, metricsFor(b), b.origin);
-    const { line, col } = text.lineCol(b.text, caret);
+    const mm = metricsFor(b);
+    // Visual grid cell under the pointer, including the number gutter and
+    // wrapped rows; nvim_input_mouse takes grid (row,col) directly.
+    const row = Math.max(0, Math.round((b.origin.lat - ll.lat) / mm.lineH));
+    const col = Math.max(0, Math.round((ll.lon - b.origin.lon) / mm.advance));
     queue(async () => {
-      const r = await nv.mouse(action, line, col, opts.button || "left", opts.mod || "");
+      const r = await nv.mouse(action, row, col, opts.button || "left", opts.mod || "");
       if (r && r.ok) {
         const st = await nv.sync();
         if (st && st.ok) await applyNvimState(st);
@@ -1257,7 +1271,7 @@ export async function run(canvas, ui = {}) {
   // C-b =) passes force=true: it clears `manual` and takes over again.
   function settleView(now = false, force = false) {
     const b = bk();
-    const a = text.fieldAim(b.text, b.caret, m(), b.origin);
+    const a = activeFieldAim(b, m());
     const { w, h } = size();
     const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
     const margin = { bottomMargin: m().lineH * rPx };
@@ -1364,10 +1378,10 @@ export async function run(canvas, ui = {}) {
       h,
       radiusPx: radius(),
       metrics: mm,
-      get caretAt() { const b = bk(); return text.caretLonLat(b.text, b.caret, mm, b.origin); },
-      get fieldAt() { const b = bk(); return text.fieldAim(b.text, b.caret, mm, b.origin); },
-      get glyphs() { const b = bk(); return text.glyphs(b.text, mm, b.origin); },
-      get caretVisible() { const b = bk(); const c = text.caretLonLat(b.text, b.caret, mm, b.origin); return isVisible(c.lon, c.lat, cam.lon0, cam.lat0, cam.curv); },
+      get caretAt() { return activeCaretLonLat(bk(), mm); },
+      get fieldAt() { return activeFieldAim(bk(), mm); },
+      get glyphs() { const b = bk(); return text.glyphs(b.text, mm, b.origin, textOpts()); },
+      get caretVisible() { const c = activeCaretLonLat(bk(), mm); return isVisible(c.lon, c.lat, cam.lon0, cam.lat0, cam.curv); },
       // the input log's identity and size, so a test can assert events were
       // recorded and name the session file a bug report should read.
       session: { ...globalThis.gryceSession, logged: inputLog.size() },
@@ -1694,8 +1708,7 @@ export async function run(canvas, ui = {}) {
     }
 
     if (Math.floor(performance.now() / 530) % 2 === 0) {
-      const b = bk();
-      const c = text.caretLonLat(b.text, b.caret, m(), b.origin);
+      const c = activeCaretLonLat();
       draw(geometry.glyphQuad(c.lon, c.lat, m().advance * 0.12, m().lineH * 0.85, atlas.white), {
         colour: COLOR_CARET,
         solid: 1,

@@ -49,7 +49,7 @@ suite("multigrid: the active window's grid is its buffer, with no split bleed", 
   await c.close();
 });
 
-suite("multigrid: a grid wider than the window still shows the whole line", async () => {
+suite("the grid is a fixed 90 columns", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
@@ -59,12 +59,12 @@ suite("multigrid: a grid wider than the window still shows the whole line", asyn
   await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   const row0 = trimmed(s.text())[0];
-  assert.equal(row0, long, "the grid holds all 90 columns regardless of window width");
-  assert.ok(s.size().width >= long.length, "the grid is at least as wide as the line");
+  assert.equal(row0, long, "a 90-column line fits the fixed grid");
+  assert.equal(s.size().width, 90, "the grid width is the sheet width");
   await c.close();
 });
 
-suite("the grid shows the buffer text, and does not wrap", async () => {
+suite("the grid shows the buffer text, and wraps long lines at 90 columns", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
@@ -77,19 +77,20 @@ suite("the grid shows the buffer text, and does not wrap", async () => {
   await c.close();
 });
 
-suite("fit sizes wide enough that a long line stays on one row", async () => {
+suite("a long line wraps into continuation rows inside the 90-column grid", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
   const long = "Z".repeat(120);
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, [long, "short"]]);
-  await s.fit([long, "short"]);
+  const { rows } = await s.fit([long, "short"]);
+  assert.equal(rows, 85, "a page-tall grid holds the wrapped rows");
   await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
-  const row0 = trimmed(s.text())[0];
-  assert.equal(row0, long, "the whole 120-char line is painted, not clipped or folded");
-  assert.ok(s.size().width >= long.length, "the grid is at least as wide as the line");
-  assert.equal(trimmed(s.text())[1], "short", "line 2 is still its own row");
+  const painted = trimmed(s.text());
+  assert.equal(painted[0], "Z".repeat(90), "first 90 columns on row 0");
+  assert.equal(painted[1], "Z".repeat(30), "the overflow wraps to row 1");
+  assert.equal(painted[2], "short", "the next buffer line follows after the wrapped rows");
   await c.close();
 });
 
@@ -131,56 +132,48 @@ suite("the grid is at least a page tall, so Neovim paints ~ filler rows", async 
   await s.attach();
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["one", "two"]]);
   const { rows } = await s.fit(["one", "two"]);
-  assert.equal(rows, 80, "a short buffer still gets a page-tall window");
+  assert.equal(rows, 85, "a short buffer still gets a page-tall window");
   await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
-  assert.equal(s.size().height, 80);
+  assert.equal(s.size().height, 85);
   const cells = trimmed(s.text());
   assert.deepEqual(cells.slice(0, 2), ["one", "two"], "buffer lines at the top");
   assert.equal(cells[2], "~", "filler rows below the buffer");
   await c.close();
 });
 
-suite("the number option widens the grid for the line-number gutter", async () => {
+suite("the number gutter comes out of the 90 columns, leaving room for an 80-col file", async () => {
+  const c = await fresh();
+  const s = createGridSession(c);
+  await s.attach();
+  const line = "a".repeat(80);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, [line]]);
+  await c.request("nvim_set_option_value", ["number", true, {}]);
+  const { cols, layout } = await s.fit([line]);
+  assert.equal(cols, 90, "grid width stays 90");
+  assert.ok(layout.gutter >= 4, "number gutter reserved");
+  assert.ok(layout.textCols >= 80, `80 text columns still fit (${layout.textCols})`);
+  await c.request("nvim_command", ["redraw!"]);
+  await sleep(300);
+  assert.match(trimmed(s.text())[0], /^\s*1 a{80}$/, "line number + full 80-char line are painted");
+  await c.close();
+});
+
+suite("changing the number option refits the grid and shows/hides the gutter", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
   const line = "a".repeat(30);
   await c.request("nvim_buf_set_lines", [0, 0, -1, false, [line]]);
-  const before = await s.fit([line]);
-  await c.request("nvim_set_option_value", ["number", true, {}]);
-  const after = await s.fit([line]);
-  assert.ok(after.cols > before.cols, `gutter widens the grid (${after.cols} > ${before.cols})`);
-  await c.request("nvim_command", ["redraw!"]);
-  await sleep(300);
-  assert.match(trimmed(s.text())[0], /^\s*1 a{30}$/, "line number + full line are painted");
-  await c.close();
-});
-
-suite("fit un-scrolls a window Neovim scrolled sideways (the left edge must not walk off)", async () => {
-  const c = await fresh();
-  const s = createGridSession(c);
-  await s.attach();
-  // Start with a short line so the grid is narrow (its MIN width), then grow the
-  // buffer WITHOUT a fit -- this is the race a keystroke creates: Neovim handles
-  // the key against the old, narrower window and, with 'nowrap', scrolls the
-  // window horizontally (`leftcol`) to keep the end-of-line cursor on screen.
-  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["a"]]);
-  await s.fit(["a"]);
-  const line = "hello world this is a test of the sheet";
-  await c.request("nvim_buf_set_lines", [0, 0, -1, false, [line]]);
-  await c.request("nvim_win_set_cursor", [0, [1, line.length]]); // insert mode: one PAST the end
-  await c.request("nvim_command", ["redraw!"]);
-  await sleep(250);
-  const scrolled = await c.request("nvim_call_function", ["winsaveview", []]);
-  assert.ok(scrolled.leftcol > 0, "precondition: the window really did scroll sideways");
-
-  // Now the fit that follows the keystroke: it must both widen the grid AND reset
-  // leftcol, so row 0 starts at the line's first character again.
   await s.fit([line]);
   await c.request("nvim_command", ["redraw!"]);
-  await sleep(250);
-  assert.equal(trimmed(s.text())[0], line, "the whole line is drawn from its FIRST character");
+  await sleep(200);
+  assert.equal(trimmed(s.text())[0], line, "no number by default");
+  await c.request("nvim_set_option_value", ["number", true, {}]);
+  await s.fit([line]);
+  await c.request("nvim_command", ["redraw!"]);
+  await sleep(300);
+  assert.match(trimmed(s.text())[0], /^\s*1 a{30}$/, "number on: gutter + line");
   await c.close();
 });
 

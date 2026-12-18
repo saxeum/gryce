@@ -27,7 +27,7 @@ export const PAGE_ASPECT = 297 / 210;
 export const DEFAULT_LINE_RATIO = 1.5;
 
 // How many lines tall a W-column page is, at a given cell aspect. At the default
-// 85 columns and 1.5 line ratio that is round(85 * 1.4142 / 1.5) = 80 lines.
+// 90 columns and 1.5 line ratio that is round(90 * 1.4142 / 1.5) = 85 lines.
 export function sheetLines(lineRatio = DEFAULT_LINE_RATIO, cols = FIELD_COLUMNS) {
   return Math.max(1, Math.round((PAGE_ASPECT * cols) / lineRatio));
 }
@@ -122,8 +122,8 @@ export function occupied(blocks, m = metrics(), origin = ORIGIN, lineRatio = DEF
   return set;
 }
 
-// Every glyph position of a block, as { line, col }, walking the string. A caret
-// at the very end of a line (col == length) is not a glyph; the last glyph is at
+// Every glyph position of a block as visual { line, col }, wrapped at the sheet
+// width. A caret at the very end of a line is not a glyph; the last glyph is at
 // length - 1, so an empty line occupies nothing.
 function* glyphRuns(b) {
   let line = 0;
@@ -133,6 +133,10 @@ function* glyphRuns(b) {
       line += 1;
       col = 0;
       continue;
+    }
+    if (col >= FIELD_COLUMNS) {
+      line += 1;
+      col = 0;
     }
     yield { line, col };
     col += 1;

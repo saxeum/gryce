@@ -30,14 +30,15 @@
  * bridge is the *model*. G3 draws the active block from the grid; a test asserts
  * the two agree on the text.
  */
-import { createGridSet, fitGrid, MAX_COLS, MAX_ROWS } from "./grid.js";
+import { createGridSet, fitGrid, wrappedRows, MAX_ROWS } from "./grid.js";
 import { sheetLines } from "../renderer/sheet.js";
+import { FIELD_COLUMNS } from "../renderer/text.js";
 
 // The options that must be off for the grid to be the buffer: a statusline and
 // ruler would paint into rows we treat as data. `wrap=false` is the load-bearing
 // one (docs/grid-mode.md §3) -- without it a long line folds and (row,col) breaks.
 const CHROME_OFF = [
-  ["wrap", false],
+  ["wrap", true], // wrap like Neovim default; the grid is the sheet width
   ["laststatus", 0],
   ["showcmd", false],
   ["ruler", false],
@@ -48,6 +49,7 @@ export function createGridSession(client) {
   let attached = false;
   let activeGrid = null; // the grid id for the window we last fitted
   let lastFit = null; // the size we last asked for, so a no-op fit is free
+  let layout = { cols: FIELD_COLUMNS, gutter: 0, textCols: FIELD_COLUMNS };
   client.onNotify("redraw", (events) => set.applyRedraw(events));
 
   // The grid id for the current window, resolving it from Neovim each time: the
@@ -95,29 +97,35 @@ export function createGridSession(client) {
   // A terminal buffer is the exception: its grid size is its pty size, so it is
   // sized to the WINDOW, not to any text (see the note in the body).
   async function fit(lines) {
-    // At least a page tall, so a short buffer gets Neovim's "~" filler rows.
-    let { cols, rows } = fitGrid(lines, { minRows: sheetLines() });
     const { id, win } = await currentGridId();
-    if (id === null) return { cols, rows, noGrid: true }; // window not announced yet
+    if (id === null) {
+      const { cols, rows } = fitGrid(lines, { minRows: sheetLines() });
+      return { cols, rows, noGrid: true };
+    }
     activeGrid = id;
-    // A terminal is not a block of text. `fitGrid` sizes the grid to the text,
-    // and for a block that is right -- but a terminal's grid size IS its pty
-    // size, so shrinking it to a short line (as little as MIN_COLS x 1) resizes
-    // the shell to a handful of columns, and the shell's own prompt and echo are
-    // clipped to it (`:terminal` then shows a mangled fragment, not the line
-    // typed). Size a terminal to its window instead: full width, full height.
+    let cols = FIELD_COLUMNS;
+    let rows;
+    let wrapped;
+    // A terminal is not a block of text. Its grid size IS its pty size, so size
+    // it to the window (full width, full height), not to any text.
     if (await winIsTerminal(win)) {
-      cols = await client.request("nvim_win_get_width", [win]);
-      rows = await client.request("nvim_win_get_height", [win]);
+      cols = Math.max(1, await client.request("nvim_win_get_width", [win]));
+      rows = Math.max(1, await client.request("nvim_win_get_height", [win]));
+      wrapped = rows;
+      layout = { cols, gutter: 0, textCols: cols };
     } else {
-      // When `number` is on, Neovim adds a gutter to the left; widen the grid by
-      // that much or the longest line is clipped/scrolls sideways.
+      // 'number' takes its gutter out of the same 90 sheet columns; text wraps
+      // in the remaining textCols, leaving margin for an 80-column file.
+      let gutter = 0;
       const number = await client.request("nvim_get_option_value", ["number", { win }]);
       if (number) {
         const numberwidth = await client.request("nvim_get_option_value", ["numberwidth", { win }]);
-        const gutter = Math.max(Number(numberwidth) || 4, String(lines.length).length + 1);
-        cols = Math.min(MAX_COLS, cols + gutter);
+        gutter = Math.max(Number(numberwidth) || 4, String(lines.length).length + 1);
       }
+      const textCols = Math.max(1, cols - gutter);
+      layout = { cols, gutter, textCols };
+      wrapped = wrappedRows(lines, textCols);
+      rows = fitGrid(lines, { cols, textCols, minRows: sheetLines() }).rows;
     }
     if (!lastFit || lastFit.cols !== cols || lastFit.rows !== rows || lastFit.id !== id) {
       await client.request("nvim_ui_try_resize_grid", [id, cols, rows]);
@@ -141,11 +149,11 @@ export function createGridSession(client) {
     // the grid has grown. When the grid holds the whole buffer (<= MAX_ROWS),
     // reset topline to 1 too; for taller buffers the window scroll is real and
     // must stay.
-    const view = lines.length <= MAX_ROWS
+    const view = wrapped <= MAX_ROWS
       ? "{'leftcol': 0, 'topline': 1}"
       : "{'leftcol': 0}";
     await client.request("nvim_command", [`noautocmd call winrestview(${view})`]);
-    return { cols, rows };
+    return { cols, rows, layout };
   }
 
   // The grid the caller should read: the one we last fitted (the active window's),
@@ -184,6 +192,7 @@ export function createGridSession(client) {
     viewport: () => (currentGrid() ? currentGrid().viewport : {}),
     defaults: () => (currentGrid() ? currentGrid().defaultColors : {}),
     gridId: () => activeGrid,
+    layout: () => ({ ...layout }),
     message,
   };
 }
