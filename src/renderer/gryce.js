@@ -23,7 +23,8 @@
  *
  * Controls (see README.md for the full tables):
  *   all editing keys are stock Neovim's; gryce commands live behind C-b
- *   ctrl+c / ctrl+x / ctrl+v   copy / cut / paste the active block (OS clipboard)
+ *   ctrl+c / ctrl+x / ctrl+v   Neovim's own chords (interrupt, decrement, blockwise-visual);
+ *                              no gryce clipboard
  *   ctrl+wheel (or C-b +/-)    camera zoom about the pointer; the only text-size control
  *   alt+wheel                  scroll the active sheet vertically (camera fixed)
  *   alt+arrows                 move focus to the adjacent sheet (creating one if empty)
@@ -42,7 +43,6 @@
  *   C-b =                      comfort zoom: the whole sheet fits the frame
  *   C-b g / v                  toggle the graticule / sheet grid (page lattice)
  *   C-b , / .                  curvature flatter / rounder
- *   C-b [ / ]                  clipboard polar cap smaller / larger
  *   C-b t                      leave Terminal-JOB mode
  *   C-b ? / h                  cheat sheet
  *   C-b C-b                    send a literal C-b to Neovim
@@ -63,7 +63,6 @@ import * as buffers from "./buffers.js";
 import * as serialize from "./serialize.js";
 import * as nvimkeys from "./nvimkeys.js";
 import * as commands from "./commands.js";
-import * as polarClip from "./polarClip.js";
 import * as inputlog from "./inputlog.js";
 import { textColour, backgroundColour } from "./gridcolour.js";
 import { messageLine } from "./messageline.js";
@@ -79,7 +78,6 @@ const COLOR_SHEET_EMPTY = [0.09, 0.13, 0.11, 1.0];
 const COLOR_SHEET_FILL = [0.06, 0.09, 0.07, 1.0];
 const COLOR_SHEET_EDGE = [0.14, 0.24, 0.17, 1.0];
 const COLOR_TEXT_DIM = [0.34, 0.42, 0.36, 1.0]; // the blocks you are not editing
-const COLOR_CLIP = [0.55, 0.75, 0.9, 1.0]; // the clipboard cap, so it reads as "other"
 const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 export async function run(canvas, ui = {}) {
@@ -492,13 +490,6 @@ export async function run(canvas, ui = {}) {
   // Pull Neovim's mode string ("n", "i", "v", ...) into gryce's HUD vocabulary.
   const gryceMode = (m) => (nvimCmdline.open ? "command" : m && m.startsWith("i") ? "insert" : "normal");
 
-  // the yanked text, laid out as a small cap around the north pole. ctrl+shift+p
-  // toggles it; the scale steps with ctrl+shift+[ and ].
-  const clip = { text: "", shown: false, scale: polarClip.POLAR.default };
-  let clipBuf = new Float32Array(0);
-  let clipKey = "";
-  const capAdvance = polarClip.POLAR.capDeg * (Math.PI / 180) * 0.045; // a small glyph on the cap
-
   window.addEventListener("keydown", (e) => {
     // Bump a synchronous counter on every keydown, before anything else. The
     // integration suite waits on it: the async Neovim round-trip a key triggers
@@ -544,15 +535,6 @@ export async function run(canvas, ui = {}) {
       showCheat(); // the moment you arm the prefix, show the map
       return;
     }
-
-    // --- clipboard: a documented exception ----------------------------------
-    // gryce's clipboard is still its own until milestone 6 wires Neovim's
-    // registers to the OS clipboard (plan §6). ctrl+c/x/v copy/cut/paste the
-    // whole active block, through Neovim so the two never diverge. These are the
-    // only direct (unprefixed) gryce chords left; everything else is Neovim's.
-    if (ctrl && e.key.toLowerCase() === "c") { e.preventDefault(); rec.route = "gryce:copy"; copyBlock(); return; }
-    if (ctrl && e.key.toLowerCase() === "x") { e.preventDefault(); rec.route = "gryce:cut"; cutBlock(); return; }
-    if (ctrl && e.key.toLowerCase() === "v") { e.preventDefault(); rec.route = "gryce:paste"; paste(); return; }
 
     // --- alt+arrows: sheet-to-sheet focus -------------------------------
     // The keyboard twin of ctrl+click: move to the neighbouring sheet in that
@@ -669,16 +651,6 @@ export async function run(canvas, ui = {}) {
       case "curveFlatter":
       case "curveRounder":
         view.setCurvature(cam, name === "curveRounder" ? +1 : -1);
-        done(false);
-        return;
-      case "capGrow":
-        clip.scale = polarClip.stepScale(clip.scale, +1);
-        clip.shown = true;
-        done(false);
-        return;
-      case "capShrink":
-        clip.scale = polarClip.stepScale(clip.scale, -1);
-        clip.shown = true;
         done(false);
         return;
       case "help":
@@ -1333,73 +1305,25 @@ export async function run(canvas, ui = {}) {
     picker.value = ""; // so the same file can be picked again
   });
 
-  // --- clipboard -----------------------------------------------------------
-  // The system clipboard, so text moves to and from other apps. There is no
-  // selection yet, so copy takes the whole active block. Paste inserts at the
-  // caret and is async (the browser only reveals the clipboard on request).
-  function copyBlock() {
-    clip.text = bk().text; // show it as the polar cap too
-    navigator.clipboard?.writeText(bk().text).then(() => flash("copied"), () => flash("copy blocked"));
-  }
-
-  function cutBlock() {
-    const b = bk();
-    navigator.clipboard?.writeText(b.text).then(() => {
-      dirty = true;
-      if (nv) {
-        queue(async () => {
-          // clear the block's OWN buffer (G5), so no other block is touched
-          let r;
-          if (b.nvBuf !== null && nv.setLines) {
-            await useBlockBuffer(b);
-            r = await nv.setLines([""]);
-          } else {
-            r = await nv.open([""]);
-          }
-          if (r && r.ok) await applyNvimState(r, { block: b });
-          settleView(true, true);
-          hud();
-        });
-      } else {
-        b.text = "";
-        b.caret = 0;
-        settleView(true, true);
-        hud();
-      }
-      flash("cut");
-    }, () => flash("cut blocked"));
-  }
-
-  // One ordered job: read the clipboard, send it to Neovim, apply the result
-  // and publish -- so a caller awaiting gryceIdle sees the pasted text.
-  function paste() {
-    return queue(async () => {
-      let s = "";
-      try {
-        s = await navigator.clipboard.readText();
-      } catch {
-        flash("paste blocked");
-        return false;
-      }
-      if (!s) return false;
-      // Insert the clipboard text through Neovim, so it lands in the real buffer
-      // (and the undo tree). A newline in the paste becomes <CR>.
-      if (!nv) return false;
-      // nvim_input reads "<...>" as key notation, so a literal "<" must be sent
-      // as "<<" FIRST; only then turn line breaks into <CR> (else our own <CR>
-      // would be escaped).
-      const keys = s
-        .replace(/\r\n?/g, "\n")
-        .replace(/</g, "<<")
-        .replace(/\n/g, "<CR>");
-      const target = bk();
-      const r = await nv.input(keys);
+  // --- paste ----------------------------------------------------------------
+  // Copy/cut are Neovim's own now (`y`/`d`/`x`, registers, `"+y` for the OS
+  // clipboard), so gryce has no clipboard of its own. PASTE stays a DOM event,
+  // not a key: the browser fires `paste` with the clipboard text, and Neovim
+  // inserts it through nvim_paste -- a bracketed paste that handles multiline
+  // text, CRLF and the current mode itself (phedit does the same). We must NOT
+  // bind <C-v>: that is Neovim's blockwise-visual, so it goes straight through.
+  window.addEventListener("paste", (e) => {
+    const text = e.clipboardData?.getData("text/plain");
+    if (!text) return;
+    e.preventDefault();
+    if (!nv || !nv.paste) return;
+    const target = bk();
+    queue(async () => {
+      const r = await nv.paste(text);
       if (r && r.ok) await applyNvimState(r, { block: target });
       done(true);
-      flash("pasted");
-      return true;
     });
-  }
+  });
 
   let flashTimer = 0;
   function flash(msg) {
@@ -1499,7 +1423,6 @@ export async function run(canvas, ui = {}) {
         // the file completions shown above the line (discovery made visible)
         completion: completion.matches.slice(),
       },
-      clip: { shown: clip.shown, scale: clip.scale, text: clip.text, glyphs: clip.shown && clip.text ? polarClip.layout(clip.text, { scale: clip.scale, poleLon: cam.lon0 }).glyphs.length : 0 },
       // Each block's Neovim buffer id (G5), so a test can prove one buffer per
       // block and that a switch is a switch, not a rewrite. null before the
       // buffer is made; a runtime handle, never saved.
@@ -1714,19 +1637,6 @@ export async function run(canvas, ui = {}) {
   }
   let lastT = performance.now();
 
-  // build the vertex buffer for the clipboard cap: each polar glyph becomes a
-  // quad through the same glyphQuad path as ordinary text, so it lives on the
-  // real sphere and is hidden round the back like everything else.
-  function polarBuffer(text, scale) {
-    const { glyphs } = polarClip.layout(text, { scale, poleLon: cam.lon0 });
-    const quad = [];
-    for (const g of glyphs) {
-      const cell = atlas.cellFor(g.ch) || atlas.white;
-      quad.push(...geometry.glyphQuad(g.lon, g.lat, capAdvance, capAdvance * atlas.lineRatio, cell));
-    }
-    return new Float32Array(quad);
-  }
-
   function draw(buf, { colour, solid, fade }) {
     gl.uniform1f(U.Solid, solid);
     gl.uniform1f(U.Fade, fade);
@@ -1862,16 +1772,6 @@ export async function run(canvas, ui = {}) {
         if (cam.sheets && activePaperEdge.length) draw(activePaperEdge, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
       }
       paintBlock(bufs.blocks[i], i, i === active);
-    }
-
-    // the clipboard cap, if shown: the yanked text wound around the north pole
-    if (clip.shown && clip.text) {
-      const capKey = `${clip.text}|${clip.scale}`;
-      if (capKey !== clipKey) {
-        clipBuf = polarBuffer(clip.text, clip.scale);
-        clipKey = capKey;
-      }
-      if (clipBuf.length) draw(clipBuf, { colour: COLOR_CLIP, solid: 0, fade: 1 });
     }
 
     if (Math.floor(performance.now() / 530) % 2 === 0) {

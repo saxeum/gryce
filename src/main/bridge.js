@@ -135,6 +135,16 @@ export function createBridge(client, { buf = 0, root } = {}) {
     await client.request("nvim_input", [keys]);
   }
 
+  // A bracketed paste, as phedit does: Neovim's nvim_paste handles multiline
+  // text, CRLF normalisation and insert/normal mode itself, so gryce neither
+  // splits lines nor synthesises <CR> -- it hands over the clipboard text and
+  // lets the engine decide what it means. (crlf=true, phase=-1: a whole paste.)
+  async function paste(text) {
+    await client.request("nvim_paste", [String(text ?? ""), true, -1]);
+    await enterTerminalJobMode();
+    return sync();
+  }
+
   // The whole key round-trip in one call: send the keys, then read the fresh
   // state. Neovim processes queued nvim_input before answering the next normal
   // RPC request on this channel (pinned by the real-nvim test in
@@ -276,6 +286,7 @@ export function createBridge(client, { buf = 0, root } = {}) {
     caret,
     input,
     press,
+    paste,
     mouse,
     setLines,
     get bufferId() { return buf; },
