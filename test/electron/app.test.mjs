@@ -171,16 +171,16 @@ test("Enter starts a new line: latitude drops, longitude returns to the margin",
   assert.ok(near(a.lat - c.lat, s.metrics.lineH, 1e-6), "dropped by one line height");
 });
 
-test("the bare wheel turns the balloon like a scroll: down moves the south up", async () => {
+test("ctrl+shift+wheel turns the balloon like a scroll: down moves the south up", async () => {
   await reset();
   await b.type("abc");
   await settle(); // let the caret follow stop, so lat0 is still to begin with
   const before = await state();
-  await b.wheel(+300); // scroll down, no ctrl: turns the balloon, not the camera
+  await b.wheel(+300, { ctrl: true, shift: true }); // meta turn, not zoom
   const after = await state();
   assert.ok(after.view.lat0 < before.view.lat0, "scrolling down lowers the latitude we look at");
-  assert.equal(after.view.camZoom, before.view.camZoom, "the bare wheel does not zoom");
-  await b.wheel(-300);
+  assert.equal(after.view.camZoom, before.view.camZoom, "the turn does not zoom");
+  await b.wheel(-300, { ctrl: true, shift: true });
   assert.ok(near((await state()).view.lat0, before.view.lat0, 1e-9), "and scrolling up comes back");
 });
 
@@ -456,7 +456,7 @@ test("typing does not drag the view back after a manual pan", async () => {
   // drag the balloon well off the field (drag() takes CSS px, the window is
   // 700x700; gryceState.w is device px, so do not use it here)
   const side = await b.eval("innerWidth");
-  await b.drag(side / 2, side / 2, side / 2 + 120, side / 2 + 40);
+  await b.drag(side / 2, side / 2, side / 2 + 120, side / 2 + 40, 5, { ctrl: true });
   await frame();
   const dragged = await state();
   assert.equal(dragged.view.following, false, "the drag released the follow");
@@ -475,13 +475,13 @@ test("a double click hands the camera back after a manual pan", async () => {
   await b.type("abcdefghij");
   await settle();
   const side = await b.eval("innerWidth");
-  await b.drag(side / 2, side / 2, side / 2 + 140, side / 2 + 30);
+  await b.drag(side / 2, side / 2, side / 2 + 140, side / 2 + 30, 5, { ctrl: true });
   await frame();
   assert.equal((await state()).view.manual, true, "manual after the drag");
-  // double click a point on the field: an explicit re-frame
+  // alt+double click a point on the field: an explicit re-frame
   const before = await state();
   const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat);
-  await b.dblclick(Math.round(at.x), Math.round(at.y));
+  await b.dblclick(Math.round(at.x), Math.round(at.y), { alt: true });
   await settle();
   const after = await state();
   assert.equal(after.view.manual, false, "the double click took the camera back");
@@ -654,7 +654,7 @@ test("double click picks the block, sets the caret, and takes its comfort zoom",
   const home = before.blocks[0].origin;
   const at = await projectPoint(home.lon + 3 * fontRad(before.blocks[0]), home.lat);
   assert.ok(at.x > 0 && at.x < before.w, "the target glyph is on screen");
-  await b.dblclick(Math.round(at.x), Math.round(at.y));
+  await b.dblclick(Math.round(at.x), Math.round(at.y), { alt: true });
   await settle();
   const after = await state();
   const b0 = after.blocks[0];
@@ -691,7 +691,7 @@ test("double click does not zoom out to fit a long block", async () => {
   // window -- the browser never delivered it, so the handler never ran.)
   const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat);
   assert.ok(at.x > 0 && at.x < before.w && at.y > 0 && at.y < before.h, "the target is on screen");
-  await b.dblclick(Math.round(at.x), Math.round(at.y));
+  await b.dblclick(Math.round(at.x), Math.round(at.y), { alt: true });
   await settle();
 
   const after = await state();
@@ -1233,29 +1233,29 @@ test("the prefix does not leak into Neovim (C-b c, not a typed c)", async () => 
   assert.equal(s.blocks[1].text, "", "and nothing was typed into it");
 });
 
-test("shift+drag selects in Neovim instead of rotating the balloon", async () => {
+test("bare drag selects in Neovim instead of rotating the balloon", async () => {
   await reset();
   await b.type("hello world");
   await settle();
   const before = await state();
   // a point near the block's start, and a drag to the right along the line
   const at = await projectPoint(before.blocks[0].origin.lon, before.blocks[0].origin.lat);
-  // shift hands the drag to Neovim (keymap-proposal §4): a visual selection, and
-  // the balloon must not rotate. The modifier has to travel on the mouse events.
-  await b.drag(Math.round(at.x), Math.round(at.y), Math.round(at.x) + 14, Math.round(at.y), 5, { shift: true });
+  // the bare pointer is Neovim's (phedit-style): a visual selection, and the
+  // balloon must not rotate.
+  await b.drag(Math.round(at.x), Math.round(at.y), Math.round(at.x) + 14, Math.round(at.y), 5);
   await frame();
   const after = await state();
   assert.equal(after.nvimMode, "v", "Neovim is in visual mode");
   assert.equal(after.view.lon0, before.view.lon0, "the balloon did not rotate");
 });
 
-test("shift+double-click word-selects in Neovim", async () => {
+test("bare double-click word-selects in Neovim", async () => {
   await reset();
   await b.type("alpha beta");
   await settle();
   const before = await state();
   const at = await projectPoint(before.blocks[0].origin.lon, before.blocks[0].origin.lat);
-  await b.dblclick(Math.round(at.x), Math.round(at.y), { shift: true });
+  await b.dblclick(Math.round(at.x), Math.round(at.y));
   await frame();
   assert.equal((await state()).nvimMode, "v", "Neovim is in visual mode over the word");
 });
@@ -1338,23 +1338,22 @@ test("a click is recorded with where it went", async () => {
   await b.click(Math.round(at.x), Math.round(at.y));
   await frame();
   const log = await b.eval("gryceInputLog()");
-  // the press is a drag-start; the release is where gryce decides it was a
-  // click and which block it hit, so the route lives on the "up" line.
+  // a bare click is forwarded to Neovim, not handled as a surface gesture.
   const line = log.split("\n").findLast((l) => l.includes("mouse up"));
-  assert.match(line, /route=click:select/, "a plain click selects a block");
+  assert.match(line, /->nvim.*route=nvim/, "a plain click goes to Neovim");
 });
 
-test("a shift+drag is recorded as going to Neovim", async () => {
+test("a bare drag is recorded as going to Neovim", async () => {
   await reset();
   await b.type("hello world");
   await settle();
   const st = await state();
   const at = await projectPoint(st.blocks[0].origin.lon, st.blocks[0].origin.lat);
-  await b.drag(Math.round(at.x), Math.round(at.y), Math.round(at.x) + 14, Math.round(at.y), 3, { shift: true });
+  await b.drag(Math.round(at.x), Math.round(at.y), Math.round(at.x) + 14, Math.round(at.y), 3);
   await frame();
   const log = await b.eval("gryceInputLog()");
   const down = log.split("\n").findLast((l) => l.includes("mouse down") && l.includes("->nvim"));
-  assert.ok(down, "the shift press is logged as going to Neovim");
+  assert.ok(down, "the bare press is logged as going to Neovim");
 });
 
 test("a wheel turn is recorded with its delta", async () => {

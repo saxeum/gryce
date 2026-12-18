@@ -37,6 +37,19 @@ export async function launch({ port = 9333 } = {}) {
       ws.send(JSON.stringify({ id: i, method, params }));
     });
   const on = (method, fn) => events.set(method, fn);
+  // Pointer/wheel handlers forward to Neovim asynchronously; wait for their
+  // queued round-trip before a caller reads state (same intent as key()).
+  const settleIdle = () =>
+    send("Runtime.evaluate", {
+      expression: `(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+        try { await Promise.resolve(globalThis.gryceIdle); } catch {}
+        await new Promise((r) => setTimeout(r, 0));
+        try { await Promise.resolve(globalThis.gryceIdle); } catch {}
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
 
   const cdp = {
     on,
@@ -167,6 +180,7 @@ export async function launch({ port = 9333 } = {}) {
         deltaY,
         modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0) | (alt ? 1 : 0),
       });
+      await settleIdle();
     },
     async drag(x0, y0, x1, y1, steps = 5, { ctrl = false, shift = false, alt = false } = {}) {
       // modifiers: 1 alt, 2 ctrl, 4 meta, 8 shift (Electron's bitmask) -- shift
@@ -184,20 +198,23 @@ export async function launch({ port = 9333 } = {}) {
         });
       }
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x1, y: y1, button: "left", clickCount: 1, modifiers });
+      await settleIdle();
     },
     async click(x, y, { ctrl = false, shift = false, alt = false } = {}) {
       const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0) | (alt ? 1 : 0);
       await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1, modifiers });
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1, modifiers });
+      await settleIdle();
     },
     // a double click, as the browser would synthesise it: two press/release
     // pairs with a rising clickCount, which is what fires the dblclick event
-    async dblclick(x, y, { ctrl = false, shift = false } = {}) {
-      const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0);
+    async dblclick(x, y, { ctrl = false, shift = false, alt = false } = {}) {
+      const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0) | (alt ? 1 : 0);
       for (const n of [1, 2]) {
         await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: n, modifiers });
         await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: n, modifiers });
       }
+      await settleIdle();
     },
     // a PNG screenshot, base64-decoded
     async screenshot() {

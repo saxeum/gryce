@@ -76,22 +76,21 @@ it. (See `docs/keymap-proposal.md`.)
 
 ### The pointer
 
-The rule mirrors the keyboard: **bare pointer is the surface, `shift` hands the
-pointer to Neovim.**
+The rule mirrors the keyboard: **bare pointer is Neovim's (phedit-style);
+mouse+modifier is a gryce meta gesture that has no Neovim equivalent.**
 
 | gesture | owner | behaviour |
 | --- | --- | --- |
-| drag | gryce | rotate the balloon |
-| wheel | gryce | turn the balloon north/south |
-| `ctrl`+wheel | gryce | zoom the camera |
-| `alt`+wheel | gryce | font step (the wheel twin of `ctrl+b +` / `-`) |
-| click | gryce | pick the nearest block, place the caret, re-aim |
-| `ctrl`+click | gryce | new block where you clicked |
-| double-click | gryce | pick the block, set the caret, comfort-zoom it |
-| **`shift`+drag** | **Neovim** | visual selection |
-| **`shift`+click** | **Neovim** | set Neovim's cursor |
-| **`shift`+double-click** | **Neovim** | select the word |
-| **`shift`+wheel** | **Neovim** | scroll the buffer |
+| click | Neovim | set Neovim's cursor (focusing the block under the pointer) |
+| drag | Neovim | visual selection |
+| double-click | Neovim | select the word |
+| wheel | Neovim | scroll the buffer |
+| `ctrl`+drag | gryce | rotate the balloon |
+| `ctrl`+click | gryce | activate the sheet, caret at its (0,0) (new block if empty) |
+| `ctrl`+wheel / `alt`+wheel | gryce | zoom the camera |
+| `ctrl`+shift+wheel | gryce | turn the balloon north/south |
+| `alt`+drag | gryce | move the block under the pointer; snap to a sheet on release |
+| `alt`+double-click | gryce | comfort-zoom the block |
 
 ### Files
 
@@ -141,9 +140,9 @@ and it is what the comfort zoom holds: `comfortZoom(ratio)` is the zoom at which
 one field spans the short side of the frame, `1/(FIELD_COLUMNS*ratio*
 BASE_FRACTION)`, clamped to the camera range. The `min(w,h)` in the balloon
 radius cancels, so the zoom depends only on the block's font scale. `START_ZOOM`
-is the comfort zoom of the standard scale; double click and Tab settle on the
-comfort zoom of whatever block they land on, so a whole buffer is on screen at a
-size you can read, whichever block you get to.
+is the comfort zoom of the standard scale; alt+double-click and `C-b n`/`C-b p`
+settle on the comfort zoom of the block that lands, so a whole buffer is on
+screen at a size you can read, whichever block you get to.
 
 The ratio floor is deliberately low (0.029 deg/glyph): on-screen size is
 `ratio * radiusPx`, and `radiusPx` grows with `camZoom`, so a ratio too small to
@@ -156,18 +155,18 @@ There is no word wrapping by design: a line runs on in longitude. The camera is
 pinned to the block rather than to the caret: it settles on the middle of the
 block's field -- an assumed 80 columns, so column 40 -- and holds there as you
 type, so the text does not drag sideways under a pinned caret. Latitude still
-follows the line you are on, so a tall block scrolls. Any manual rotation (drag,
-ctrl+arrows, wheel) releases the follow, so the camera never fights your hand;
-the next edit resumes it.
+follows the line you are on, so a tall block scrolls. Any manual rotation
+(ctrl+drag, `ctrl+arrows`, meta+wheel) releases the follow, so the camera never
+fights your hand; the next edit resumes it.
 
-There can be more than one text block on the balloon. ctrl+click drops a new
-one anchored wherever you clicked, at the standard scale; a plain click edits the
-block nearest the point, with the caret placed there; a double click puts the
-caret where you clicked and settles the view on the block's field at the comfort
-zoom. The block being edited is bright and carries the caret; the rest are
-dimmed. Tab cycles them -- landing on each block at its own comfort zoom, since
-the blocks carry separate font scales -- and Escape (in normal mode) takes back
-an empty block you just made.
+There can be more than one text block on the balloon. `C-b c` makes a new block
+at the view centre; `ctrl`+click activates the sheet under the pointer (starting
+a block there if the sheet is empty); `alt`+drag moves a block and snaps it to a
+sheet on release; `alt`+double-click settles on a block's comfort zoom. A bare
+click focuses the block under the pointer and is forwarded to Neovim, so bare
+pointer input edits text like phedit. The block being edited is drawn from
+Neovim's grid (bright, with its colours) and carries the caret; the rest are
+dimmed. `C-b n` / `C-b p` cycle blocks and `C-b d` takes back an empty one.
 
 `ctrl+shift+p` shows the clipboard wound around the north pole, scaled down:
 each line of the yanked text becomes a parallel of latitude, and the cap shrinks

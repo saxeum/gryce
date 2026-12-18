@@ -655,7 +655,7 @@ export async function run(canvas, ui = {}) {
         if (nv && nv.exitTerm) {
           queue(async () => {
             const r = await nv.exitTerm();
-            if (r && r.ok) applyNvimState(r);
+            if (r && r.ok) await applyNvimState(r);
             done(false);
           });
         }
@@ -687,7 +687,7 @@ export async function run(canvas, ui = {}) {
     if (!nv) { done(false); return; }
     queue(async () => {
       const r = await nv.input(seq);
-      if (r && r.ok) applyNvimState(r);
+      if (r && r.ok) await applyNvimState(r);
       // done(true): a keystroke can move the caret to a new line, and the field
       // follows the line (text.fieldAim). This is safe after the manual fix --
       // settleView respects cam.manual, so typing re-frames the line only when a
@@ -713,7 +713,7 @@ export async function run(canvas, ui = {}) {
     }
   }
 
-  function applyNvimState(st) {
+  async function applyNvimState(st) {
     const b = focusedBlock();
     if (typeof st.generation === "number" && st.generation !== engineGen) {
       if (engineGen !== null) onEngineRestart(); // not the first sync: a real restart
@@ -755,8 +755,11 @@ export async function run(canvas, ui = {}) {
     // Refresh the grid from the same buffer text, so the surface draws what
     // Neovim just showed. `fit` with the lines sizes the grid to them; the
     // session skips the resize when the size has not changed, so this is cheap
-    // on a keystroke that does not grow the buffer.
-    fetchGrid(b.text.split("\n"));
+    // on a keystroke that does not grow the buffer. Awaited: the grid is the
+    // only draw path for the active block, so a state read is not complete
+    // until its cells are here. Skip while Neovim is operator-pending: it
+    // defers every RPC call except get_mode, so a grid fit now would wedge.
+    if (!st.blocking) await fetchGrid(b.text.split("\n"));
   }
 
   // Point Neovim at the active block. Each block owns its own Neovim buffer
@@ -780,10 +783,10 @@ export async function run(canvas, ui = {}) {
         b.nvBuf = made.bufferId;
       }
       const r = await useBlockBuffer(b); // switch, and record whose reads these are
-      if (r && r.ok) applyNvimState(r);
+      if (r && r.ok) await applyNvimState(r);
       await nv.caret(line, col);
       const r2 = await nv.sync();
-      if (r2 && r2.ok) applyNvimState(r2);
+      if (r2 && r2.ok) await applyNvimState(r2);
       // Publish now: the switch set b.nvBuf and moved the caret, which the test
       // seam (and the HUD) should see without waiting for the next frame or key.
       publish();
@@ -815,7 +818,7 @@ export async function run(canvas, ui = {}) {
     if (!nv) { done(false); return Promise.resolve(); }
     return queue(async () => {
       const r = await nv.sync();
-      if (r && r.ok) applyNvimState(r);
+      if (r && r.ok) await applyNvimState(r);
       done(false);
     });
   }
@@ -831,12 +834,19 @@ export async function run(canvas, ui = {}) {
     "wheel",
     (e) => {
       e.preventDefault();
-      // There is one font size, so alt+wheel is no longer a font step: both
-      // alt and ctrl wheel zoom the camera (the wheel twin of the prefix +/-).
-      const rec = e.altKey || e.ctrlKey ? "zoom" : "turn";
-      journal(inputlog.wheelEvent(e, { route: rec }));
-      if (e.ctrlKey || e.altKey) view.zoomCamera(cam, e.deltaY, view.zoomDamp(cam.camZoom));
-      else view.releaseAim(view.turnBalloon(cam, e.deltaY));
+      const ctrl = e.ctrlKey || e.metaKey;
+      // Bare wheel is Neovim's (phedit-style): scroll the buffer under the pointer.
+      if (!ctrl && !e.altKey) {
+        journal(inputlog.wheelEvent(e, { route: "nvim", nvim: true }));
+        nvimMouseAt(e.deltaY < 0 ? "up" : "down", e.offsetX, e.offsetY, { button: "wheel" });
+        return;
+      }
+      // Mouse+modifier meta gestures: ctrl/alt+shift+wheel turns the surface,
+      // ctrl/alt+wheel zooms the camera.
+      const turn = e.shiftKey;
+      journal(inputlog.wheelEvent(e, { route: turn ? "turn" : "zoom" }));
+      if (turn) view.releaseAim(view.turnBalloon(cam, e.deltaY));
+      else view.zoomCamera(cam, e.deltaY, view.zoomDamp(cam.camZoom));
       dirty = true;
       hud();
     },
@@ -844,23 +854,32 @@ export async function run(canvas, ui = {}) {
   );
 
   let drag = null;
-  canvas.addEventListener("pointerdown", (e) => {
-    // shift+drag selects in Neovim (visual mode), not the balloon. The press
-    // anchors the selection at the cell under the pointer.
-    if (e.shiftKey) {
-      drag = { nvim: true, moved: false };
-      journal(inputlog.mouseEvent("down", e, { route: "nvim", nvim: true }));
-      nvimMouseAt("press", e.offsetX, e.offsetY);
-      canvas.setPointerCapture(e.pointerId);
-      return;
+  const buttonName = (n) => (n === 1 ? "middle" : n === 2 ? "right" : "left");
+  function worldAtEvent(e) {
+    return screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
+  }
+  // Focus the block under a bare pointer press (surface routing, not an edit):
+  // Neovim has one current buffer, so the block you click becomes the one it
+  // edits. The Neovim mouse event follows in the same queue.
+  function focusBlockAt(e) {
+    const ll = worldAtEvent(e);
+    if (!ll) return;
+    const hit = buffers.blockAt(bufs, ll.lon, ll.lat, m());
+    if (hit !== null && hit !== bufs.active) {
+      buffers.select(bufs, hit);
+      focusActiveBlock();
+      dirty = true;
     }
+  }
+  canvas.addEventListener("pointerdown", (e) => {
+    const ctrl = e.ctrlKey || e.metaKey;
     // alt+drag MOVES the block under the pointer (it snaps to a sheet on
     // release). The grab records the offset from the pointer to the block's
     // origin, so the block does not jump to the cursor on the first move. Only a
     // block the pointer is actually on can be grabbed; on empty space the gesture
     // does nothing (so it never silently teleports an unrelated block).
     if (e.altKey) {
-      const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
+      const ll = worldAtEvent(e);
       const hit = ll ? buffers.blockAt(bufs, ll.lon, ll.lat, m()) : null;
       journal(inputlog.mouseEvent("down", e, { route: hit === null ? "move-block:miss" : "move-block" }));
       if (hit === null) return; // nothing under the pointer: not a grab
@@ -873,8 +892,20 @@ export async function run(canvas, ui = {}) {
       hud();
       return;
     }
-    journal(inputlog.mouseEvent("down", e, { route: "drag" }));
-    drag = { x: e.clientX, y: e.clientY, moved: false };
+    // ctrl+drag rotates the surface; a ctrl+click with no movement activates
+    // the sheet under the pointer (meta gestures with no Neovim equivalent).
+    if (ctrl) {
+      journal(inputlog.mouseEvent("down", e, { route: "rotate" }));
+      drag = { rotate: true, x: e.clientX, y: e.clientY, moved: false };
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+    // Bare pointer is Neovim's, exactly as phedit forwards it (press/drag/release).
+    focusBlockAt(e);
+    const button = buttonName(e.button);
+    drag = { nvim: true, moved: false, button };
+    journal(inputlog.mouseEvent("down", e, { route: "nvim", nvim: true }));
+    nvimMouseAt("press", e.offsetX, e.offsetY, { button });
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", (e) => {
@@ -883,7 +914,7 @@ export async function run(canvas, ui = {}) {
     // while the pointer is down (the sheet it will land on is decided on
     // release), so the block tracks the cursor exactly.
     if (drag.move) {
-      const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
+      const ll = worldAtEvent(e);
       if (ll) {
         drag.moved = true;
         journal(inputlog.mouseEvent("move", e, { route: "move-block", drag: true }));
@@ -893,29 +924,31 @@ export async function run(canvas, ui = {}) {
       }
       return;
     }
-    // shift+drag extends the Neovim selection; the balloon does not move.
+    // ctrl+drag rotates the balloon with the surface under the pointer.
+    if (drag.rotate) {
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
+      journal(inputlog.mouseEvent("move", e, { route: "rotate", drag: true }));
+      view.releaseAim(view.rotateByPixels(cam, dx, dy, radius()));
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      dirty = true;
+      hud();
+      return;
+    }
+    // Bare drag extends the Neovim selection; the balloon does not move.
     if (drag.nvim) {
       if (!drag.moved) drag.moved = true;
       journal(inputlog.mouseEvent("move", e, { route: "nvim", nvim: true, drag: true }));
-      nvimMouseAt("drag", e.offsetX, e.offsetY);
-      return;
+      nvimMouseAt("drag", e.offsetX, e.offsetY, { button: drag.button });
     }
-    journal(inputlog.mouseEvent("move", e, { route: "rotate" }));
-    const dx = e.clientX - drag.x;
-    const dy = e.clientY - drag.y;
-    if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
-    view.releaseAim(view.rotateByPixels(cam, dx, dy, radius()));
-    drag.x = e.clientX;
-    drag.y = e.clientY;
-    dirty = true;
-    hud();
   });
   canvas.addEventListener("pointerup", (e) => {
-    // shift: hand the pointer to Neovim. A drag releases the visual selection
-    // where the pointer ended; a bare press sets the cursor to that cell.
+    // bare pointer: release Neovim's visual selection where the pointer ended.
     if (drag && drag.nvim) {
       journal(inputlog.mouseEvent("up", e, { route: "nvim", nvim: true, dragMoved: drag.moved }));
-      nvimMouseAt(drag.moved ? "release" : "release", e.offsetX, e.offsetY);
+      nvimMouseAt("release", e.offsetX, e.offsetY, { button: drag.button });
       drag = null;
       canvas.releasePointerCapture(e.pointerId);
       return;
@@ -927,7 +960,7 @@ export async function run(canvas, ui = {}) {
     if (drag && drag.move) {
       journal(inputlog.mouseEvent("up", e, { route: "move-block:drop", dragMoved: drag.moved }));
       if (drag.moved) {
-        const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
+        const ll = worldAtEvent(e);
         // Snap to the sheet under the pointer. Past the limb screenToLonLat gives
         // null; then snap by where the block itself now sits, so a drop always
         // lands on a sheet corner rather than leaving the block unsnapped.
@@ -950,51 +983,37 @@ export async function run(canvas, ui = {}) {
       canvas.releasePointerCapture(e.pointerId);
       return;
     }
-    if (drag && !drag.moved) {
-      journal(inputlog.mouseEvent("up", e, { route: (e.ctrlKey || e.metaKey) ? "click:sheet" : "click:select" }));
-      const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
-      if (ll) {
-        // ctrl+click ACTIVATES the sheet under the pointer: the block that owns
-        // it becomes active and its caret goes to the sheet's top-left, (0,0).
-        // On an empty sheet there is no block to focus, so one is started there
-        // (anchored to the sheet corner) -- the old "new block under the
-        // pointer". A plain click still picks the nearest block and places its
-        // caret at the click.
-        if (e.ctrlKey || e.metaKey) {
+    // ctrl+drag without movement is ctrl+click: activate the sheet under the
+    // pointer, caret at its (0,0). A ctrl+drag that moved already rotated.
+    if (drag && drag.rotate) {
+      if (!drag.moved) {
+        journal(inputlog.mouseEvent("up", e, { route: "click:sheet" }));
+        const ll = worldAtEvent(e);
+        if (ll) {
           activateSheetAt(ll.lon, ll.lat);
-        } else {
-          const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
-          buffers.select(bufs, n.block, n.caret);
-          focusActiveBlock(); // Neovim must follow the block and caret
+          dirty = true;
+          settleView(false, true); // a click is an explicit re-frame
+          hud();
         }
-        dirty = true;
-        settleView(false, true); // a click is an explicit re-frame
-        hud();
+      } else {
+        journal(inputlog.mouseEvent("up", e, { route: "rotate-end", dragMoved: true }));
       }
-    } else if (drag) {
-      journal(inputlog.mouseEvent("up", e, { route: "drag-end" }));
     }
     drag = null;
     canvas.releasePointerCapture(e.pointerId);
   });
 
-  // double click: pick the block under the pointer, put the caret where you
-  // clicked, and settle the view on that block at the comfort zoom -- a whole
-  // 80-column field across the frame, not the block squeezed to fit. Framing the
-  // whole block used to zoom a long line right out, the opposite of what you
-  // want when you double click a word. The pan eases (aimAt), the zoom is set at
-  // once.
+  // Bare double-click is Neovim's word-select: the browser already delivered two
+  // bare press/release pairs (forwarded to Neovim above), and two pairs in one
+  // cell is Neovim's word-select. Sending another event here would make four
+  // clicks (visual-block). alt+double-click is gryce's comfort zoom instead.
   canvas.addEventListener("dblclick", (e) => {
-    // shift+double-click is Neovim's word-select. It needs NO events here: the
-    // browser already delivered two shift+pointerdown/up pairs (the same
-    // press/release sequence the pointerdown/up handlers forward to Neovim), and
-    // two pairs of press/release in one cell IS Neovim's word-select (verified:
-    // it enters visual mode `v`). Sending a second sequence here would make four
-    // clicks -- Neovim's *visual-block* (`<C-v>`) -- so this handler only has to
-    // stay out of gryce's own double-click.
-    journal(inputlog.mouseEvent("dblclick", e, { route: e.shiftKey ? "nvim" : "zoom-block" }));
-    if (e.shiftKey) return;
-    const ll = screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
+    if (!e.altKey) {
+      journal(inputlog.mouseEvent("dblclick", e, { route: "nvim", nvim: true }));
+      return;
+    }
+    journal(inputlog.mouseEvent("dblclick", e, { route: "zoom-block" }));
+    const ll = worldAtEvent(e);
     if (!ll) return;
     const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
     buffers.select(bufs, n.block, n.caret);
@@ -1022,28 +1041,27 @@ export async function run(canvas, ui = {}) {
     focusActiveBlock(); // Neovim must follow the block and caret
   }
 
-  // Hand a screen point to Neovim as a pointer event: project it onto the active
-  // block, take the caret slot there, and send its (line, code-unit col) to the
-  // bridge, which converts to a byte column and calls nvim_input_mouse. Only the
-  // active block can be selected, which is right: one Neovim buffer follows the
-  // active block (milestone 1). A press/drag/release is visual mode; a
-  // double-click is a word-select (keymap-proposal §4).
-  function nvimMouseAt(action, offsetX, offsetY) {
+  // Hand a screen point to Neovim as a pointer event, exactly as phedit does:
+  // project it onto the active block, take the caret slot there, and send its
+  // (line, code-unit col) to the bridge, which converts to a byte column and
+  // calls nvim_input_mouse. Only the active block can be selected because one
+  // Neovim buffer follows the active block. A press/drag/release is visual mode;
+  // two clicks are a word-select; a wheel scrolls the buffer.
+  function nvimMouseAt(action, offsetX, offsetY, opts = {}) {
     if (!nv) return;
     const ll = screenToLonLat(offsetX * dpr, offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
     if (!ll) return;
     const b = bk();
-    const carets = text.nearestCaret(b.text, ll.lon, ll.lat, metricsFor(b), b.origin);
-    b.caret = carets;
-    const { line, col } = text.lineCol(b.text, b.caret);
+    const caret = text.nearestCaret(b.text, ll.lon, ll.lat, metricsFor(b), b.origin);
+    const { line, col } = text.lineCol(b.text, caret);
     // Do the mouse call AND the re-sync inside one queued step: calling resync()
     // here would queue a second job behind this one and deadlock (each waits for
     // the other), so the sync is inlined.
     queue(async () => {
-      const r = await nv.mouse(action, line, col);
+      const r = await nv.mouse(action, line, col, opts.button || "left", opts.mod || "");
       if (r && r.ok) {
         const st = await nv.sync();
-        if (st && st.ok) applyNvimState(st);
+        if (st && st.ok) await applyNvimState(st);
       }
       done(false);
     });
@@ -1110,7 +1128,7 @@ export async function run(canvas, ui = {}) {
           } else {
             r = await nv.open([""]);
           }
-          if (r && r.ok) applyNvimState(r);
+          if (r && r.ok) await applyNvimState(r);
           settleView(true, true);
           hud();
         });
@@ -1511,12 +1529,10 @@ export async function run(canvas, ui = {}) {
       carryKey = key;
       dirty = false;
     }
-    // the active block, if Neovim's grid is available, is drawn from the grid --
-    // per-cell colour, and the selection as highlight backgrounds. An inactive
-    // block is frozen text (Neovim is not showing it), so it stays on the text
-    // path, dim. A block whose text the atlas cannot fully draw still falls back
-    // to the text path, so a glyph the grid would skip is not lost.
-    const useGrid = grid && buffers.count(bufs) >= 1 && !nvimBuftype;
+    // The active block is drawn ONLY from Neovim's grid (per-cell colour, and
+    // the selection as highlight backgrounds). An inactive block is frozen text
+    // (Neovim is not showing it), so it stays on the text path, dim. There is
+    // no text fallback for the active block.
     const active = bufs.active;
 
     // Draw one block. Split out so the pass can draw the active block LAST:
@@ -1525,7 +1541,8 @@ export async function run(canvas, ui = {}) {
     // the one you are editing must be the one you can read -- "the active sheet
     // renders on top".
     const paintBlock = (b, i, isActive) => {
-      if (isActive && useGrid && grid.cells.length) {
+      if (isActive) {
+        if (!grid || !grid.cells.length) return;
         const ck = `${key}|${grid.t}|${b.origin.lon},${b.origin.lat}`;
         if (ck !== cellBufKey) {
           const { fg, bg } = gridColourFns();
@@ -1538,7 +1555,7 @@ export async function run(canvas, ui = {}) {
         if (cellBuf.length) draw(cellBuf, { colour: [1, 1, 1, 1], solid: 0, fade: 1 });
         return;
       }
-      draw(blockBufs[i], { colour: isActive ? COLOR_TEXT : COLOR_TEXT_DIM, solid: 0, fade: 1 });
+      draw(blockBufs[i], { colour: COLOR_TEXT_DIM, solid: 0, fade: 1 });
     };
 
     // The draw order: the inactive blocks first (dim, in array order), then the
@@ -1602,12 +1619,12 @@ export async function run(canvas, ui = {}) {
         if (made && made.ok) {
           b0.nvBuf = made.bufferId;
           const r = await nv.useBuffer(made.bufferId);
-          if (r && r.ok) { applyNvimState(r); dirty = true; hud(); }
+          if (r && r.ok) { await applyNvimState(r); dirty = true; hud(); }
           return;
         }
       }
       const r = await nv.open(b0.text.split("\n"));
-      if (r && r.ok) { applyNvimState(r); dirty = true; hud(); }
+      if (r && r.ok) { await applyNvimState(r); dirty = true; hud(); }
     });
   }
   // Attach the grid (Neovim as a UI) once, so the active block can be drawn from

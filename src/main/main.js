@@ -145,9 +145,11 @@ ipcMain.handle("gryce:nv:caret", async (_e, line, col) => {
   }
 });
 
-ipcMain.handle("gryce:nv:mouse", async (_e, action, line, col) => {
+ipcMain.handle("gryce:nv:mouse", async (_e, action, line, col, button, mod) => {
   try {
-    return { ok: true, ...(await bridge.mouse(String(action), Number(line), Number(col))) };
+    return { ok: true, ...(await bridge.mouse(String(action), Number(line), Number(col), {
+      button: String(button || "left"), mod: String(mod || ""),
+    })) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
