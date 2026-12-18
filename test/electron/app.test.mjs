@@ -4,9 +4,9 @@
  *   node test/electron/runner.mjs     (launches the app, then runs this file)
  *
  * The app publishes globalThis.gryceState each frame, so the tests read the
- * same numbers the renderer used, not a re-derived guess -- and its ":" file
- * commands go to the real filesystem through the preload bridge, so the file
- * tests read and write real files on disk.
+ * same numbers the renderer used, not a re-derived guess -- and Neovim's ":"
+ * file commands go to the real filesystem, so the file tests read and write
+ * real files on disk.
  */
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -1063,56 +1063,26 @@ test("loading a document replaces the block set", async () => {
   assert.equal(s.blocks[0].fontDeg, 0.5, "the old per-block font is ignored; the one size holds");
 });
 
-// --- the ":" command line, reading and writing files by name ---------------
+// --- Neovim's command line and file IO ------------------------------------
 
-// Type ":" then a command, and press Enter. Mirrors how a person drives it:
-// ":" only reaches the command line from *normal* mode, so drop out of insert
-// first if we are in it (a person would press Escape the same way).
-async function ex(line) {
-  // gryce's command line is behind the prefix now (keymap-proposal §3): bare ":"
-  // is Neovim's own, and "C-b :" is gryce's. Drop to Neovim's normal mode first,
-  // as a person would -- the tests assert normal mode is where a command leaves
-  // you, and gryce's line is local chrome that never changes Neovim's mode.
-  if ((await state()).mode !== "normal") {
-    await b.key("Escape");
-    await frame();
-  }
-  await b.gryce(":");
-  await b.type(line);
-  await b.key("Enter");
-  await frame();
-}
-
-// the sandbox dir the file API is rooted at, for reading back what ":w" wrote
+// The sandbox dir Neovim's cwd is rooted at, for reading back what :e/:w wrote
 const SANDBOX = process.env.GRYCE_SANDBOX || "";
 
-test("C-b : opens gryce's command line, and Escape closes it", async () => {
-  await reset();
-  await b.key("Escape"); // insert -> normal
-  await frame();
-  assert.equal((await state()).mode, "normal");
-  await b.gryce(":"); // the prefix reaches gryce's line
-  await frame();
-  const open = await state();
-  assert.equal(open.mode, "command", "in command mode");
-  assert.equal(open.cmdline.line, "", "with an empty line");
-  // the line is a real DOM element, shown while in command mode
-  assert.ok(await b.eval("document.querySelector('#cmdline').hasAttribute('data-show')"), "the line is visible");
-  await b.key("Escape");
-  await frame();
-  assert.equal((await state()).mode, "normal", "Escape backs out to normal");
-  assert.ok(!(await b.eval("document.querySelector('#cmdline').hasAttribute('data-show')")), "and hides the line");
-});
-
-test("a bare ':' is Neovim's, not gryce's", async () => {
-  // keymap-proposal §3: ":" forwards to Neovim; gryce's own line is C-b :.
+test("a bare ':' is Neovim's; C-b : is not a gryce command", async () => {
   await reset();
   await b.key("Escape"); // insert -> normal, where ":" means command mode
   await frame();
+  // C-b : was gryce's own command line; it is retired because Neovim owns ":".
+  await b.gryce(":");
+  await frame();
+  let s = await state();
+  assert.equal(s.mode, "normal", "C-b : did not open a command line");
+  assert.equal(s.nvimMode, "n", "and did not reach Neovim");
+  assert.ok(!(await b.eval('document.querySelector("#cmdline").hasAttribute("data-show")')), "the line stays hidden");
+  // a bare ":" is Neovim's
   await b.key(":");
   await frame();
-  const s = await state();
-  assert.equal(s.cmdline.open, false, "gryce's own line did not open");
+  s = await state();
   assert.equal(s.nvimMode, "c", "Neovim is on its command line");
   await b.key("Escape");
   await frame();
@@ -1172,35 +1142,6 @@ test("Neovim's '/' search line shows too, and the caret tracks the position", as
   await frame();
 });
 
-test("typing on gryce's command line edits it", async () => {
-  await reset();
-  await b.key("Escape");
-  await b.gryce(":");
-  await b.type("e hello.c");
-  const typed = await state();
-  assert.equal(typed.cmdline.line, "e hello.c", "the line holds what was typed");
-  assert.equal(typed.text, "", "and none of it went into the buffer");
-  await b.key("Escape"); // leave the line as we found it, not open
-  await frame();
-});
-
-test(":e reads a file by name into the active block", async () => {
-  await reset();
-  assert.ok(SANDBOX, "the runner provided a sandbox dir");
-  const name = "read-me.txt";
-  const body = "hello from a file\nsecond line";
-  const fs = await import("node:fs");
-  fs.writeFileSync(`${SANDBOX}/${name}`, body);
-  await ex(`e ${name}`);
-  // the read is async; give it a beat, then check it landed
-  await b.eval("new Promise(r => setTimeout(r, 150))");
-  const after = await state();
-  assert.equal(after.blocks[0].text, body, "the file's text is in the buffer");
-  assert.equal(after.blocks[0].path, name, "and the block remembers the name");
-  assert.equal(after.blocks[0].dirty, false, "a freshly read block is not dirty");
-  assert.equal(after.mode, "normal", "running a command leaves command mode");
-});
-
 // The bug the user hit: a BARE ":" line is Neovim's own, and Neovim's own :e on
 // a modified buffer opens a NEW buffer. With a stale handle the block would
 // later re-focus the abandoned buffer (the text appeared to revert), and a
@@ -1248,96 +1189,6 @@ test("a typed '<' reaches the buffer", async () => {
   await b.type("b");
   await b.eval("new Promise(r => setTimeout(r, 150))");
   assert.equal((await state()).text, "a<b", "the literal '<' is in the buffer");
-});
-
-test(":w writes the buffer to a file by name", async () => {
-  await reset();
-  const name = "written-by-gryce.txt";
-  await b.type("written on the balloon");
-  await b.key("Escape"); // to normal
-  await b.gryce(":"); // gryce's line (bare ":" is Neovim's now)
-  await b.type(`w ${name}`);
-  await b.key("Enter");
-  await b.eval("new Promise(r => setTimeout(r, 200))");
-  const fs = await import("node:fs");
-  const onDisk = fs.readFileSync(`${SANDBOX}/${name}`, "utf8");
-  assert.equal(onDisk, "written on the balloon", "the file on disk has the buffer");
-  const after = await state();
-  assert.equal(after.blocks[0].path, name, "the block now names the file");
-  assert.equal(after.blocks[0].dirty, false, "and is no longer dirty");
-});
-
-test(":w with no name writes back to the block's own file", async () => {
-  await reset();
-  const name = "named-once.txt";
-  const fs = await import("node:fs");
-  fs.writeFileSync(`${SANDBOX}/${name}`, "original");
-  await ex(`e ${name}`);
-  await b.eval("new Promise(r => setTimeout(r, 150))");
-  await b.key("i"); // after ":" we are in normal mode; go back to insert
-  await b.type("plus ");
-  await b.key("Escape");
-  await ex("w"); // no name: writes back to named-once.txt
-  await b.eval("new Promise(r => setTimeout(r, 200))");
-  assert.equal(fs.readFileSync(`${SANDBOX}/${name}`, "utf8"), "plus original", "wrote back to its own name");
-});
-
-test(":wq writes the file and clears the block", async () => {
-  await reset();
-  const name = "and-quit.txt";
-  await b.type("write me then go");
-  await ex(`wq ${name}`);
-  await b.eval("new Promise(r => setTimeout(r, 200))");
-  const fs = await import("node:fs");
-  assert.equal(fs.readFileSync(`${SANDBOX}/${name}`, "utf8"), "write me then go", "the file was written");
-  const after = await state();
-  assert.equal(after.blocks[0].text, "", "and the block was cleared");
-  assert.equal(after.blocks[0].path, null, "and its name forgotten");
-});
-
-test(":e of a missing file reports it and changes nothing", async () => {
-  await reset();
-  await b.type("keep me");
-  await b.key("Escape");
-  await ex("e does-not-exist.c");
-  await b.eval("new Promise(r => setTimeout(r, 150))");
-  const after = await state();
-  assert.equal(after.blocks[0].text, "keep me", "the buffer is untouched");
-  assert.ok(after.cmdline.error, "and the line shows the error");
-});
-
-test("an unknown command is reported, not run", async () => {
-  await reset();
-  await b.type("safe");
-  await b.key("Escape");
-  await ex("frobnicate");
-  const after = await state();
-  assert.match(after.cmdline.error, /not a command/);
-  assert.equal(after.blocks[0].text, "safe", "nothing happened to the buffer");
-});
-
-test(":e refuses to discard unsaved changes unless banged", async () => {
-  await reset();
-  await b.type("unsaved work");
-  await b.key("Escape");
-  await ex("e other.c");
-  await b.eval("new Promise(r => setTimeout(r, 150))");
-  const refused = await state();
-  assert.equal(refused.blocks[0].text, "unsaved work", "the dirty buffer is kept");
-  assert.match(refused.cmdline.error, /unsaved/);
-});
-
-test(":q clears the buffer; :q! discards a dirty one", async () => {
-  await reset();
-  await b.type("something");
-  await b.key("Escape");
-  await ex("q");
-  const refused = await state();
-  assert.equal(refused.blocks[0].text, "something", "a dirty buffer is not quit");
-  await ex("q!");
-  const gone = await state();
-  assert.equal(gone.blocks[0].text, "", "forced quit clears it");
-  assert.equal(gone.blocks[0].path, null, "and forgets the file name");
 });
 
 // --- the keymap refactor: prefix, Neovim by default, Electron menu ----------

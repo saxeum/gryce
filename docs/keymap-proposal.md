@@ -60,7 +60,6 @@ Every keydown goes to Neovim, with one exception: the **prefix chord** (default
 | `g` | toggle the graticule | `` ` `` |
 | `v` | show / hide the other sheets | — |
 | `[` / `]` | polar cap smaller / larger | `ctrl+shift+[ ]` |
-| `:` | gryce command line (block list, etc.) | `:` in normal mode |
 | `?` / `h` | a cheat-sheet overlay (like `C-b ?`) | — |
 | `C-b` | send a literal `C-b` to Neovim | — |
 | `q` | quit | — |
@@ -72,9 +71,8 @@ Notes:
   This is the user's explicit requirement, and the rule it implies is general:
   *a key Neovim owns is never intercepted; gryce commands live behind the
   prefix.*
-- **`:` forwards to Neovim.** gryce's own `:` line (`excmd`) retires per
-  `neovim-plan.md` §7; `C-b :` is gryce's small command line, not a `:`-for-`:`
-  clone.
+- **`:` forwards to Neovim.** gryce's old `C-b :` command line and `excmd.js`
+  are retired; Neovim owns `:` and file IO, so there is no second parser.
 - **The prefix is configurable** (an env var / a `gryce.json` field). `C-b` is
   the default because it is the tmux default, it is free, and the muscle memory
   transfers.

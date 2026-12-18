@@ -21,15 +21,13 @@ npm start       # or: make gryce
 
 The renderer is a plain WebGL2 canvas: `src/renderer/index.html` + `gryce.js`, nothing
 Electron-specific in it, so the app logic stays in plain, testable modules.
-What Electron adds is the two things a sandboxed page cannot do, both in
-`main.js`:
+What Electron adds is two things a sandboxed page cannot do:
 
-- **the filesystem.** The `:` commands (`:e hello.c`, `:w hello.c`) name real
-  files. The renderer has no Node (on purpose), so it asks over IPC and the main
-  process does the read and write, confined to a root directory (`GRYCE_ROOT`,
-  the launch cwd by default; a path that escapes it is refused, by
-  `servePath.js`). The bridge is `preload.cjs` -- exactly two calls, read and
-  write, nothing else crosses.
+- **the editing engine and its file IO.** The `:` commands (`:e hello.c`,
+  `:w hello.c`) are Neovim's own and operate on real files from Neovim's cwd
+  (`GRYCE_ROOT`, the launch cwd by default). Neovim is **not confined** today:
+  its `:w` can write outside `GRYCE_ROOT`. A single confinement mechanism
+  (bwrap) is a separate milestone; there is no parallel gryce file API.
 - **serving the app.** The shaders are fetched by relative URL, and a `file://`
   page cannot fetch its neighbours under Chromium's rules, so an `app://` scheme
   serves the app directory from disk. Ordinary protocol work: no Node in the
@@ -72,7 +70,6 @@ it. (See `docs/keymap-proposal.md`.)
 | `g` | toggle the graticule |
 | `[` / `]` | polar cap smaller / larger |
 | `t` | leave terminal job mode (a terminal you opened with `:terminal`) |
-| `:` | gryce's small command line (block list, etc.) |
 | `?` / `h` | the cheat-sheet |
 | `ctrl+b` | send a literal `ctrl+b` to Neovim |
 | `q` | quit |
@@ -102,8 +99,8 @@ pointer to Neovim.**
 real file, and the buffer's name is the block's path (a bare `:w` writes back to
 the file you `:e`'d). While you type a file name, the candidates are listed above
 the command line -- the wildmenu a terminal Neovim would paint, which the embed
-would otherwise lose. A path resolves inside `GRYCE_ROOT`; one that escapes it is
-refused.
+would otherwise lose. Paths resolve against Neovim's cwd (`GRYCE_ROOT`); Neovim
+is not confined yet -- see the note under Run.
 
 The **gryce document** (every block, its origin, ratio and which is active, as
 JSON) is separate and stays gryce's, on `ctrl+b s` / `ctrl+b o`.
@@ -242,28 +239,26 @@ The code sits under `src/`, split the way Electron splits a process:
 
 ```
 src/
-  main/       main.js      the main process: window, file IPC, app:// scheme
-              servePath.js resolve a ":" path against a base dir, or refuse it. Pure.
-  preload/    preload.cjs  the renderer's only door to the filesystem: read/write
+  main/       main.js      the main process: window, app:// scheme, Neovim bridge
+              servePath.js resolve an app:// path against the renderer dir, or refuse it. Pure.
+  preload/    preload.cjs  the renderer's only doors to Neovim, grid and input log
   renderer/   index.html   the page
               gryce.js     the glue: wires the modules to WebGL2, keyboard, pointer
               gryce.vert / gryce.frag
-              atlas.js buffers.js excmd.js files.js geometry.js gridcolour.js
-              messageline.js polarClip.js serialize.js sphere.js text.js
+              atlas.js buffers.js geometry.js gridcolour.js
+              messageline.js polarClip.js serialize.js text.js
               view.js                                              (the pure core)
 test/         the unit suite, and test/electron/ for the integration suite
 ```
 
-The route a keystroke takes: the page (renderer) → `gryce.js` → a pure module
-(`text`, `view`, …) → WebGL2. A `:` file command leaves the renderer only through
-`preload.cjs`, into `main.js`, which does the `fs` work inside `GRYCE_ROOT`
-(guarded by `servePath.js`).
+The route a keystroke takes: the page (renderer) → `gryce.js` → Neovim over the
+bridge (`preload.cjs` → `main.js`), then state back to `gryce.js` → WebGL2.
+Neovim owns `:` and file IO; gryce keeps only the surface.
 
 | file | what it is |
 | --- | --- |
-| `renderer/sphere.js` | lon/lat <-> screen geometry. Pure. The shader mirrors `project`. |
-| `renderer/text.js` | a block's string, its caret, word motions, and where each glyph lands. Pure. |
-| `renderer/excmd.js` | gryce's own ":" line (C-b :): a line of text -> a parsed command. Pure. |
+| `renderer/surface.js` | curved-sheet projection. Pure. The shader mirrors `project`. |
+| `renderer/text.js` | a block's string, caret index and where each glyph lands. Pure. |
 | `renderer/gridcolour.js` | a Neovim grid cell's hl id -> an rgba. Pure. |
 | `renderer/messageline.js` | the message grid (cmdline/messages/:echo) -> coloured runs. Pure. |
 | `renderer/serialize.js` | the save/load format: the block set <-> a plain object. Pure. |
@@ -272,13 +267,12 @@ The route a keystroke takes: the page (renderer) → `gryce.js` → a pure modul
 | `renderer/view.js` | the camera and every control, as pure state transitions. |
 | `renderer/geometry.js` | model -> vertex buffers (glyph quads, graticule). Pure. |
 | `renderer/atlas.js` | the glyph atlas; cell uv layout is pure, upload touches GL. |
-| `renderer/files.js` | reading and writing a file by name, over the installed backend. |
 | `renderer/gryce.js` | the glue: wires the modules to WebGL2, the keyboard, the pointer. |
 | `renderer/inputlog.js` | the per-session keyboard/mouse record: event -> a log line. Pure. |
-| `main/servePath.js` | resolve a ":" path against a base dir, or refuse it. Pure. |
+| `main/servePath.js` | resolve an `app://` path against the renderer dir, or refuse it. Pure. |
 | `main/logsink.js` | append the renderer's input log to one file per session. |
-| `main/main.js` | the Electron main process: the window, the file IPC, the app:// scheme. |
-| `preload/preload.cjs` | the renderer's only door to the filesystem: read and write, nothing more. |
+| `main/main.js` | the Electron main process: the window, the Neovim bridge, the app:// scheme. |
+| `preload/preload.cjs` | the renderer's only doors to Neovim, the grid and the input log. |
 
 ## Tests
 
@@ -292,8 +286,8 @@ The unit tests need nothing but Node. The integration suite drives the real
 Electron app over the DevTools protocol, using only Node built-ins (no
 puppeteer/playwright), via `test/electron/cdp.mjs`. `test/electron/runner.mjs`
 launches the app with `GRYCE_ROOT` pointed at a scratch temp dir and attaches to
-it, so the file tests read and write real files on disk through the preload
-bridge and never touch the repo.
+it, so the file tests read and write real files on disk through Neovim and never
+touch the repo.
 
 The click-geometry tests read `devicePixelRatio` when projecting a point, so
 they hold whether the window is 1x or HiDPI. The app publishes
