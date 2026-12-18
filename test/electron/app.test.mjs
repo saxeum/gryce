@@ -12,6 +12,9 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { launch } from "./cdp.mjs";
 import { readFileSync, existsSync } from "node:fs";
+// the camera limits are pure data, so the test can assert against the ceiling
+// the app actually clamps to rather than a magic number that drifts from it
+import { LIMITS } from "../../src/renderer/view.js";
 
 let b;
 // the app publishes gryceState synchronously on every input, so a plain read is
@@ -248,9 +251,6 @@ test("panning the sheet far in longitude carries the text out of the window", as
 test("beyond the limb the sheet is not drawn: no text pixels after panning away", async () => {
   await reset();
   await b.type("HELLO");
-  // hide the overlay chrome (hud, toast): it is DOM text, not the sheet,
-  // and its bright pixels would be mistaken for drawn glyphs
-  await b.eval("for (const id of ['hud','toast','cheat']) document.querySelector('#'+id).style.display='none'");
   const front = await brightPixels();
   assert.ok(front > 0, "text is drawn when the sheet faces us");
   for (let i = 0; i < 60; i++) await b.gryce("ArrowRight");
@@ -741,10 +741,16 @@ test("the zoom step is finer once the camera is zoomed in", async () => {
   await b.wheel(-100, { ctrl: true });
   const fracAtReading = (await state()).view.camZoom / atReadingZoom.view.camZoom;
   await b.wheel(+100, { ctrl: true }); // undo
-  // zoom in a long way, then measure a notch again
-  for (let i = 0; i < 25; i++) await b.wheel(-300, { ctrl: true });
+  // Zoom in, then measure a notch again. The COUNT matters: the camera clamps at
+  // LIMITS.camMax (view.js), and a handful of notches of -300 reach it -- after
+  // that the camera is pinned, so a "notch" is a no-op and frac is exactly 1.
+  // The test used 25 notches, which saturate on every run; that made the final
+  // assertion (frac > 1) impossible. Six notches land well below the ceiling, so
+  // the measurement is of the zoom curve rather than of the clamp.
+  for (let i = 0; i < 6; i++) await b.wheel(-300, { ctrl: true });
   const zoomed = await state();
   assert.ok(zoomed.view.camZoom > atReadingZoom.view.camZoom, "we are zoomed in");
+  assert.ok(zoomed.view.camZoom < LIMITS.camMax, `still below the clamp, so a notch can move (${zoomed.view.camZoom.toFixed(2)} < ${LIMITS.camMax})`);
   await b.wheel(-100, { ctrl: true });
   const fracZoomed = (await state()).view.camZoom / zoomed.view.camZoom;
   assert.ok(fracZoomed < fracAtReading, `finer when zoomed in (${fracZoomed.toFixed(4)} < ${fracAtReading.toFixed(4)})`);
@@ -1414,12 +1420,18 @@ async function gridPixels() {
   return n;
 }
 
-// count pixels bright enough to be text
+// count pixels bright enough to be text. The overlay chrome is DOM text, not
+// the sheet -- the hud and toast, the key helper, the ":" line (which shows
+// Neovim's "-- INSERT --" from the grid) and the completion list -- and its
+// bright pixels would be counted as drawn glyphs. So hide it for the capture and
+// put it back afterwards: #cmdline is bright green along the bottom edge, where
+// it survives a sheet panned away (the "beyond the limb" case), but it is also
+// asserted visible by another test, so the hide must not leak.
 async function brightPixels() {
-  // The overlay chrome (hud, toast) is DOM text, not the balloon; its bright
-  // pixels would be counted as drawn glyphs, so hide it first.
-  await b.eval("for (const id of ['hud','toast','cheat']) { const el=document.querySelector('#'+id); if (el) el.style.display='none'; }");
+  const ids = "['hud','toast','cheat','cmdline','complete']";
+  await b.eval(`for (const id of ${ids}) { const el = document.querySelector('#' + id); if (el) el.style.display = 'none'; }`);
   const p = await b.pixels();
+  await b.eval(`for (const id of ${ids}) { const el = document.querySelector('#' + id); if (el) el.style.display = ''; }`);
   let n = 0;
   for (let i = 0; i < p.data.length; i += 4) if (p.data[i + 1] > 140) n++;
   return n;
