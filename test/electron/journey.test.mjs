@@ -199,6 +199,7 @@ test("journey: move the camera and the blocks", async () => {
     ["type a line", async () => { await b.type("camera and blocks"); }],
     ["zoom in (ctrl+wheel)", async () => { for (let i = 0; i < 4; i++) await b.wheel(-300, { ctrl: true }); }],
     ["zoom back out", async () => { for (let i = 0; i < 4; i++) await b.wheel(300, { ctrl: true }); }],
+    ["pan to an empty sheet", async () => { for (let i = 0; i < 3; i++) await b.gryce("ArrowRight"); }],
     ["a new block (C-b c)", () => b.gryce("c")],
     ["next block (C-b n)", () => b.gryce("n")],
     ["zoom in by key (C-b +)", () => b.gryce("+")],

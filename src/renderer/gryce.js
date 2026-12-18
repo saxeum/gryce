@@ -565,13 +565,19 @@ export async function run(canvas, ui = {}) {
         return;
       }
       case "newBlock": {
-        // a new, empty block anchored to the sheet under the view centre: text
-        // begins at a sheet's (0,0), never at an arbitrary point.
+        // Like ctrl+click at the view centre: create a sheet/block only if the
+        // cell under the view centre is empty; otherwise focus its owner and
+        // put the caret at the sheet entry. Never duplicate an occupied sheet.
         const m = metricsFor(bk());
         const { i, j } = sheet.sheetIndex(cam.lon0, cam.lat0, m);
-        buffers.addBlockAtSheet(bufs, i, j, m);
+        const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
+        if (owner === null) {
+          buffers.addBlockAtSheet(bufs, i, j, m);
+        } else {
+          buffers.select(bufs, owner, buffers.caretAtSheet(bufs.blocks[owner], i, j, m));
+        }
         focusActiveBlock();
-        settleView(false, true); // a new block is an explicit re-frame
+        settleView(false, true); // a new/focused sheet is an explicit re-frame
         done(false);
         return;
       }
@@ -1646,6 +1652,10 @@ export async function run(canvas, ui = {}) {
   // so without this, camera rotation and panned zoom leak across cases.
   globalThis.gryceReset = () => {
     Object.assign(cam, view.reset());
+    // Tests share one page; a loaded document may have left a block on a
+    // non-lattice origin, which would make later sheet/click tests depend on
+    // order. Restore every block to the default sheet corner with the camera.
+    for (const b of bufs.blocks) b.origin = { lon: text.ORIGIN.lon, lat: text.ORIGIN.lat };
     settleView(true);
     dirty = true;
     hud();

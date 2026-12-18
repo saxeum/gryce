@@ -76,11 +76,12 @@ test("occupied marks exactly the sheets a block's text touches", () => {
   assert.ok(occ2.has("1,0"), "past the first column of the next sheet -> sheet (1,0)");
 });
 
-test("occupied ignores an empty block, and a block below spans the sheet below", () => {
+test("occupied keeps an empty block's home sheet, and a block below spans the sheet below", () => {
   const bufs = b.createBuffers();
-  assert.equal(sh.occupied(bufs.blocks, m).size, 0, "empty text occupies nothing");
+  assert.ok(sh.occupied(bufs.blocks, m).has("0,0"), "empty block still occupies its home sheet");
   b.activeBlock(bufs).text = "a";
   b.activeBlock(bufs).origin = { lon: ORIGIN.lon, lat: ORIGIN.lat - 75 * m.lineH - 0.001 };
   const occ = sh.occupied(bufs.blocks, m);
   assert.ok(occ.has("0,1"), "a line a whole sheet down is sheet (0,1)");
+  assert.ok(!occ.has("0,0"), "and it no longer occupies the old sheet");
 });

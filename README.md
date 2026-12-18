@@ -160,7 +160,8 @@ follows the line you are on, so a tall block scrolls. Any manual rotation
 fights your hand; the next edit resumes it.
 
 There can be more than one text block on the balloon. `C-b c` makes a new block
-at the view centre; `ctrl`+click activates the sheet under the pointer (starting
+at the view centre when its sheet is empty (otherwise it focuses that sheet's
+block); `ctrl`+click activates the sheet under the pointer (starting
 a block there if the sheet is empty); `alt`+drag moves a block and snaps it to a
 sheet on release; `alt`+double-click settles on a block's comfort zoom. A bare
 click focuses the block under the pointer and is forwarded to Neovim, so bare

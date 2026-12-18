@@ -535,6 +535,7 @@ test("ctrl+click on an empty sheet starts a block anchored to the sheet corner",
   assert.equal(after.active, 1, "and it is the active one");
   assert.equal(after.blocks[1].text, "", "starting empty");
   assert.equal(after.blocks[1].caret, 0, "caret at its (0,0)");
+  assert.equal(after.sheet.occupied.length, 2, "the new sheet's paper exists before typing");
   // the anchor is a lattice corner: origin sits on the sheet grid, and every
   // block shares the one font size
   assert.ok(Math.abs(after.blocks[1].fontDeg - 0.5) < 1e-9, "the one font, 0.5 deg/glyph");
@@ -714,7 +715,7 @@ test("double click does not zoom out to fit a long block", async () => {
 test("Tab lands on the next block, settled on a whole sheet", async () => {
   await reset();
   await b.type("one");
-  await b.gryce("c"); // a second block
+  await b.click(300, 300, { ctrl: true }); // a second block on an empty sheet
   await b.type("two");
   await settle();
   assert.equal((await state()).active, 1);
@@ -880,7 +881,7 @@ async function projectPoint(lon, lat) {
 test("Escape is Neovim's; the prefix takes back an empty block", async () => {
   await reset();
   await b.type("keep");
-  await b.gryce("c");
+  await b.click(300, 300, { ctrl: true });
   assert.equal((await state()).blocks.length, 2, "a second, empty block");
   await b.key("Escape"); // insert -> normal (Neovim's own mode change)
   await frame();
@@ -1214,7 +1215,7 @@ test("alt+wheel zooms the camera, like ctrl+wheel", async () => {
 test("the prefix creates and deletes blocks without touching Neovim's text", async () => {
   await reset();
   await b.type("keep me");
-  await b.gryce("c"); // a new, empty block
+  await b.click(300, 300, { ctrl: true }); // a new, empty block on an empty sheet
   let s = await state();
   assert.equal(s.blocks.length, 2, "a second block");
   assert.equal(s.active, 1, "and it is active");
@@ -1227,10 +1228,27 @@ test("the prefix creates and deletes blocks without touching Neovim's text", asy
 
 test("the prefix does not leak into Neovim (C-b c, not a typed c)", async () => {
   await reset();
-  await b.gryce("c"); // C-b then c: a block, not the character c
+  for (let i = 0; i < 3; i++) await b.gryce("ArrowRight"); // view centre onto an empty sheet
+  await b.gryce("c"); // C-b then c: a sheet, not the character c
   const s = await state();
   assert.equal(s.blocks.length, 2, "a block was made");
   assert.equal(s.blocks[1].text, "", "and nothing was typed into it");
+});
+
+test("C-b c creates a sheet only on an empty cell", async () => {
+  await reset();
+  await b.type("keep");
+  await b.gryce("c"); // view centre is still the occupied home sheet
+  let s = await state();
+  assert.equal(s.blocks.length, 1, "occupied cell: no new sheet");
+  assert.equal(s.blocks[0].text, "keep", "text untouched");
+  for (let i = 0; i < 3; i++) await b.gryce("ArrowRight"); // view centre onto empty sheet (1,0)
+  await b.gryce("c");
+  s = await state();
+  assert.equal(s.blocks.length, 2, "empty cell: one new sheet");
+  assert.equal(s.blocks[1].text, "", "starts empty");
+  assert.equal(s.active, 1, "and is active");
+  assert.ok(s.sheet.occupied.length >= 2, "its paper sheet exists before typing");
 });
 
 test("bare drag selects in Neovim instead of rotating the balloon", async () => {
@@ -1416,7 +1434,7 @@ test("each block owns its own Neovim buffer, and undo survives a switch (G5)", a
   // A new block. gryceState is published per frame, and the buffer ids are set
   // when the focus job runs, so poll for both to settle rather than trust one
   // frame (the two can land in either order).
-  await b.gryce("c");
+  await b.click(300, 300, { ctrl: true });
   // gryceState is published per frame and the buffer ids are set when the focus
   // job runs, so poll until both settle (bounded in wall-clock, not frames: the
   // frame rate is not ours to rely on).
@@ -1512,16 +1530,13 @@ test("alt+drag moves a block; on release it snaps onto the sheet under the point
 
 test("alt+click (no movement) hands Neovim to the block it selects", async () => {
   await reset();
-  // Two blocks, and they must be SEPARATED: `C-b c` anchors the new block to the
-  // sheet under the view centre, which is the same corner block 0 already sits
-  // on -- two blocks on one sheet, where the active one wins the hit test and an
-  // alt+click on block 0 would land on block 1. So first carry block 1 off to its
-  // own sheet with an alt+drag. (Distinct text as well, so a bleed between the two
-  // Neovim buffers is visible in the text rather than invisible.)
+  // Two blocks, SEPARATED: ctrl+click starts block 1 on an empty sheet; type
+  // distinct text so a Neovim buffer bleed is visible; then move block 1 away
+  // again so block 0 is not covered.
   await b.type("AAAA");
   await settle();
   await b.key("Escape");
-  await b.gryce("c"); // a second, empty block; it becomes active (on block 0's sheet)
+  await b.click(300, 300, { ctrl: true }); // a second, empty block on an empty sheet
   await settle();
   await b.key("i");
   await b.type("BBBB");
@@ -1543,6 +1558,16 @@ test("alt+click (no movement) hands Neovim to the block it selects", async () =>
   assert.notDeepEqual(apart.blocks[1].origin, apart.blocks[0].origin, "the two blocks no longer overlap");
   assert.equal(apart.active, 1, "block 1 is still active after the move");
 
+  // The camera settled on block 1's sheet; zoom out until block 0 is on screen.
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  let at0 = await projectPoint(apart.blocks[0].origin.lon + 0.01, apart.blocks[0].origin.lat - 0.004);
+  for (let i = 0; i < 10 && !(at0.x > 20 && at0.x < css.w - 20 && at0.y > 20 && at0.y < css.h - 20); i++) {
+    await b.wheel(300, { ctrl: true });
+    await frame();
+    at0 = await projectPoint(apart.blocks[0].origin.lon + 0.01, apart.blocks[0].origin.lat - 0.004);
+  }
+  assert.ok(at0.x > 20 && at0.x < css.w - 20 && at0.y > 20 && at0.y < css.h - 20, "block 0 is on screen");
+
   // A bare alt+click ON block 0: press and release, no pointermove in between, so
   // the drag never "moves". The press selects block 0 (that is what a grab does);
   // the drop must then make Neovim follow it. Before the fix, focusActiveBlock ran
@@ -1550,7 +1575,6 @@ test("alt+click (no movement) hands Neovim to the block it selects", async () =>
   // gryce drew block 0 active -- and the next keystroke synced block 1's text
   // into block 0 (the G5 race). Assert the switch happened AND the texts stay put
   // after a following edit.
-  const at0 = await projectPoint(apart.blocks[0].origin.lon + 0.01, apart.blocks[0].origin.lat - 0.004);
   await b.click(Math.round(at0.x), Math.round(at0.y), { alt: true });
   await settle();
   assert.equal((await state()).active, 0, "the alt+clicked block is active");
@@ -1626,9 +1650,9 @@ test("the active block draws on top when two blocks share a sheet", async () => 
   // block 0: the heavy glyph, on whatever corner the page is at now
   await b.type("HHHHHHHH");
   await settle();
-  // block 1: a fresh block (C-b c), the thin glyph, then alt+drag onto block 0
+  // block 1: a fresh block on an empty sheet, the thin glyph, then alt+drag onto block 0
   await b.key("Escape");
-  await b.gryce("c");
+  await b.click(300, 300, { ctrl: true });
   await settle();
   await b.key("i");
   await b.type("iiiiiiii");

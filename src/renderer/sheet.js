@@ -13,9 +13,9 @@
  *   sheets tile with NO gutter                (pitch is exactly W x P cells)
  *   sheet (i, j)'s top-left is origin + (i*W*advance, -j*P*lineH)
  *
- * An empty slot is a faint outline; a sheet you have typed into "becomes paper"
- * -- it draws a visible shell (a fill and a border), so the page you are writing
- * on is the one that reads as a physical sheet.
+ * An empty slot is a faint outline; a sheet a block owns "becomes paper"
+ * immediately (even while its block is empty) -- it draws a visible shell (a
+ * fill and a border), so the page you are writing on reads as a physical sheet.
  */
 
 import { ORIGIN, FIELD_COLUMNS, metrics } from "./text.js";
@@ -94,6 +94,11 @@ export function occupied(blocks, m = metrics(), origin = ORIGIN, lineRatio = DEF
   const { cols, lines } = sheetShape(lineRatio);
   const set = new Set();
   for (const b of blocks) {
+    // Every block owns its home sheet from creation, even while empty, so a
+    // sheet created by ctrl+click / C-b c draws its paper immediately.
+    const hi = Math.floor((b.origin.lon - origin.lon) / (cols * m.advance));
+    const hj = Math.floor((origin.lat - b.origin.lat) / (lines * m.lineH));
+    set.add(`${hi},${hj}`);
     if (!b.text) continue;
     for (const g of glyphRuns(b)) {
       // a glyph at (u, v) relative to the block's own origin: which lattice cell,
