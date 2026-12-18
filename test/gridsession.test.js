@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createClient } from "../src/main/nvim.js";
+import { createClient } from "nvim-lib";
 import { createBridge } from "../src/main/bridge.js";
 import { createGridSession } from "../src/main/gridsession.js";
 
@@ -18,8 +18,8 @@ const trimmed = (rows) => rows.map((s) => s.replace(/\s+$/, ""));
 async function fresh() {
   const c = createClient();
   await c.request("nvim_get_api_info");
-  const buf = await c.request("nvim_create_buf", true, true);
-  await c.request("nvim_set_current_buf", buf);
+  const buf = await c.request("nvim_create_buf", [true, true]);
+  await c.request("nvim_set_current_buf", [buf]);
   return c;
 }
 
@@ -37,11 +37,11 @@ suite("multigrid: the active window's grid is its buffer, with no split bleed", 
   await s.attach();
   // a spare split, as gryce's engine keeps for :q -- in multigrid it gets its own
   // grid and must NOT leak into the active window's
-  await c.request("nvim_command", "belowright split");
-  await c.request("nvim_command", "wincmd p");
-  await c.request("nvim_buf_set_lines", 0, 0, -1, false, ["clean buffer", "second"]);
+  await c.request("nvim_command", ["belowright split"]);
+  await c.request("nvim_command", ["wincmd p"]);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["clean buffer", "second"]]);
   await s.fit(["clean buffer", "second"]);
-  await c.request("nvim_command", "redraw!");
+  await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   const rows = trimmed(s.text());
   assert.deepEqual(rows.slice(0, 2), ["clean buffer", "second"], "no divider or filler leaked in");
@@ -54,9 +54,9 @@ suite("multigrid: a grid wider than the window still shows the whole line", asyn
   const s = createGridSession(c);
   await s.attach();
   const long = "Z".repeat(90);
-  await c.request("nvim_buf_set_lines", 0, 0, -1, false, [long]);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, [long]]);
   await s.fit([long]);
-  await c.request("nvim_command", "redraw!");
+  await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   const row0 = s.text()[0];
   assert.equal(row0.length, 90, "the grid holds all 90 columns regardless of window width");
@@ -68,9 +68,9 @@ suite("the grid shows the buffer text, and does not wrap", async () => {
   const c = await fresh();
   const s = createGridSession(c);
   await s.attach();
-  await c.request("nvim_buf_set_lines", 0, 0, -1, false, ["hello world", "second"]);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["hello world", "second"]]);
   await s.fit(["hello world", "second"]);
-  await c.request("nvim_command", "redraw!");
+  await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   const rows = trimmed(s.text());
   assert.deepEqual(rows.slice(0, 2), ["hello world", "second"]);
@@ -82,9 +82,9 @@ suite("fit sizes wide enough that a long line stays on one row", async () => {
   const s = createGridSession(c);
   await s.attach();
   const long = "Z".repeat(120);
-  await c.request("nvim_buf_set_lines", 0, 0, -1, false, [long, "short"]);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, [long, "short"]]);
   await s.fit([long, "short"]);
-  await c.request("nvim_command", "redraw!");
+  await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   const row0 = s.text()[0];
   assert.equal(row0.length, 120, "the whole 120-char line is painted, not clipped");
@@ -99,9 +99,9 @@ suite("the grid and the bridge agree on the text", async () => {
   const bridge = createBridge(c, { root: "/tmp" });
   await bridge.attach();
   await s.attach();
-  await c.request("nvim_buf_set_lines", 0, 0, -1, false, ["alpha", "beta"]);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["alpha", "beta"]]);
   await s.fit(["alpha", "beta"]);
-  await c.request("nvim_command", "redraw!");
+  await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   const sync = await bridge.sync();
   const bufLines = sync.text.split("\n");
@@ -116,10 +116,10 @@ suite("editing through the bridge shows up in the grid", async () => {
   const bridge = createBridge(c, { root: "/tmp" });
   await bridge.attach();
   await s.attach();
-  await c.request("nvim_buf_set_lines", 0, 0, -1, false, [""]);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, [""]]);
   await bridge.input("iabc<Esc>");
   await s.fit(["abc"]);
-  await c.request("nvim_command", "redraw!");
+  await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   assert.equal(trimmed(s.text())[0], "abc", "the grid reflects a bridge edit");
   await c.close();
@@ -131,10 +131,10 @@ suite("in multigrid the window grid is pure data: N lines, N rows, no filler", a
   await s.attach();
   // Multigrid puts the message/cmdline on its own grid, so the window grid needs
   // exactly the line count -- one extra row would paint a "~" filler.
-  await c.request("nvim_buf_set_lines", 0, 0, -1, false, ["one", "two"]);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["one", "two"]]);
   const { rows } = await s.fit(["one", "two"]);
   assert.equal(rows, 2);
-  await c.request("nvim_command", "redraw!");
+  await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   assert.equal(s.size().height, 2);
   assert.deepEqual(trimmed(s.text()), ["one", "two"], "no filler row below the buffer");

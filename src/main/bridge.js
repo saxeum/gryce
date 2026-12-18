@@ -75,7 +75,7 @@ export function createBridge(client, { buf = 0, root } = {}) {
   // "did my input change the text" without a full compare. Deferred while the
   // editor is operator-pending, so callers must gate on editorMode first.
   function changedtick() {
-    return client.request("nvim_buf_get_changedtick", buf);
+    return client.request("nvim_buf_get_changedtick", [buf]);
   }
 
   // Wait until the buffer settles: an edit raises the changedtick, a pure motion
@@ -94,7 +94,7 @@ export function createBridge(client, { buf = 0, root } = {}) {
 
   async function attach() {
     if (attached) return;
-    await client.request("nvim_buf_attach", buf, false, {});
+    await client.request("nvim_buf_attach", [buf, false, {}]);
     attached = true;
   }
 
@@ -123,11 +123,11 @@ export function createBridge(client, { buf = 0, root } = {}) {
     const em = await editorMode();
     if (em.blocking) return { blocking: true, mode: em.mode, modeName: em.mode };
     const [lines, cur, name, modified, buftype, curBuf] = await Promise.all([
-      client.request("nvim_buf_get_lines", buf, 0, -1, false),
-      client.request("nvim_win_get_cursor", 0),
-      client.request("nvim_buf_get_name", buf),
-      client.request("nvim_buf_get_option", buf, "modified"),
-      client.request("nvim_buf_get_option", buf, "buftype"),
+      client.request("nvim_buf_get_lines", [buf, 0, -1, false]),
+      client.request("nvim_win_get_cursor", [0]),
+      client.request("nvim_buf_get_name", [buf]),
+      client.request("nvim_buf_get_option", [buf, "modified"]),
+      client.request("nvim_buf_get_option", [buf, "buftype"]),
       // The buffer Neovim is actually on. Neovim's OWN :e on a modified buffer
       // opens a NEW buffer (hidden is on), so the block's nvBuf handle would go
       // stale -- a later switch would re-focus the abandoned buffer and the text
@@ -154,14 +154,14 @@ export function createBridge(client, { buf = 0, root } = {}) {
   async function caret(line0, cuCol) {
     const em = await editorMode();
     if (em.blocking) return { blocking: true, mode: em.mode }; // cannot read/edit now
-    const [line] = await client.request("nvim_buf_get_lines", buf, line0, line0 + 1, false);
+    const [line] = await client.request("nvim_buf_get_lines", [buf, line0, line0 + 1, false]);
     const col = codeUnitToByte(line ?? "", cuCol);
-    await client.request("nvim_win_set_cursor", 0, [line0 + 1, col]);
+    await client.request("nvim_win_set_cursor", [0, [line0 + 1, col]]);
     return { line: line0 + 1, byteCol: col };
   }
 
   async function input(keys) {
-    await client.request("nvim_input", keys);
+    await client.request("nvim_input", [keys]);
   }
 
   // The whole key round-trip in one call: send the keys, wait for the edit to
@@ -192,7 +192,7 @@ export function createBridge(client, { buf = 0, root } = {}) {
   async function enterTerminalJobMode() {
     const m = await editorMode();
     if (m.blocking || m.mode !== "nt") return;
-    const bt = await client.request("nvim_buf_get_option", buf, "buftype");
+    const bt = await client.request("nvim_buf_get_option", [buf, "buftype"]);
     if (bt !== "terminal") return;
     const id = await client.request("nvim_get_current_buf");
     if (termEntered.has(id)) return;
@@ -210,9 +210,9 @@ export function createBridge(client, { buf = 0, root } = {}) {
   async function mouse(action, line0, cuCol, { button = "left", mod = "" } = {}) {
     const em = await editorMode();
     if (em.blocking) return { blocking: true, mode: em.mode };
-    const [line] = await client.request("nvim_buf_get_lines", buf, line0, line0 + 1, false);
+    const [line] = await client.request("nvim_buf_get_lines", [buf, line0, line0 + 1, false]);
     const col = codeUnitToByte(line ?? "", cuCol);
-    await client.request("nvim_input_mouse", button, action, mod, 0, line0, col);
+    await client.request("nvim_input_mouse", [button, action, mod, 0, line0, col]);
     return { line: line0 + 1, byteCol: col };
   }
 
@@ -221,7 +221,7 @@ export function createBridge(client, { buf = 0, root } = {}) {
   // the buffer name, not a gryce-side guess, is the single source of truth.
   async function setName(name) {
     const n = String(name ?? "");
-    await client.request("nvim_buf_set_name", buf, n);
+    await client.request("nvim_buf_set_name", [buf, n]);
     return sync();
   }
 
@@ -229,7 +229,7 @@ export function createBridge(client, { buf = 0, root } = {}) {
   async function setLines(arr) {
     const em = await editorMode();
     if (em.blocking) return { blocking: true, mode: em.mode };
-    await client.request("nvim_buf_set_lines", buf, 0, -1, false, arr);
+    await client.request("nvim_buf_set_lines", [buf, 0, -1, false, arr]);
   }
 
   // --- one Neovim buffer per block (plan §4 fork A, G5) ----------------------
@@ -252,15 +252,15 @@ export function createBridge(client, { buf = 0, root } = {}) {
   // block does not clutter :ls or the buffer list, matching Neovim's own
   // unlisted-file behaviour.
   async function newBuffer(lines = [""]) {
-    const id = await client.request("nvim_create_buf", false, false);
-    await client.request("nvim_buf_set_lines", id, 0, -1, false, Array.isArray(lines) ? lines : [""]);
+    const id = await client.request("nvim_create_buf", [false, false]);
+    await client.request("nvim_buf_set_lines", [id, 0, -1, false, Array.isArray(lines) ? lines : [""]]);
     return id;
   }
 
   // Make a block's buffer current, so every call above reads and writes it.
   async function useBuffer(id) {
     if (id === null || id === undefined) return sync();
-    await client.request("nvim_set_current_buf", id);
+    await client.request("nvim_set_current_buf", [id]);
     return sync();
   }
 
@@ -269,7 +269,7 @@ export function createBridge(client, { buf = 0, root } = {}) {
   async function deleteBuffer(id) {
     if (id === null || id === undefined) return { ok: true };
     try {
-      await client.request("nvim_buf_delete", id, { force: true });
+      await client.request("nvim_buf_delete", [id, { force: true }]);
     } catch {
       // a buffer already gone (engine restart, :bd) is not an error to the caller
     }
@@ -284,7 +284,7 @@ export function createBridge(client, { buf = 0, root } = {}) {
   // ":e "); returns relative paths, directories with a trailing "/".
   async function complete(arg) {
     const pat = String(arg ?? "");
-    return client.request("nvim_call_function", "getcompletion", [pat, "file"]);
+    return client.request("nvim_call_function", ["getcompletion", [pat, "file"]]);
   }
 
   // Leave Terminal-JOB mode ("t") for Terminal-NORMAL mode ("nt"). The stock
@@ -293,7 +293,7 @@ export function createBridge(client, { buf = 0, root } = {}) {
   // `:q` then closes the terminal window, and the spare window keeps the engine
   // alive (src/main/nvim/gryce.lua). Used by gryce's C-b prefix command.
   async function exitTerminal() {
-    const bt = await client.request("nvim_buf_get_option", buf, "buftype");
+    const bt = await client.request("nvim_buf_get_option", [buf, "buftype"]);
     if (bt !== "terminal") return sync();
     const m = await editorMode();
     if (m.mode === "t") await input("<C-\\><C-n>");

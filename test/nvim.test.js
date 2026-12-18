@@ -7,7 +7,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createClient } from "../src/main/nvim.js";
+import { createClient } from "nvim-lib";
 import { createBridge } from "../src/main/bridge.js";
 
 const haveNvim = spawnSync("nvim", ["--version"], { encoding: "utf8" }).status === 0;
@@ -19,8 +19,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function fresh() {
   const c = createClient();
   await c.request("nvim_get_api_info");
-  const buf = await c.request("nvim_create_buf", true, true);
-  await c.request("nvim_set_current_buf", buf);
+  const buf = await c.request("nvim_create_buf", [true, true]);
+  await c.request("nvim_set_current_buf", [buf]);
   return c;
 }
 
@@ -31,10 +31,10 @@ suite("handshake + a real edit round-trip", async () => {
   const chan = api[0];
   assert.equal(typeof chan, "number", "channel id");
 
-  await c.request("nvim_buf_set_lines", 0, 0, -1, false, ["hello world"]);
-  await c.request("nvim_input", "A!"); // async: processed on the event loop
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["hello world"]]);
+  await c.request("nvim_input", ["A!"]); // async: processed on the event loop
   await sleep(150);
-  const lines = await c.request("nvim_buf_get_lines", 0, 0, -1, false);
+  const lines = await c.request("nvim_buf_get_lines", [0, 0, -1, false]);
   assert.equal(lines[0], "hello world!", "nvim_input edits and get_lines reads back");
   await c.close();
 });
@@ -47,14 +47,14 @@ suite("ext types: buffer/window/tabpage handles decode to ids", async () => {
   assert.ok(tabs.every((t) => typeof t === "number"), `tabpage handles (ext 2): ${JSON.stringify(tabs)}`);
   // a decoded handle is usable as an argument, not just printable
   const win = await c.request("nvim_get_current_win");
-  assert.ok(Array.isArray(await c.request("nvim_win_get_cursor", win)));
+  assert.ok(Array.isArray(await c.request("nvim_win_get_cursor", [win])));
   await c.close();
 });
 
 suite("framing: 100 concurrent calls demux cleanly (0/1 not inverted)", async () => {
   const c = await fresh();
   const all = await Promise.all(Array.from({ length: 100 }, (_, i) =>
-    c.request("nvim_exec_lua", "return ...", [i])));
+    c.request("nvim_exec_lua", ["return ...", [i]])));
   assert.deepEqual(all, Array.from({ length: 100 }, (_, i) => i));
   await c.close();
 });
@@ -63,8 +63,8 @@ suite("notifications interleave with responses", async () => {
   const c = await fresh();
   const seen = [];
   c.onNotify("nvim_buf_lines_event", (p) => seen.push(p));
-  await c.request("nvim_buf_attach", 0, false, {});
-  await c.request("nvim_feedkeys", "oxyz", "x", false); // "x" executes now
+  await c.request("nvim_buf_attach", [0, false, {}]);
+  await c.request("nvim_feedkeys", ["oxyz", "x", false]); // "x" executes now
   await sleep(150);
   assert.ok(seen.length > 0, "lines event arrived");
   const after = await c.request("nvim_get_mode");
@@ -131,7 +131,7 @@ suite("caret write direction: a code-unit column pushes the right byte column", 
   // place a caret after the first 6 code units (the multibyte prefix)
   const { byteCol } = await br.caret(0, 6);
   assert.equal(byteCol, 9, "6 code units -> 9 bytes");
-  const [row, col] = await c.request("nvim_win_get_cursor", 0);
+  const [row, col] = await c.request("nvim_win_get_cursor", [0]);
   assert.deepEqual([row, col], [1, 9], "Neovim's cursor sits at the byte column");
   await c.close();
 });
@@ -145,13 +145,13 @@ suite("caret clamp: normal vs insert set_cursor at end-of-line", async () => {
   await br.input("<Esc>");
   await sleep(40);
   await br.caret(0, 6);
-  const [rN, cN] = await c.request("nvim_win_get_cursor", 0);
+  const [rN, cN] = await c.request("nvim_win_get_cursor", [0]);
   // "héllo☃": the last glyph (☃) starts at byte 6, so normal mode clamps 9 -> 6
   assert.equal(cN, 6, "normal mode clamps to the last glyph");
   await br.input("A");
   await sleep(40);
   await br.caret(0, 6);
-  const [rI, cI] = await c.request("nvim_win_get_cursor", 0);
+  const [rI, cI] = await c.request("nvim_win_get_cursor", [0]);
   assert.equal(cI, 9, "insert mode keeps the end-of-line column");
   await br.input("<Esc>");
   await c.close();
@@ -224,11 +224,11 @@ test("toBlockPath: an unnamed buffer is null, a foreign path is left alone", () 
 suite("sync() reports the buffer's file, so :e names the block", async () => {
   const c = await fresh();
   const br = createBridge(c, { root: "/tmp" });
-  await c.request("nvim_buf_set_lines", 0, 0, -1, false, ["hi"]);
+  await c.request("nvim_buf_set_lines", [0, 0, -1, false, ["hi"]]);
   let st = await br.sync();
   assert.equal(st.path, null, "an unnamed buffer has no path");
   assert.equal(typeof st.modified, "boolean", "the modified flag is reported");
-  await c.request("nvim_buf_set_name", 0, "/tmp/hello.c");
+  await c.request("nvim_buf_set_name", [0, "/tmp/hello.c"]);
   st = await br.sync();
   assert.equal(st.path, "hello.c", "the named buffer reports a relative path");
   await c.close();
@@ -264,24 +264,24 @@ suite("one buffer per block: a switch keeps each block's undo history (G5)", asy
   // block A's buffer, edited
   const aId = await br.newBuffer([""]);
   await br.useBuffer(aId);
-  await c.request("nvim_command", "startinsert");
-  await c.request("nvim_input", "alpha");
-  await c.request("nvim_input", "<Esc>");
+  await c.request("nvim_command", ["startinsert"]);
+  await c.request("nvim_input", ["alpha"]);
+  await c.request("nvim_input", ["<Esc>"]);
   await sleep(120);
   assert.equal((await br.sync()).text, "alpha");
   // block B's buffer, edited differently
   const bId = await br.newBuffer([""]);
   await br.useBuffer(bId);
-  await c.request("nvim_command", "startinsert");
-  await c.request("nvim_input", "beta");
-  await c.request("nvim_input", "<Esc>");
+  await c.request("nvim_command", ["startinsert"]);
+  await c.request("nvim_input", ["beta"]);
+  await c.request("nvim_input", ["<Esc>"]);
   await sleep(120);
   assert.equal((await br.sync()).text, "beta");
   assert.notEqual(aId, bId, "two blocks have two buffers");
   // back to A: its text is intact and its OWN undo still walks its own edit
   await br.useBuffer(aId);
   assert.equal((await br.sync()).text, "alpha", "A's text survived B's edit");
-  await c.request("nvim_command", "undo");
+  await c.request("nvim_command", ["undo"]);
   await sleep(120);
   assert.equal((await br.sync()).text, "", "A's undo reaches A's edit");
   assert.equal((await br.useBuffer(bId)).text, "beta", "B is untouched by A's undo");
@@ -344,12 +344,12 @@ suite("a block's buffer is writable (not a nofile scratch)", async () => {
   const br = createBridge(c);
   const id = await br.newBuffer(["hello file"]);
   await br.useBuffer(id);
-  assert.equal(await c.request("nvim_buf_get_option", id, "buftype"), "", "no buftype is set");
-  assert.equal(await c.request("nvim_buf_get_option", id, "modifiable"), true, "modifiable");
+  assert.equal(await c.request("nvim_buf_get_option", [id, "buftype"]), "", "no buftype is set");
+  assert.equal(await c.request("nvim_buf_get_option", [id, "modifiable"]), true, "modifiable");
   // a real write must succeed (this is what earned E382 before)
-  const dir = await c.request("nvim_call_function", "tempname", []);
+  const dir = await c.request("nvim_call_function", ["tempname", []]);
   await br.setName(`${dir}.txt`);
-  await c.request("nvim_exec2", "write", {}); // throws if E382
+  await c.request("nvim_exec2", ["write", {}]); // throws if E382
   assert.ok(true, "write did not raise E382");
   await c.close();
 });
@@ -364,9 +364,9 @@ suite("sync reports the current buffer id, so a Neovim :e can be adopted", async
   await br.useBuffer(id);
   assert.equal((await br.sync()).bufferId, id, "the block's own buffer is reported");
   // Neovim opens a different buffer (as its own :e on a modified buffer would)
-  const other = await c.request("nvim_create_buf", false, false);
-  await c.request("nvim_buf_set_lines", other, 0, -1, false, ["other file"]);
-  await c.request("nvim_set_current_buf", other);
+  const other = await c.request("nvim_create_buf", [false, false]);
+  await c.request("nvim_buf_set_lines", [other, 0, -1, false, ["other file"]]);
+  await c.request("nvim_set_current_buf", [other]);
   const st = await br.sync();
   assert.equal(st.bufferId, other, "the NEW current buffer is reported, not the stale handle");
   assert.equal(st.text, "other file", "and its text is what sync reads");

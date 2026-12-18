@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { safePath } from "./servePath.js";
 import { createSink, newSessionId, logDir } from "./logsink.js";
 import { note as logEntry, formatEntry } from "../renderer/inputlog.js";
-import { createClient } from "./nvim.js";
+import { createClient } from "nvim-lib";
 import { createBridge } from "./bridge.js";
 import { createGridSession } from "./gridsession.js";
 import { createRestartPolicy } from "./restart.js";
@@ -258,7 +258,7 @@ ipcMain.handle("gryce:grid:fit", async (_e, lines) => {
     if (!gridsession) return { ok: false, error: "no engine" };
     await gridsession.attach();
     const size = await gridsession.fit(Array.isArray(lines) ? lines.map(String) : []);
-    await nvim.request("nvim_command", "redraw!"); // a flushed, whole screen
+    await nvim.request("nvim_command", ["redraw!"]); // a flushed, whole screen
     return { ok: true, size, ...(await gridPayload()) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
@@ -268,7 +268,7 @@ ipcMain.handle("gryce:grid:fit", async (_e, lines) => {
 ipcMain.handle("gryce:grid:read", async () => {
   try {
     if (!gridsession) return { ok: false, error: "no engine" };
-    await nvim.request("nvim_command", "redraw!");
+    await nvim.request("nvim_command", ["redraw!"]);
     return { ok: true, ...(await gridPayload()) };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };

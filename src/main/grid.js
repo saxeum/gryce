@@ -55,7 +55,7 @@
  * window, picking the current window's. `createGrid` remains the single-grid
  * decoder the unit tests drive directly.
  *
- * Pure and DOM-free: `apply` takes already-decoded batches. nvim.js owns the
+ * Pure and DOM-free: `apply` takes already-decoded batches. nvim-lib owns the
  * pipe and hands them here, so this module is unit-tested against captured
  * payloads with no process to spawn.
  */
