@@ -1,8 +1,22 @@
 # Plan: drive gryce's surface from Neovim's grid
 
-Status: proposed, and ready to start. Supersedes the "never read the visual
-grid" rule in `neovim-plan.md` §3, which this plan reverses. Keeps everything
-else in that plan: stock Neovim as the engine, gryce as the surface.
+Status: BUILT (G1-G6). Supersedes the "never read the visual grid" rule in
+`neovim-plan.md` §3, which this plan reverses. Keeps everything else in that
+plan: stock Neovim as the engine, gryce as the surface.
+
+## Decision (epic #27, issue #31)
+
+The grid is the **only** presentation path for the active block. There is no
+text fallback for an active block: when the grid has not arrived the active
+block is simply not drawn yet. Inactive blocks stay on the text path because
+Neovim only shows the active buffer. The grid's per-cell colour and selection
+are the reason to keep it (phedit does the same).
+
+Pointer input follows the same tmux-style split as the keyboard: **bare pointer
+events go to Neovim** (`nvim_input_mouse` press/drag/release/wheel, phedit-style);
+only mouse+modifier gestures with no Neovim equivalent are intercepted by gryce
+(`ctrl`+drag rotate, `ctrl`+click activate sheet, `ctrl`/`alt`+wheel zoom,
+`ctrl`+shift+wheel turn, `alt`+drag move block, `alt`+double-click comfort zoom).
 
 ## 1. The decision, and why the old rule is now wrong
 

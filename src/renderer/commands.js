@@ -89,17 +89,18 @@ export const HELP_ROWS = [
   { key: "q", what: "quit" },
 ];
 
-// The pointer's own map, shown under the keyboard rows: bare pointer drives the
-// surface, a modifier hands it to Neovim (keymap-proposal §4).
+// The pointer's own map, shown under the keyboard rows: bare pointer is Neovim's
+// (like phedit); mouse+modifier gestures are the surface meta commands.
 export const HELP_POINTER = [
-  { key: "drag", what: "rotate the balloon" },
-  { key: "wheel", what: "scroll the sheet; ctrl/alt+wheel zoom" },
-  { key: "click", what: "pick the block, place the caret" },
+  { key: "click / drag", what: "Neovim: place the cursor, select (visual)" },
+  { key: "double-click", what: "Neovim: select the word" },
+  { key: "wheel", what: "Neovim: scroll the buffer" },
+  { key: "ctrl+drag", what: "rotate the balloon" },
   { key: "ctrl+click", what: "activate the sheet, caret at its 0,0" },
+  { key: "ctrl/alt+wheel", what: "zoom the camera" },
+  { key: "ctrl+shift+wheel", what: "turn the balloon north/south" },
   { key: "alt+drag", what: "move a block; it snaps to a sheet" },
-  { key: "double-click", what: "pick the block, comfort-zoom it" },
-  { key: "shift+drag", what: "select in Neovim (visual)" },
-  { key: "shift+wheel", what: "scroll the buffer in Neovim" },
+  { key: "alt+double-click", what: "comfort-zoom the block" },
 ];
 
 // A literal prefix: pressing the prefix twice sends the prefix chord itself on

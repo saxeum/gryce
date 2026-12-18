@@ -38,7 +38,10 @@ contextBridge.exposeInMainWorld("gryceNvim", {
   open: (lines) => ipcRenderer.invoke("gryce:nv:open", lines),
   // Drive Neovim's pointer: a press/drag/release selects (visual mode), a wheel
   // scrolls. `line`/`col` are a buffer cell; the bridge converts to a byte col.
-  mouse: (action, line, col) => ipcRenderer.invoke("gryce:nv:mouse", String(action), Number(line), Number(col)),
+  // `button` is left/middle/right/wheel; `mod` is Neovim's mouse modifier string.
+  mouse: (action, line, col, button, mod) => ipcRenderer.invoke(
+    "gryce:nv:mouse", String(action), Number(line), Number(col), String(button || "left"), String(mod || "")
+  ),
   // name the buffer after a file, so Neovim owns the block's path
   name: (name) => ipcRenderer.invoke("gryce:nv:name", String(name ?? "")),
   // the file completions Neovim would offer for a command-line argument, so the
