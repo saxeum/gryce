@@ -488,6 +488,28 @@ test("a double click hands the camera back after a manual pan", async () => {
   assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-4), "and framed the field");
 });
 
+test("rapid key repeats coalesce instead of building a backlog", async () => {
+  await reset();
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const fs = await import("node:fs");
+  fs.writeFileSync(`${SANDBOX}/repeat.txt`, Array.from({ length: 60 }, () => "abcdefgh").join("\n"));
+  await b.key("Escape");
+  await b.key(":");
+  await b.type("e repeat.txt");
+  await b.key("Enter");
+  await b.eval("new Promise(r => setTimeout(r, 300))");
+  // Fire 20 j keydowns back to back, the way key repeat does, without waiting
+  // for each round-trip (which would be the b.key helper's pacing).
+  await b.eval(`(() => {
+    for (let i = 0; i < 20; i++) window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    return true;
+  })()`);
+  await b.eval("Promise.resolve(gryceIdle)");
+  const s = await state();
+  // each line is "abcdefgh" (8) + newline (1): 20 lines down from (0,0) is 180
+  assert.equal(s.caret, 180, `20 j presses moved exactly 20 lines (caret ${s.caret})`);
+});
+
 test("j/k keeps the caret in view after a manual canvas scroll", async () => {
   await reset();
   assert.ok(SANDBOX, "the runner provided a sandbox dir");
@@ -822,18 +844,20 @@ test("the glyph atlas re-rasterises as you zoom, so text is not magnified", asyn
   assert.ok(back.atlas.scale < zoomed.atlas.scale, `shrinks back down (${back.atlas.scale.toFixed(2)})`);
 });
 
-test("only the active block carries the caret; all blocks are drawn", async () => {
+test("the active block is bright; the inactive block is still drawn", async () => {
   await reset();
   await b.type("AAA");
-  const one = await brightPixels();
-  // a second block near the first: at the comfort zoom a fresh 0.5 deg/glyph
-  // block reads at the same apparent size, and both sit in the one field
+  // zoom out so both sheets fit in the viewport at the same scale
+  for (let i = 0; i < 20; i++) await b.wheel(300, { ctrl: true });
+  await frame();
+  const one = await brightPixels(60); // includes the dim inactive text
   await b.click(300, 300, { ctrl: true });
   await b.type("BBBB");
-  await settle();
+  for (let i = 0; i < 20; i++) await b.wheel(300, { ctrl: true });
   await frame();
-  const two = await brightPixels();
-  assert.ok(two > one, "more ink on the balloon with a second block");
+  const two = await brightPixels(60);
+  assert.ok(two > one, `more ink on the balloon with a second block (${two} > ${one})`);
+  assert.equal((await state()).blocks.length, 2, "two blocks exist");
 });
 
 // project a {lon, lat} to screen px using the app's live view
@@ -1360,13 +1384,13 @@ async function gridPixels() {
 // put it back afterwards: #cmdline is bright green along the bottom edge, where
 // it survives a sheet panned away (the "beyond the limb" case), but it is also
 // asserted visible by another test, so the hide must not leak.
-async function brightPixels() {
+async function brightPixels(minGreen = 140) {
   const ids = "['hud','toast','cheat','cmdline','complete']";
   await b.eval(`for (const id of ${ids}) { const el = document.querySelector('#' + id); if (el) el.style.display = 'none'; }`);
   const p = await b.pixels();
   await b.eval(`for (const id of ${ids}) { const el = document.querySelector('#' + id); if (el) el.style.display = ''; }`);
   let n = 0;
-  for (let i = 0; i < p.data.length; i += 4) if (p.data[i + 1] > 140) n++;
+  for (let i = 0; i < p.data.length; i += 4) if (p.data[i + 1] > minGreen) n++;
   return n;
 }
 

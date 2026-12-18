@@ -712,16 +712,27 @@ export async function run(canvas, ui = {}) {
     return nvQueue;
   }
 
+  // Rapid key repeats (holding j/k, or a fast keyboard repeat rate) can arrive
+  // faster than one Neovim round-trip. Queueing one job per key let the backlog
+  // build and kept moving/scrolling after the user stopped. Coalesce pending
+  // keys into one nvim_input per job instead (still in arrival order relative to
+  // other queued actions: a new job is only queued when one is not waiting).
+  let pendingKeys = "";
+  let keyFlushQueued = false;
   function forward(seq) {
     if (!nv) { done(false); return; }
+    pendingKeys += seq;
+    if (keyFlushQueued) return;
+    keyFlushQueued = true;
     queue(async () => {
-      const r = await nv.input(seq);
+      keyFlushQueued = false;
+      const keys = pendingKeys;
+      pendingKeys = "";
+      if (!keys) return;
+      const r = await nv.input(keys);
       if (r && r.ok) await applyNvimState(r);
-      // done(true): a keystroke can move the caret to a new line, and the field
-      // follows the line (text.fieldAim). This is safe after the manual fix --
-      // settleView respects cam.manual, so typing re-frames the line only when a
-      // hand is NOT holding the camera. (It used to stomp a manual drag because
-      // settleView ignored that; now it does not.)
+      // done(true): a keystroke can move the caret to a new line, and the view
+      // keeps the caret in view (settleView respects a manual/page-framed camera).
       done(true);
     });
   }
@@ -744,6 +755,11 @@ export async function run(canvas, ui = {}) {
 
   async function applyNvimState(st) {
     const b = focusedBlock();
+    const prevText = b.text;
+    const prevMode = nvimMode;
+    const prevBufId = b.nvBuf;
+    const prevCmdline = nvimCmdline.open;
+    const prevBuftype = nvimBuftype;
     if (typeof st.generation === "number" && st.generation !== engineGen) {
       if (engineGen !== null) onEngineRestart(); // not the first sync: a real restart
       engineGen = st.generation;
@@ -782,13 +798,25 @@ export async function run(canvas, ui = {}) {
     if (typeof st.modified === "boolean") b.dirty = st.modified;
     dirty = true;
     // Refresh the grid from the same buffer text, so the surface draws what
-    // Neovim just showed. `fit` with the lines sizes the grid to them; the
-    // session skips the resize when the size has not changed, so this is cheap
-    // on a keystroke that does not grow the buffer. Awaited: the grid is the
-    // only draw path for the active block, so a state read is not complete
-    // until its cells are here. Skip while Neovim is operator-pending: it
-    // defers every RPC call except get_mode, so a grid fit now would wedge.
-    if (!st.blocking) await fetchGrid(b.text);
+    // Neovim just showed. Awaited: the grid is the only draw path for the active
+    // block, so a state read is not complete until its cells are here. Skip
+    // while Neovim is operator-pending (it defers every RPC except get_mode).
+    //
+    // A pure motion in normal/insert mode (j/k/h/l/arrows) does not change the
+    // text, mode, command line or buffer, so the grid cells cannot have changed
+    // -- gryce draws the caret itself from the synced caret index. Skipping the
+    // grid fetch there cuts the per-key round-trip on long files (no 500-row
+    // redraw/IPC), so held keys do not build a backlog.
+    const textChanged = typeof st.text === "string" && st.text !== prevText;
+    const modeChanged = nvimMode !== prevMode;
+    const bufChanged = typeof st.bufferId === "number" && st.bufferId !== prevBufId;
+    const cmdlineNow = nvimCmdline.open;
+    const cmdlineChanged = cmdlineNow !== prevCmdline || cmdlineNow;
+    const pureMotion = (nvimMode === "n" || nvimMode === "i")
+      && !textChanged && !modeChanged && !bufChanged && !cmdlineChanged
+      && nvimBuftype === "" && prevBuftype === "";
+    const needGrid = !grid || !pureMotion;
+    if (!st.blocking && needGrid) await fetchGrid(b.text);
   }
 
   // Point Neovim at the active block. Each block owns its own Neovim buffer
