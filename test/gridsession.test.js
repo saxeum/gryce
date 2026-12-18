@@ -153,6 +153,9 @@ suite("the number gutter comes out of the 100 columns, leaving room for an 80-co
   assert.equal(cols, 100, "grid width stays 100");
   assert.ok(layout.gutter >= 4, "number gutter reserved");
   assert.ok(layout.textCols >= 80, `80 text columns still fit (${layout.textCols})`);
+  // the tab width travels with the layout: the renderer expands tabs in the text
+  // path (an inactive block) so its columns match the grid the active one uses
+  assert.equal(layout.tabstop, 8, "the engine's default tabstop is reported");
   await c.request("nvim_command", ["redraw!"]);
   await sleep(300);
   assert.match(trimmed(s.text())[0], /^\s*1 a{80}$/, "line number + full 80-char line are painted");

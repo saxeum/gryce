@@ -106,13 +106,23 @@ export function createGridSession(client) {
     let cols = FIELD_COLUMNS;
     let rows;
     let wrapped;
+    // The window's tab width. The renderer lays out an INACTIVE block from its
+    // text (the grid only shows the active one), and a tab there is one code unit
+    // but up to `tabstop` cells, so it needs the engine's value -- and the engine
+    // may have set it per filetype (`ftplugin/python.vim` uses 4). Read it here,
+    // with the rest of the layout, so it travels with the cells. 'tabstop' is a
+    // BUFFER-local option, so it is asked for by buffer: passing `{ win }` is
+    // rejected outright ("cannot be passed for buffer-local option 'tabstop'")
+    // and took the whole fit down with it.
+    const winBuf = await client.request("nvim_win_get_buf", [win]);
+    const tabstop = Number(await client.request("nvim_get_option_value", ["tabstop", { buf: winBuf }])) || 8;
     // A terminal is not a block of text. Its grid size IS its pty size, so size
     // it to the window (full width, full height), not to any text.
     if (await winIsTerminal(win)) {
       cols = Math.max(1, await client.request("nvim_win_get_width", [win]));
       rows = Math.max(1, await client.request("nvim_win_get_height", [win]));
       wrapped = rows;
-      layout = { cols, gutter: 0, textCols: cols };
+      layout = { cols, gutter: 0, textCols: cols, tabstop };
     } else {
       // 'number' takes its gutter out of the same 90 sheet columns; text wraps
       // in the remaining textCols, leaving margin for an 80-column file.
@@ -123,7 +133,7 @@ export function createGridSession(client) {
         gutter = Math.max(Number(numberwidth) || 4, String(lines.length).length + 1);
       }
       const textCols = Math.max(1, cols - gutter);
-      layout = { cols, gutter, textCols };
+      layout = { cols, gutter, textCols, tabstop };
       wrapped = wrappedRows(lines, textCols);
       rows = fitGrid(lines, { cols, textCols, minRows: sheetLines() }).rows;
     }

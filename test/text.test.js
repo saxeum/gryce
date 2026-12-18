@@ -164,3 +164,76 @@ test("fieldAim sits beyond the text, so a fresh block leaves room ahead", () => 
   const empty = t.fieldAim("", 0, m, origin);
   assert.ok(empty.lon > origin.lon + 30 * m.advance, "a whole field ahead of column 0");
 });
+
+// --- tabs: one code unit, up to `tabstop` CELLS -------------------------------
+// Neovim paints a tab out to the next tab stop and the active block is drawn
+// from Neovim's grid, so the text path must expand tabs the same way -- before
+// this, an inactive block drew a tab as "?" and every glyph after it sat one
+// cell left of where the sheet (and a click) thought it was.
+
+test("charCells: a tab advances to the next tab stop, everything else is one cell", () => {
+  assert.equal(t.charCells("a", 0), 1);
+  assert.equal(t.charCells("\t", 0), 8, "a tab at column 0 fills the whole stop");
+  assert.equal(t.charCells("\t", 3), 5, "and from column 3 it advances to column 8");
+  assert.equal(t.charCells("\t", 8), 8, "at a stop it takes a full stop");
+  assert.equal(t.charCells("\t", 0, 4), 4, "the engine's tabstop is honoured");
+});
+
+test("displayWidth: a line's width in cells, tabs expanded", () => {
+  assert.equal(t.displayWidth("abc"), 3);
+  assert.equal(t.displayWidth("\tabc"), 11, "tab (8) + three characters");
+  assert.equal(t.displayWidth("a\tb"), 9, "one cell, tab out to 8, then one");
+});
+
+test("displayColumn and codeUnitAt are inverses at cell boundaries", () => {
+  const line = "\tfoo";
+  assert.equal(t.displayColumn(line, 0), 0);
+  assert.equal(t.displayColumn(line, 1), 8, "past the tab is cell 8");
+  assert.equal(t.displayColumn(line, 2), 9);
+  assert.equal(t.codeUnitAt(line, 0), 0, "the first cell is the tab");
+  assert.equal(t.codeUnitAt(line, 7), 0, "the middle of a tab is still the tab");
+  assert.equal(t.codeUnitAt(line, 8), 1, "cell 8 is the character after it");
+  assert.equal(t.codeUnitAt(line, 99), 4, "past the line is the end-of-line slot");
+});
+
+test("lineRows and visualLineCol count cells, so a tab can wrap a line", () => {
+  const line = "\t".repeat(13); // 104 cells at tabstop 8
+  assert.equal(t.displayWidth(line), 104);
+  assert.equal(t.lineRows(line, 100), 2, "the 13th tab crosses the wrap");
+  assert.equal(t.lineRows("\t\t\t", 100), 1);
+  // the caret just after the 13th tab is at cell 104 -> row 1, column 4
+  assert.deepEqual(t.visualLineCol(line, 13, 100), { row: 1, col: 4 });
+  assert.deepEqual(t.visualLineCol(line, 1, 100), { row: 0, col: 8 });
+});
+
+test("caretLonLat puts the slot after a tab at the tab stop, not one cell in", () => {
+  const origin = { lon: 0, lat: 0 };
+  const s = "\tab";
+  const after = t.caretLonLat(s, 1, m, origin);
+  assert.ok(Math.abs(after.lon - 8 * m.advance) < 1e-12, `lon is 8 cells in (${after.lon})`);
+  const start = t.caretLonLat(s, 0, m, origin);
+  assert.equal(start.lon, 0);
+  // the engine's tabstop travels with the layout options
+  const four = t.caretLonLat(s, 1, m, origin, { tabstop: 4 });
+  assert.ok(Math.abs(four.lon - 4 * m.advance) < 1e-12, "tabstop 4 puts it 4 cells in");
+});
+
+test("glyphs: a tab takes its cells and draws nothing", () => {
+  const origin = { lon: 0, lat: 0 };
+  const g = t.glyphs("\tab", m, origin);
+  assert.deepEqual(g.map((x) => x.ch), ["a", "b"], "the tab is not a glyph");
+  assert.ok(Math.abs(g[0].lon - 8 * m.advance) < 1e-12, "'a' starts at the tab stop");
+  assert.ok(Math.abs(g[1].lon - 9 * m.advance) < 1e-12, "'b' is the next cell");
+});
+
+test("nearestCaret maps a cell past a tab back to the character there", () => {
+  const origin = { lon: 0, lat: 0 };
+  const s = "\tprintf";
+  // cell 10 is 'i' (the tab covers 0-7, 'p' 8, 'r' 9, 'i' 10) -- one cell per
+  // character would have said index 10, i.e. 't'
+  const at = { lon: 10 * m.advance, lat: 0 };
+  assert.equal(t.nearestCaret(s, at.lon, at.lat, m, origin), 3);
+  assert.equal(t.nearestCaret(s, 8 * m.advance, 0, m, origin), 1, "cell 8 is 'p'");
+  assert.equal(t.nearestCaret(s, 4 * m.advance, 0, m, origin), 0, "a click inside the tab lands on it");
+  assert.equal(t.nearestCaret(s, 20 * m.advance, 0, m, origin), s.length, "past the text is end-of-line");
+});

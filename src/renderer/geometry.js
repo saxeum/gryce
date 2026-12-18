@@ -35,9 +35,11 @@ export function solidQuad(p0, p1, p2, p3, rgba = WHITE) {
 }
 
 // The text as one vertex buffer. `cellFor(ch)` returns an atlas cell; `origin`
-// is where line 0 sits on the balloon.
-export function textBuffer(text, m, cellFor, origin, rgba = WHITE) {
-  const quads = glyphs(text, m, origin).map((g) => glyphQuad(g.lon, g.lat, m.advance, m.lineH, cellFor(g.ch), rgba));
+// is where line 0 sits on the balloon; `opts` is the layout's { cols, offset,
+// tabstop }, so a tab takes its cells and stays blank instead of reaching the
+// atlas (which has no tab cell and used to draw a "?").
+export function textBuffer(text, m, cellFor, origin, rgba = WHITE, opts = {}) {
+  const quads = glyphs(text, m, origin, opts).map((g) => glyphQuad(g.lon, g.lat, m.advance, m.lineH, cellFor(g.ch), rgba));
   return concat(quads);
 }
 

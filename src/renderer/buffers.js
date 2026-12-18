@@ -167,12 +167,12 @@ export function blockAt(bufs, lon, lat, m = metrics(), margin = 1) {
 // Which block is nearest to a point on the balloon, and the caret slot within
 // it. Distance is measured at the selected caret, longitude scaled by cos(lat)
 // so a block near a pole is not over-weighted in longitude.
-export function nearest(bufs, lon, lat, metricsFor) {
+export function nearest(bufs, lon, lat, metricsFor, opts = {}) {
   let best = { block: 0, caret: 0, d: Infinity };
   bufs.blocks.forEach((b, i) => {
     const m = metricsFor(b);
-    const caret = nearestCaret(b.text, lon, lat, m, b.origin);
-    const p = caretLonLat(b.text, caret, m, b.origin);
+    const caret = nearestCaret(b.text, lon, lat, m, b.origin, opts);
+    const p = caretLonLat(b.text, caret, m, b.origin, opts);
     const c = Math.cos(lat) || 1e-6;
     const dl = (p.lon - lon) * c;
     const db = p.lat - lat;
