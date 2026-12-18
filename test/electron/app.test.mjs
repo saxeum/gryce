@@ -629,6 +629,43 @@ test("j/k keeps the caret in view after a manual canvas scroll", async () => {
   assert.notEqual(up.view.lat0, down.view.lat0, "the camera followed back up");
 });
 
+test("a tab does not leave the caret left of the insertion point", async () => {
+  // A tab is ONE code unit in the buffer but up to `tabstop` (8) CELLS on
+  // Neovim's grid, and gryce draws the active block from the grid. An
+  // indented C file is the shape that exposed it: the caret was drawn 7 cells
+  // left of the real insertion point after one tab, and every keystroke after
+  // the tab inherited the offset.
+  await reset();
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const fs = await import("node:fs");
+  fs.writeFileSync(`${SANDBOX}/tabbed.c`, 'int main() {\n\tprintf("hi");\n}\n');
+  await openFile("tabbed.c", 'printf("hi")');
+  await b.key("Escape");
+  await b.key("j"); // the indented line
+  for (let i = 0; i < 10; i++) await b.key("l");
+  await frame();
+  const moved = await state();
+  const drawnCol = (moved.caretAt.lon - moved.blocks[moved.active].origin.lon) / moved.metrics.advance;
+  // Ten `l`s from the line start: the tab covers columns 0-7, so the tenth
+  // character of the line is in grid column 17. A code-unit caret index would
+  // put it at 10.
+  assert.equal(Math.round(drawnCol), 17, `the caret is drawn in Neovim's column (${drawnCol})`);
+  assert.equal(moved.gridCursor.col, 17, "and that is where Neovim's cursor is");
+  assert.equal(moved.caretAt.lat, moved.fieldAt.lat, "the camera aims at the drawn caret");
+
+  // the reported gesture: Tab in insert mode, then type. The caret must stay on
+  // the insertion point, not fall back to one cell per tab.
+  await b.key("i");
+  await b.key("Tab");
+  await b.type("XY");
+  await frame();
+  const typed = await state();
+  const col = (typed.caretAt.lon - typed.blocks[typed.active].origin.lon) / typed.metrics.advance;
+  assert.ok(typed.blocks[typed.active].text.includes("\tXY"), "a literal tab is in the buffer");
+  assert.equal(Math.round(col), typed.gridCursor.col, `the caret is with the cursor (${col} vs ${typed.gridCursor.col})`);
+  assert.ok(col > 17, "and it moved past the tab, not back onto it");
+});
+
 test("clicking places the caret and the view stays on the block's field", async () => {
   await reset();
   await b.type("abcdefghijklmnopqrstuvwxyz0123456789");

@@ -388,11 +388,34 @@ export async function run(canvas, ui = {}) {
   // Wrapped layout for the ACTIVE block: Neovim wraps at textCols and shifts
   // text right by the number gutter. Inactive blocks use the plain sheet width.
   const textOpts = () => ({ cols: gridLayout.textCols || text.FIELD_COLUMNS, offset: gridLayout.gutter || 0 });
+  // The caret's SCREEN cell on the active block, straight from Neovim's grid
+  // cursor. The active block is drawn from the grid (gridBuffer: one cell per
+  // sheet column, a tab is `tabstop` cells, the gutter is included, wrapping is
+  // Neovim's), so the caret has to be placed in those same cells. b.caret is a
+  // code-unit index into the line instead, where a tab is ONE cell -- using it
+  // for the caret drew the caret seven cells LEFT of the real insertion point
+  // after a single tab (hello.c), and every keystroke after a tab inherited it.
+  // Refreshed by fetchGrid (with the cells) and by every state reply (see
+  // applyNvimState), which is what keeps it live across a pure motion.
+  let gridCursor = null; // { row, col } in grid cells
   function activeCaretLonLat(b = bk(), mm = m()) {
+    if (gridCursor) {
+      return {
+        lon: b.origin.lon + gridCursor.col * mm.advance,
+        lat: b.origin.lat - gridCursor.row * mm.lineH,
+      };
+    }
+    // No grid yet (it is not attached, or has not answered): the active block is
+    // not drawn either, so the text index is only a placeholder for the camera.
     return text.caretLonLat(b.text, b.caret, mm, b.origin, textOpts());
   }
+  // Lat is the caret's OWN lat, never a re-derived line number: the caret and
+  // the camera must agree on where the insertion point is drawn.
   function activeFieldAim(b = bk(), mm = m()) {
-    return text.fieldAim(b.text, b.caret, mm, b.origin, textOpts());
+    return {
+      lon: b.origin.lon + (text.FIELD_COLUMNS / 2) * mm.advance,
+      lat: activeCaretLonLat(b, mm).lat,
+    };
   }
   const size = () => ({ w: Math.floor(innerWidth * dpr), h: Math.floor(innerHeight * dpr) });
   const radius = () => view.balloonRadiusPx(size().w, size().h, cam);
@@ -425,6 +448,9 @@ export async function run(canvas, ui = {}) {
     if (needFit && r && r.ok) lastFitText = text;
     if (r && r.ok && Array.isArray(r.cells)) {
       if (r.layout) gridLayout = r.layout;
+      if (r.cursor && Number.isFinite(r.cursor.row) && Number.isFinite(r.cursor.col)) {
+        gridCursor = { row: r.cursor.row, col: r.cursor.col };
+      }
       grid = {
         cells: r.cells,
         cursor: r.cursor,
@@ -753,6 +779,14 @@ export async function run(canvas, ui = {}) {
     }
     if (typeof st.text === "string") b.text = st.text;
     if (typeof st.caret === "number") b.caret = text.clampCaret(b.text, st.caret);
+    // The caret's screen cell, as of this read. It comes with EVERY state reply
+    // (main.js gridCursor) because the grid re-read below is skipped for a pure
+    // motion -- h/j/k/l moves the cursor and nothing else, and without this the
+    // caret would be placed from the code-unit index and drift left of the real
+    // insertion point past any tab.
+    if (st.gridCursor && Number.isFinite(st.gridCursor.row) && Number.isFinite(st.gridCursor.col)) {
+      gridCursor = { row: st.gridCursor.row, col: st.gridCursor.col };
+    }
     nvimMode = st.mode || nvimMode;
     // Neovim's command line (":" / "/" in normal mode): mirror it so drawCmdline
     // can show it. Absent in the payload (no line open) clears it.
@@ -1334,9 +1368,10 @@ export async function run(canvas, ui = {}) {
     flashTimer = setTimeout(() => delete toastEl.dataset.show, 1200);
   }
 
-  // Settle the view on the block's field: the middle of the assumed 85-column
-  // buffer (column 40) in longitude, the insertion point's line in latitude
-  // (text.fieldAim). Called after every edit, caret move and block change. The
+  // Settle the view on the block's field: the middle of the assumed 100-column
+  // buffer (column 50) in longitude, the insertion point's line in latitude
+  // (activeFieldAim, which takes the lat from where the caret is DRAWN). Called
+  // after every edit, caret move and block change. The
   // longitude is a fixed offset from the block's origin, so typing does not
   // drag the text sideways; latitude still tracks the line, so a tall block
   // scrolls. It eases there rather than snapping, so a change is not a cut;
@@ -1456,6 +1491,9 @@ export async function run(canvas, ui = {}) {
       h,
       radiusPx: radius(),
       metrics: mm,
+      // The caret's cell on the grid, so a test can compare where the caret is
+      // DRAWN with where Neovim's cursor actually is.
+      gridCursor: gridCursor ? { ...gridCursor } : null,
       get caretAt() { return activeCaretLonLat(bk(), mm); },
       get fieldAt() { return activeFieldAim(bk(), mm); },
       get glyphs() { const b = bk(); return text.glyphs(b.text, mm, b.origin, textOpts()); },
