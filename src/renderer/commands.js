@@ -95,7 +95,7 @@ export const HELP_POINTER = [
   { key: "click / drag", what: "pick block / rotate the balloon" },
   { key: "wheel", what: "scroll the canvas (turn the balloon)" },
   { key: "double-click", what: "frame the clicked sheet: 80% width, top-aligned" },
-  { key: "ctrl+double-click", what: "frame two closest sheets wide, top-aligned" },
+  { key: "ctrl+double-click", what: "frame nearest two active sheets wide (or active + blank), top-aligned" },
   { key: "ctrl+click", what: "activate the sheet, caret at its 0,0 (new sheet if empty)" },
   { key: "alt+drag", what: "move a block; it snaps to a sheet" },
   { key: "ctrl/alt+wheel", what: "zoom the camera" },

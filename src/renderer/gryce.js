@@ -541,6 +541,9 @@ export async function run(canvas, ui = {}) {
     // branch below can say where it sent the event (its `route`). `journal`
     // returns the entry; the flush that writes it happens shortly after.
     const rec = journal(inputlog.keyEvent(e));
+    // If a ctrl+click on an empty cell is waiting out the double-click window,
+    // a key press commits it first.
+    flushPendingCtrl();
 
     // --- the prefix (docs/keymap-proposal.md) -------------------------------
     // By default every keystroke is Neovim's. gryce's own commands are reached
@@ -942,6 +945,19 @@ export async function run(canvas, ui = {}) {
   );
 
   let drag = null;
+  // A ctrl+click on a black (empty) cell creates a sheet; defer it briefly so
+  // that a ctrl+double-click on that black cell can cancel it and be a noop.
+  let pendingCtrl = null;
+  function flushPendingCtrl() {
+    if (!pendingCtrl) return;
+    const p = pendingCtrl;
+    pendingCtrl = null;
+    clearTimeout(p.timer);
+    const created = activateSheetAt(p.ll.lon, p.ll.lat);
+    dirty = true;
+    if (!created) settleView(false, true);
+    hud();
+  }
   const buttonName = (n) => (n === 1 ? "middle" : n === 2 ? "right" : "left");
   function worldAtEvent(e) {
     return screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
@@ -1058,10 +1074,21 @@ export async function run(canvas, ui = {}) {
             // ctrl+click ACTIVATES the sheet under the pointer: focus its block
             // (or start one on an empty sheet), then frame a newly created sheet.
             journal(inputlog.mouseEvent("up", e, { route: "click:sheet" }));
-            const created = activateSheetAt(ll.lon, ll.lat);
-            dirty = true;
-            if (!created) settleView(false, true);
-            hud();
+            const m = metricsFor(bk());
+            const { i, j } = sheet.sheetIndex(ll.lon, ll.lat, m);
+            const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
+            if (owner === null) {
+              // Black cell: defer creation so ctrl+double-click can cancel it.
+              if (pendingCtrl) clearTimeout(pendingCtrl.timer);
+              const p = { ll: { lon: ll.lon, lat: ll.lat } };
+              p.timer = setTimeout(() => { if (pendingCtrl === p) flushPendingCtrl(); }, 220);
+              pendingCtrl = p;
+            } else {
+              activateSheetAt(ll.lon, ll.lat);
+              dirty = true;
+              settleView(false, true);
+              hud();
+            }
           } else {
             // plain click picks the nearest block and places its caret.
             journal(inputlog.mouseEvent("up", e, { route: "click:select" }));
@@ -1082,20 +1109,48 @@ export async function run(canvas, ui = {}) {
     canvas.releasePointerCapture(e.pointerId);
   });
 
-  // Frame a two-sheet spread: the clicked sheet and the adjacent sheet on the
-  // side of the click (left/right half), both spanning ~80% of viewport width
-  // with the clicked sheet's top edge snapped to the top.
-  function frameSheetSpread(i, j, ll) {
+  // Frame a two-column spread around the clicked (active) sheet:
+  //   - pair it with the nearest other active sheet to its left/right (same
+  //     row), or if there is none, with a blank neighbour on whichever side
+  //     needs the least camera movement for the active sheet;
+  //   - the pair spans the full viewport width, top edge at the clicked sheet's
+  //     top.
+  function frameSheetSpread(i, j) {
     const mm = metricsFor(bk());
     const pitch = text.FIELD_COLUMNS * mm.advance;
-    const clickedLeft = sheet.sheetOrigin(i, j, mm).lon;
-    const clickedCenter = clickedLeft + pitch / 2;
-    const dir = ll.lon >= clickedCenter ? 1 : -1; // neighbour on the clipped side
-    const centerLon = clickedCenter + dir * pitch / 2;
+    const clickedCenter = sheet.sheetOrigin(i, j, mm).lon + pitch / 2;
+    const occ = sheet.occupied(bufs.blocks, mm);
+    let other = null;
+    let otherDist = Infinity;
+    let otherMove = Infinity;
+    for (const id of occ) {
+      const [si, sj] = id.split(",").map(Number);
+      if (sj !== j || si === i) continue;
+      const d = Math.abs(si - i);
+      const pairCenter = clickedCenter + ((si - i) * pitch) / 2;
+      const move = Math.abs(pairCenter - cam.lon0);
+      if (d < otherDist || (d === otherDist && move < otherMove)) {
+        other = si; otherDist = d; otherMove = move;
+      }
+    }
+    let centerLon;
+    let sheets;
+    if (other !== null) {
+      centerLon = clickedCenter + ((other - i) * pitch) / 2;
+      sheets = Math.max(2, otherDist + 1);
+    } else {
+      // no other active sheet left/right: pick the blank side requiring the
+      // least movement for the active (clicked) sheet
+      const leftCenter = clickedCenter - pitch / 2;
+      const rightCenter = clickedCenter + pitch / 2;
+      centerLon = Math.abs(leftCenter - cam.lon0) < Math.abs(rightCenter - cam.lon0)
+        ? leftCenter : rightCenter;
+      sheets = 2;
+    }
     const topLat = sheet.sheetOrigin(i, j, mm).lat;
     framedTopLat = topLat;
     const { w, h } = size();
-    const zoom = view.spreadZoom(w, h, cam.curv, 2);
+    const zoom = view.spreadZoom(w, h, cam.curv, sheets);
     cam.camZoom = zoom;
     const rPx = view.BASE_FRACTION * Math.min(w, h) * zoom;
     view.snapAim(cam, centerLon, view.topSnapLat(topLat, h, rPx));
@@ -1116,7 +1171,7 @@ export async function run(canvas, ui = {}) {
       buffers.select(bufs, owner, text.nearestCaret(b.text, ll.lon, ll.lat, m, b.origin));
       focusActiveBlock(); // Neovim must follow the focus/caret
     }
-    if (sheets === 2) frameSheetSpread(i, j, ll);
+    if (sheets === 2) frameSheetSpread(i, j);
     else frameSheetTop(i, j, bk());
   }
   canvas.addEventListener("dblclick", (e) => {
@@ -1127,13 +1182,33 @@ export async function run(canvas, ui = {}) {
       return;
     }
     const two = e.ctrlKey || e.metaKey;
-    // double-click frames the clicked sheet at 80% width, top-aligned;
-    // ctrl+double-click frames the clicked sheet plus its closest neighbour
-    // (two sheets wide), also top-aligned.
-    journal(inputlog.mouseEvent("dblclick", e, { route: two ? "zoom-sheet-pair" : "zoom-sheet" }));
     const ll = worldAtEvent(e);
+    if (two) {
+      // ctrl+double-click on a black (unoccupied) cell is a noop: cancel any
+      // deferred creation from the first ctrl+click and change nothing.
+      if (pendingCtrl) {
+        clearTimeout(pendingCtrl.timer);
+        pendingCtrl = null;
+        journal(inputlog.mouseEvent("dblclick", e, { route: "noop:black-cell" }));
+        return;
+      }
+      if (!ll) return;
+      const m = metricsFor(bk());
+      const { i, j } = sheet.sheetIndex(ll.lon, ll.lat, m);
+      if (!sheet.occupied(bufs.blocks, m).has(`${i},${j}`)) {
+        journal(inputlog.mouseEvent("dblclick", e, { route: "noop:black-cell" }));
+        return;
+      }
+      journal(inputlog.mouseEvent("dblclick", e, { route: "zoom-sheet-pair" }));
+      frameClickedSheet(ll, { sheets: 2 });
+      dirty = true;
+      hud();
+      return;
+    }
+    // double-click frames the clicked sheet at 80% width, top-aligned.
+    journal(inputlog.mouseEvent("dblclick", e, { route: "zoom-sheet" }));
     if (!ll) return;
-    frameClickedSheet(ll, { sheets: two ? 2 : 1 });
+    frameClickedSheet(ll, { sheets: 1 });
     dirty = true;
     hud();
   });
@@ -1805,6 +1880,7 @@ export async function run(canvas, ui = {}) {
   // deterministic way back to the baseline between tests. Tests share one page,
   // so without this, camera rotation and panned zoom leak across cases.
   globalThis.gryceReset = () => {
+    if (pendingCtrl) { clearTimeout(pendingCtrl.timer); pendingCtrl = null; }
     Object.assign(cam, view.reset());
     // Tests share one page; a loaded document may have left a block on a
     // non-lattice origin, which would make later sheet/click tests depend on

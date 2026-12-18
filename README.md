@@ -87,7 +87,7 @@ Neovim equivalent use other modifiers.
 | drag | gryce | rotate the balloon |
 | wheel | gryce | scroll the canvas: turn the balloon north/south |
 | double-click | gryce | frame the clicked sheet: 80% width, top-aligned |
-| `ctrl`+double-click | gryce | frame the clicked sheet + closest neighbour (two sheets wide), top-aligned |
+| `ctrl`+double-click | gryce | frame the clicked sheet + nearest active sheet left/right (or a blank neighbour), two sheets wide, top-aligned; noop on a black cell |
 | `ctrl`+click | gryce | activate the sheet, caret at its (0,0) (new sheet if empty) |
 | `ctrl`+wheel / `alt`+wheel | gryce | zoom the camera |
 | `alt`+drag | gryce | move the block under the pointer; snap to a sheet on release |

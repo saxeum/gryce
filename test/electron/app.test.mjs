@@ -154,7 +154,12 @@ async function emptySheetPoint() {
 
 async function newBlockOnEmptySheet() {
   const pt = await emptySheetPoint();
+  const before = (await state()).blocks.length;
   await b.click(Math.round(pt.x), Math.round(pt.y), { ctrl: true });
+  // ctrl+click on a black cell is deferred briefly so ctrl+double-click can cancel
+  for (let i = 0; i < 40 && (await state()).blocks.length <= before; i++) {
+    await b.eval("new Promise(r => setTimeout(r, 20))");
+  }
   return pt;
 }
 
@@ -683,6 +688,9 @@ test("ctrl+click on an empty sheet starts a block anchored to the sheet corner",
   // that sheet's (0,0) corner -- not to the raw point under the pointer.
   const spot = await emptySheetPoint();
   await b.click(spot.x, spot.y, { ctrl: true });
+  for (let i = 0; i < 40 && (await state()).blocks.length < 2; i++) {
+    await b.eval("new Promise(r => setTimeout(r, 20))");
+  }
   const after = await state();
   assert.equal(after.blocks.length, 2, "a second block exists");
   assert.equal(after.active, 1, "and it is the active one");
@@ -738,6 +746,9 @@ test("every new block is anchored to a sheet corner, not the click point", async
   // the point really is on sheet (1,0), per the app's own inverse
   assert.deepEqual(await b.eval(`globalThis.gryceSheetAt(${Math.round(at.x)}, ${Math.round(at.y)})`), { i: 1, j: 0 });
   await b.click(Math.round(at.x), Math.round(at.y), { ctrl: true });
+  for (let i = 0; i < 40 && (await state()).blocks.length < 2; i++) {
+    await b.eval("new Promise(r => setTimeout(r, 20))");
+  }
   const made = (await state()).blocks[1];
   assert.ok(made, "a block was created on the empty sheet");
   // the origin is exactly the sheet corner -- a whole pitch from home, not the
@@ -823,13 +834,12 @@ test("double-click frames the clicked sheet at 80% width, top-aligned, caret at 
   assert.equal(after.view.pageFramed, true, "page-framed for typing");
 });
 
-test("ctrl+double-click frames the clicked sheet + closest neighbour, two sheets wide", async () => {
+test("ctrl+double-click with one active sheet frames it + a blank neighbour, two sheets wide", async () => {
   await reset();
   const s0 = await state();
   const home = s0.blocks[0].origin;
   const f = fontRad(s0.blocks[0]);
   const u = FIELD_COLUMNS * f;
-  // click in the right half of the home sheet -> pair is home + sheet to the right
   const pt = await projectPoint(home.lon + 0.7 * u, home.lat - 5 * s0.metrics.lineH);
   await b.dblclick(Math.round(pt.x), Math.round(pt.y), { ctrl: true });
   await frame();
@@ -838,8 +848,55 @@ test("ctrl+double-click frames the clicked sheet + closest neighbour, two sheets
   const css = await b.eval("({ w: innerWidth, h: innerHeight })");
   assert.ok(Math.abs((right.x - left.x) - css.w) < 3, `two sheets span 100% viewport width (${(right.x - left.x).toFixed(1)} vs ${css.w})`);
   assert.ok(Math.abs(left.y) < 2, `top of clicked sheet at viewport top (${left.y.toFixed(1)})`);
-  assert.ok(Math.abs(right.y) < 2, "neighbour shares the same top row");
+  assert.ok(Math.abs(right.y) < 2, "blank neighbour shares the same top row");
   assert.ok(Math.abs((left.x + right.x) / 2 - css.w / 2) < 3, "pair centred in the viewport");
+});
+
+test("ctrl+double-click pairs the clicked sheet with the nearest other active sheet", async () => {
+  await reset();
+  await b.type("left");
+  await newBlockOnEmptySheet(); // creates a second active sheet on an empty cell
+  await b.type("other");
+  const s = await state();
+  assert.equal(s.blocks.length, 2);
+  // find the two active sheets and ctrl+double-click the home one
+  const home = s.blocks[0].origin;
+  const f = fontRad(s.blocks[0]);
+  const u = FIELD_COLUMNS * f;
+  const homeSheet = await b.eval(`(() => { const p = globalThis.gryceScreenPoint(${home.lon}, ${home.lat}); return globalThis.gryceSheetAt(p.x, p.y); })()`);
+  const otherSheet = await b.eval(`(() => { const o = gryceState.blocks[1].origin; const p = globalThis.gryceScreenPoint(o.lon, o.lat); return globalThis.gryceSheetAt(p.x, p.y); })()`);
+  assert.equal(otherSheet.j, homeSheet.j, "the second sheet is on the same row");
+  // after creating the second sheet the camera moved; frame the clicked home sheet
+  // on screen with a ctrl+double-click via its active area
+  const sNow = await state();
+  const target = await zoomUntilVisible(home.lon + 0.6 * u, home.lat - 30 * sNow.metrics.lineH);
+  const cssNow = await b.eval("({ w: innerWidth, h: innerHeight })");
+  assert.ok(target.x > 20 && target.x < cssNow.w - 20 && target.y > 20 && target.y < cssNow.h - 20, "the home sheet is on screen");
+  await b.dblclick(Math.round(target.x), Math.round(target.y), { ctrl: true });
+  await frame();
+  const di = Math.abs(otherSheet.i - homeSheet.i);
+  const lo = Math.min(homeSheet.i, otherSheet.i);
+  const leftLon = home.lon + (lo - homeSheet.i) * u;
+  const rightLon = leftLon + (di + 1) * u;
+  const left = await projectPoint(leftLon, home.lat);
+  const right = await projectPoint(rightLon, home.lat);
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  assert.ok(Math.abs((right.x - left.x) - css.w) < 4, `pair spans the viewport (${(right.x - left.x).toFixed(1)} vs ${css.w})`);
+  assert.ok(Math.abs(left.y) < 2, "top of clicked sheet at viewport top");
+});
+
+test("ctrl+double-click on a black cell is a noop", async () => {
+  await reset();
+  const before = await state();
+  const pt = await emptySheetPoint();
+  await b.dblclick(Math.round(pt.x), Math.round(pt.y), { ctrl: true });
+  await b.eval("new Promise(r => setTimeout(r, 300))"); // let any deferred create fire
+  const after = await state();
+  assert.equal(after.blocks.length, 1, "no block/sheet was created");
+  assert.equal(after.active, before.active, "active block unchanged");
+  assert.equal(after.view.lon0, before.view.lon0, "view longitude unchanged");
+  assert.equal(after.view.lat0, before.view.lat0, "view latitude unchanged");
+  assert.equal(after.view.camZoom, before.view.camZoom, "zoom unchanged");
 });
 
 test("double click does not zoom out to fit a long block", async () => {
@@ -1423,7 +1480,7 @@ test("the prefix creates and deletes blocks without touching Neovim's text", asy
 
 test("the prefix does not leak into Neovim (C-b c, not a typed c)", async () => {
   await reset();
-  for (let i = 0; i < 3; i++) await b.gryce("ArrowRight"); // view centre onto an empty sheet
+  for (let i = 0; i < 4; i++) await b.gryce("ArrowRight"); // view centre onto an empty sheet
   await b.gryce("c"); // C-b then c: a sheet, not the character c
   const s = await state();
   assert.equal(s.blocks.length, 2, "a block was made");
@@ -1437,7 +1494,7 @@ test("C-b c creates a sheet only on an empty cell", async () => {
   let s = await state();
   assert.equal(s.blocks.length, 1, "occupied cell: no new sheet");
   assert.equal(s.blocks[0].text, "keep", "text untouched");
-  for (let i = 0; i < 3; i++) await b.gryce("ArrowRight"); // view centre onto empty sheet (1,0)
+  for (let i = 0; i < 4; i++) await b.gryce("ArrowRight"); // view centre onto empty sheet (1,0)
   await b.gryce("c");
   s = await state();
   assert.equal(s.blocks.length, 2, "empty cell: one new sheet");
