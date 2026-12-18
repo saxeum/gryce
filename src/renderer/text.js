@@ -1,9 +1,9 @@
 /* text.js - the text model: the string, the caret, and where each glyph lands
  * in (u, v) on the curved sheet. Pure functions, no GL, no DOM.
  *
- * A line is a run of characters ending at '\n'. There is no word wrapping yet
- * (a sheet is a fixed W columns wide; text past W runs on to the next sheet).
- * Consecutive lines drop by one line height in v.
+ * A line is a run of characters ending at '\n'. Lines wrap at W columns (the
+ * sheet width), like Neovim's default wrap; a wrapped continuation is just the
+ * next visual row. Consecutive visual rows drop by one line height in v.
  *
  * THERE IS ONE FONT SIZE, FONT, for the whole surface: every sheet, every
  * buffer. Growing the text is the camera's job (zoom in), not a per-buffer
@@ -33,21 +33,38 @@ export const FONT = (GLYPH_DEG * Math.PI) / 180;
 // falls back to this. (lon, lat) are the sheet's (u, v): arc across, height.
 export const ORIGIN = { lon: -0.85, lat: 0.35 };
 
-// A sheet is W columns wide. The camera settles on the middle of that field
-// (column W/2) rather than on the insertion point, so typing fills the sheet
-// from a still frame instead of dragging the text sideways under a pinned caret.
-// With word wrap off, a line longer than W runs on to the sheet to the right.
-export const FIELD_COLUMNS = 80;
+// A sheet is W columns wide. Lines longer than W wrap onto the next visual row
+// (Neovim default wrap) -- they never extend the sheet to the right. The width
+// is 100 so an 80-column file plus a line-number gutter has margin before wrap.
+export const FIELD_COLUMNS = 100;
+
+// How many visual rows a logical line occupies at `cols` columns.
+export function lineRows(line, cols = FIELD_COLUMNS) {
+  return Math.max(1, Math.ceil(line.length / cols));
+}
+
+// logical caret index -> visual { row, col } (wrapped at cols). `col` is the
+// visual column within the sheet (without any number-gutter offset).
+export function visualLineCol(text, caret, cols = FIELD_COLUMNS) {
+  const c = clampCaret(text, caret);
+  const lines = splitLines(text);
+  const { line, col } = lineCol(text, c);
+  let row = 0;
+  for (let l = 0; l < line; l++) row += lineRows(lines[l], cols);
+  row += Math.floor(col / cols);
+  return { row, col: col % cols };
+}
 
 // Where the camera settles for a block: the middle of that field in longitude,
 // the insertion point's line in latitude. Longitude is a fixed offset from the
 // block's own origin, so the view stands still while you type the buffer rather
 // than dragging the text sideways under a pinned caret; latitude still follows
 // the line you are on, so a tall block scrolls. Pure.
-export function fieldAim(text, caret, m, origin = ORIGIN) {
+export function fieldAim(text, caret, m, origin = ORIGIN, opts = {}) {
+  const cols = FIELD_COLUMNS;
   return {
-    lon: origin.lon + (FIELD_COLUMNS / 2) * m.advance,
-    lat: caretLonLat(text, caret, m, origin).lat,
+    lon: origin.lon + (cols / 2) * m.advance,
+    lat: caretLonLat(text, caret, m, origin, opts).lat,
   };
 }
 
@@ -75,44 +92,73 @@ export function toIndex(text, line, col) {
   return idx + Math.max(0, Math.min(col, lines[l].length));
 }
 
-// caret index -> (lon, lat) of that slot on the balloon
-export function caretLonLat(text, caret, m, origin = ORIGIN) {
-  const { line, col } = lineCol(text, caret);
-  return { lon: origin.lon + col * m.advance, lat: origin.lat - line * m.lineH };
+// caret index -> (lon, lat) of that slot on the balloon. opts: { cols, offset }
+// where cols is the wrap width and offset the number-gutter columns.
+export function caretLonLat(text, caret, m, origin = ORIGIN, opts = {}) {
+  const cols = opts.cols || FIELD_COLUMNS;
+  const offset = opts.offset || 0;
+  const v = visualLineCol(text, caret, cols);
+  return { lon: origin.lon + (v.col + offset) * m.advance, lat: origin.lat - v.row * m.lineH };
 }
 
-// every glyph of the text as { ch, lon, lat }
-export function glyphs(text, m, origin = ORIGIN) {
+// every glyph of the text as { ch, lon, lat }, wrapped at cols
+export function glyphs(text, m, origin = ORIGIN, opts = {}) {
+  const cols = opts.cols || FIELD_COLUMNS;
+  const offset = opts.offset || 0;
   const out = [];
-  let lon = origin.lon;
-  let lat = origin.lat;
+  let row = 0;
+  let col = 0;
   for (const ch of text) {
     if (ch === "\n") {
-      lon = origin.lon;
-      lat -= m.lineH;
+      row++; col = 0;
       continue;
     }
-    out.push({ ch, lon, lat });
-    lon += m.advance;
+    if (col >= cols) { row++; col = 0; }
+    out.push({ ch, lon: origin.lon + (col + offset) * m.advance, lat: origin.lat - row * m.lineH });
+    col++;
   }
   return out;
 }
 
 // nearest caret index to a point on the balloon. Longitude is scaled by cos(lat)
 // so a glyph near the pole is not over-weighted in longitude.
-export function nearestCaret(text, lon, lat, m, origin = ORIGIN) {
+//
+// Walk lines, not every caret index: for a given line the nearest column is the
+// rounded/clamped offset, so one candidate per line is enough. (The old loop
+// called caretLonLat for every index, which is O(n^2) on a long file and made a
+// wheel/click event take hundreds of ms.)
+export function nearestCaret(text, lon, lat, m, origin = ORIGIN, opts = {}) {
+  const cols = opts.cols || FIELD_COLUMNS;
+  const offset = opts.offset || 0;
   let best = 0;
   let bestD = Infinity;
   const c = Math.cos(lat) || 1e-6;
-  for (let i = 0; i <= text.length; i++) {
-    const p = caretLonLat(text, i, m, origin);
-    const dl = (p.lon - lon) * c;
-    const db = p.lat - lat;
-    const d = dl * dl + db * db;
-    if (d < bestD) {
-      bestD = d;
-      best = i;
+  const lines = splitLines(text);
+  let start = 0;
+  let rowBase = 0;
+  for (let line = 0; line < lines.length; line++) {
+    const len = lines[line].length;
+    const rows = lineRows(lines[line], cols);
+    const vx = (lon - origin.lon) / m.advance - offset;
+    for (let r = 0; r < rows; r++) {
+      const startCol = r * cols;
+      // Non-final visual rows cover glyph columns up to cols-1; the final row
+      // also includes the end-of-line caret slot (startCol..len).
+      const endCol = r === rows - 1 ? len : Math.min(len, startCol + cols - 1);
+      const vcol = Math.ceil(vx - 0.5);
+      const col = Math.max(startCol, Math.min(endCol, startCol + vcol));
+      const visualCol = col - startCol;
+      const dl = (origin.lon + (visualCol + offset) * m.advance - lon) * c;
+      const lineLat = origin.lat - (rowBase + r) * m.lineH;
+      const db = lineLat - lat;
+      const d = dl * dl + db * db;
+      if (d < bestD) {
+        bestD = d;
+        best = start + col;
+      }
     }
+    start += len + 1;
+    rowBase += rows;
   }
   return best;
 }

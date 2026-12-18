@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import * as v from "../src/renderer/view.js";
 import { FONT, FIELD_COLUMNS } from "../src/renderer/text.js";
 import { sheetLines, DEFAULT_LINE_RATIO } from "../src/renderer/sheet.js";
+import { arcX, screenToLonLat } from "../src/renderer/surface.js";
 
 test("defaults look at the text origin, grid on, and open zoomed to match the default font", () => {
   const c = v.createView();
@@ -20,13 +21,13 @@ test("rotate moves longitude east/west and latitude north/south", () => {
   const c = v.createView();
   const lon0 = c.lon0, lat0 = c.lat0;
   v.rotate(c, "ArrowRight");
-  assert.equal(c.lon0, lon0 + v.LIMITS.rotStep);
+  assert.ok(Math.abs(c.lon0 - (lon0 + v.LIMITS.rotStep)) < 1e-12);
   v.rotate(c, "ArrowLeft");
-  assert.equal(c.lon0, lon0);
+  assert.ok(Math.abs(c.lon0 - lon0) < 1e-12);
   v.rotate(c, "ArrowUp");
-  assert.equal(c.lat0, lat0 + v.LIMITS.rotStep);
+  assert.ok(Math.abs(c.lat0 - (lat0 + v.LIMITS.rotStep)) < 1e-12);
   v.rotate(c, "ArrowDown");
-  assert.equal(c.lat0, lat0);
+  assert.ok(Math.abs(c.lat0 - lat0) < 1e-12);
 });
 
 test("rotate lets the sheet scroll freely vertically, guarded at a far limit", () => {
@@ -46,6 +47,21 @@ test("camera zoom changes camZoom, and there is no font on the camera either", (
   v.zoomCamera(c, -500);
   assert.ok(c.camZoom > 1, "zoomed in");
   assert.ok(!("ratio" in c), "one font size for the surface, not on the camera");
+});
+
+test("ctrl+wheel zoom keeps the sheet point under the pointer fixed", () => {
+  const c = v.createView();
+  const w = 800, h = 600, px = 610, py = 430; // off-centre
+  const worldAt = () => screenToLonLat(px, py, w, h, v.balloonRadiusPx(w, h, c), c.lon0, c.lat0, c.curv);
+  const before = worldAt();
+  const lon0 = c.lon0, lat0 = c.lat0;
+  v.zoomCameraAt(c, -300, 1, { px, py, w, h });
+  const after = worldAt();
+  assert.ok(after, "the point is still on the visible face");
+  assert.ok(Math.abs(after.lon - before.lon) < 1e-9, "same longitude under the pointer");
+  assert.ok(Math.abs(after.lat - before.lat) < 1e-9, "same latitude under the pointer");
+  assert.ok(c.camZoom > v.createView().camZoom, "and it zoomed in");
+  assert.ok(c.lon0 !== lon0 && c.lat0 !== lat0, "the camera centre moved to compensate");
 });
 
 test("camera zoom is clamped at both ends", () => {
@@ -268,6 +284,60 @@ test("sheetZoom binds on the height unless the frame is much taller than wide", 
   // a frame much taller than wide (a tall, narrow window): now the width binds
   const tall = onScreen(v.sheetZoom(200, 1000), 200, 1000);
   assert.ok(Math.abs(tall.w - 200) < 1, "the width binds only on a tall, narrow frame");
+});
+
+test("pageZoom makes a sheet about 80% of the viewport width", () => {
+  for (const [w, h] of [[700, 700], [1400, 800], [400, 900]]) {
+    const z = v.pageZoom(w, h);
+    const r = v.balloonRadiusPx(w, h, { camZoom: z });
+    const sheetW = 2 * arcX((FIELD_COLUMNS / 2) * FONT, v.CURV.default) * r;
+    assert.ok(Math.abs(sheetW - 0.8 * w) < 1e-6, `${w}x${h}: sheet ${sheetW.toFixed(1)} vs ${(0.8 * w).toFixed(1)}`);
+  }
+});
+
+test("spreadZoom makes two adjacent sheets span 100% of the viewport width", () => {
+  const w = 1000, h = 800;
+  const z = v.spreadZoom(w, h);
+  const r = v.balloonRadiusPx(w, h, { camZoom: z });
+  const total = 2 * arcX((FIELD_COLUMNS * 2 / 2) * FONT, v.CURV.default) * r;
+  assert.ok(Math.abs(total - w) < 1e-6, `two sheets ${total.toFixed(1)} vs ${w}`);
+  assert.ok(z < v.pageZoom(w, h), "two-sheet spread is zoomed further out than one sheet");
+});
+
+test("topSnapLat puts the sheet's top edge at the top of the viewport", () => {
+  const w = 1000, h = 700;
+  const z = v.pageZoom(w, h);
+  const r = v.balloonRadiusPx(w, h, { camZoom: z });
+  const topLat = 0.35;
+  const lat0 = v.topSnapLat(topLat, h, r);
+  const y = h / 2 - (topLat - lat0) * r;
+  assert.ok(Math.abs(y) < 1e-9, `top edge y=${y}`);
+});
+
+test("followCaretLat leaves the camera alone while the caret is inside the viewport", () => {
+  const h = 700, r = 800, topLat = 0.35, lineH = 0.013;
+  const cam = v.createView();
+  cam.lat0 = v.topSnapLat(topLat, h, r);
+  const lat0 = cam.lat0;
+  assert.equal(v.followCaretLat(cam, topLat, h, r, { bottomMargin: lineH * r }), false, "top line is inside");
+  assert.equal(cam.lat0, lat0, "camera did not move");
+  assert.equal(v.followCaretLat(cam, topLat - 20 * lineH, h, r, { bottomMargin: lineH * r }), false, "mid-page is inside");
+  assert.equal(cam.lat0, lat0, "camera still did not move");
+});
+
+test("followCaretLat scrolls just enough at the bottom, and back up at the top", () => {
+  const h = 700, r = 800, topLat = 0.35, lineH = 0.013;
+  const cam = v.createView();
+  cam.lat0 = v.topSnapLat(topLat, h, r);
+  const bottomLat = topLat - 80 * lineH;
+  assert.equal(v.followCaretLat(cam, bottomLat, h, r, { bottomMargin: lineH * r }), true, "caret past the bottom scrolls");
+  const y = h / 2 - (bottomLat - cam.lat0) * r;
+  assert.ok(Math.abs(y - (h - lineH * r)) < 1e-6, `caret lands one line above the bottom (y=${y})`);
+  // now move back above the top: the camera follows back up so y == 0
+  const above = cam.lat0 + h / (2 * r) + 5 * lineH;
+  assert.equal(v.followCaretLat(cam, above, h, r, { bottomMargin: lineH * r }), true, "caret above the top scrolls back");
+  const y2 = h / 2 - (above - cam.lat0) * r;
+  assert.ok(Math.abs(y2) < 1e-6, `caret lands at the top (y=${y2})`);
 });
 
 // --- damping the size steps when zoomed in ---

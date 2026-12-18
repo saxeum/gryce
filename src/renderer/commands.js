@@ -45,8 +45,8 @@ export const COMMANDS = {
   // "=" is the comfort zoom: a whole sheet across the frame.
   "=": "comfortZoom",
   g: "toggleGrid",
-  // show / hide the other sheets: "v" (visible) leaves the active sheet floating
-  // alone in space, the rest of the lattice gone.
+  // show / hide the sheet grid (page lattice): "v" (visible) toggles the
+  // sheet outlines/paper independently of the graticule ("g").
   v: "toggleSheets",
   // the curvature of the sheet: "," flatter, "." rounder (0 = flat plane,
   // 1 = a unit cylinder, like a curved monitor)
@@ -80,7 +80,7 @@ export const HELP_ROWS = [
   { key: "+ / -", what: "zoom the camera in / out" },
   { key: "=", what: "comfort zoom: a whole sheet across the frame" },
   { key: "g", what: "toggle the graticule" },
-  { key: "v", what: "show / hide the other sheets (float one alone)" },
+  { key: "v", what: "toggle the sheet grid (page lattice)" },
   { key: ", / .", what: "sheet flatter / rounder" },
   { key: "[ / ]", what: "polar cap smaller / larger" },
   { key: "arrows", what: "nudge the camera (the pointer is the primary way)" },
@@ -92,15 +92,17 @@ export const HELP_ROWS = [
 // The pointer's own map, shown under the keyboard rows: bare pointer is Neovim's
 // (like phedit); mouse+modifier gestures are the surface meta commands.
 export const HELP_POINTER = [
-  { key: "click / drag", what: "Neovim: place the cursor, select (visual)" },
-  { key: "double-click", what: "Neovim: select the word" },
-  { key: "wheel", what: "Neovim: scroll the buffer" },
-  { key: "ctrl+drag", what: "rotate the balloon" },
-  { key: "ctrl+click", what: "activate the sheet, caret at its 0,0" },
-  { key: "ctrl/alt+wheel", what: "zoom the camera" },
-  { key: "ctrl+shift+wheel", what: "turn the balloon north/south" },
+  { key: "click / drag", what: "pick block / rotate the balloon" },
+  { key: "wheel", what: "scroll the canvas (turn the balloon)" },
+  { key: "double-click", what: "frame the clicked sheet: 80% width, top-aligned" },
+  { key: "ctrl+double-click", what: "frame nearest two active sheets wide (or active + blank), top-aligned" },
+  { key: "ctrl+click", what: "activate the sheet, caret at its 0,0 (new sheet if empty)" },
   { key: "alt+drag", what: "move a block; it snaps to a sheet" },
-  { key: "alt+double-click", what: "comfort-zoom the block" },
+  { key: "ctrl+wheel", what: "zoom the camera about the pointer" },
+  { key: "alt+wheel", what: "scroll the active sheet vertically (camera fixed)" },
+  { key: "shift+click/drag", what: "Neovim: set cursor / visual selection" },
+  { key: "shift+double-click", what: "Neovim: select the word" },
+  { key: "shift+wheel", what: "Neovim: scroll the buffer" },
 ];
 
 // A literal prefix: pressing the prefix twice sends the prefix chord itself on

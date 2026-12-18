@@ -162,14 +162,12 @@ test("addBlockAtSheet anchors to the sheet corner, not an arbitrary point", () =
   assert.notEqual(blk.origin.lon, 0.4, "and not the click point");
 });
 
-test("caretAtSheet: home sheet -> caret 0; an extension sheet -> where text enters", () => {
+test("caretAtSheet: home sheet -> caret 0; text wraps instead of spilling right", () => {
   const bufs = b.createBuffers();
   const blk = bufs.blocks[0]; // home (0,0)
-  // text long enough to reach sheet (1,0): W columns puts a char on sheet 1
   blk.text = "x".repeat(FIELD_COLUMNS + 3);
   assert.equal(b.caretAtSheet(blk, 0, 0), 0, "home sheet is the start");
-  // sheet (1,0) is entered at line 0, column W (the first cell of the next sheet)
-  assert.equal(b.caretAtSheet(blk, 1, 0), FIELD_COLUMNS, "enters at column W of line 0");
+  assert.equal(sh.occupied(bufs.blocks, m).has("1,0"), false, "wrapped text does not occupy a right sheet");
 });
 
 test("caretAtSheet: a sheet below the home enters at line P", () => {
@@ -187,9 +185,11 @@ test("blockForSheet: finds the block anchored to a sheet, else its spiller", () 
   const bufs = b.createBuffers();
   assert.equal(b.blockForSheet(bufs, 0, 0, undefined, undefined, sh.occupied), 0, "home sheet -> block 0");
   assert.equal(b.blockForSheet(bufs, 5, 5, undefined, undefined, sh.occupied), null, "an empty sheet -> none");
-  // a long line spills into sheet (1,0)
-  bufs.blocks[0].text = "z".repeat(FIELD_COLUMNS + 1);
-  assert.equal(b.blockForSheet(bufs, 1, 0, undefined, undefined, sh.occupied), 0, "the spilling block owns it");
+  // text longer than a page spills into the sheet below
+  const { lines } = sh.sheetShape();
+  bufs.blocks[0].text = Array.from({ length: lines + 1 }, () => "z").join("\n");
+  assert.equal(b.blockForSheet(bufs, 0, 1, undefined, undefined, sh.occupied), 0, "the spilling block owns the sheet below");
+  assert.equal(b.blockForSheet(bufs, 1, 0, undefined, undefined, sh.occupied), null, "not a right sheet");
 });
 
 // --- moving a block, and grabbing the one on top -----------------------------

@@ -168,9 +168,8 @@ imaginary page W columns wide by P lines tall, tiled at exactly that pitch
 - A sheet you have **typed into "becomes paper"**: a barely-there fill with a
   firmer border, so the page you are writing on reads as a physical sheet against
   the black. The fill sits under the glyphs, so text always sits *on* paper.
-- `C-b v` hides the other sheets: the lattice of empty slots and the sheets other
-  blocks occupy all go, and the sheet you are writing on is left **floating alone
-  in space**. (`C-b v` is "visible", the inverse; `C-b g` remains the graticule.)
+- `C-b g` toggles the graticule and `C-b v` toggles the sheet grid (page
+  lattice) independently: each hidden on its own.
 
 The column count is fixed because the font is (§4a): zooming never reflows the
 lattice, which is what makes it a fixed cell lattice rather than something that

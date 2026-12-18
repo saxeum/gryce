@@ -11,7 +11,7 @@
 
 import { ORIGIN, FONT, FIELD_COLUMNS } from "./text.js";
 import { sheetLines, DEFAULT_LINE_RATIO } from "./sheet.js";
-import { angleDelta, CURV, stepCurv, clampCurv } from "./surface.js";
+import { arcX, angleDelta, screenToLonLat, CURV, stepCurv, clampCurv } from "./surface.js";
 
 export const LIMITS = {
   camMin: 0.3,
@@ -77,6 +77,31 @@ export function sheetZoom(w, h, lineRatio = DEFAULT_LINE_RATIO, cols = FIELD_COL
   return clamp(z, LIMITS.camMin, LIMITS.camMax);
 }
 
+// After creating a sheet, frame it at about 80% of the viewport WIDTH (not the
+// whole-sheet fit): the page is wider than the whole-sheet zoom but taller than
+// the frame, so the top edge is snapped to the top of the view.
+export const PAGE_WIDTH_FRACTION = 0.8;
+function spanZoom(w, h, curv, sheets, fraction) {
+  const minSide = Math.min(w, h);
+  const halfArc = arcX((FIELD_COLUMNS * sheets / 2) * FONT, curv);
+  return clamp((fraction * w / 2) / (halfArc * BASE_FRACTION * minSide), LIMITS.camMin, LIMITS.camMax);
+}
+export function pageZoom(w, h, curv = CURV.default, fraction = PAGE_WIDTH_FRACTION) {
+  return spanZoom(w, h, curv, 1, fraction);
+}
+// A two-sheet spread: `sheets` adjacent sheets span the full viewport width
+// (used by ctrl+double-click).
+export const SPREAD_WIDTH_FRACTION = 1;
+export function spreadZoom(w, h, curv = CURV.default, sheets = 2, fraction = SPREAD_WIDTH_FRACTION) {
+  return spanZoom(w, h, curv, sheets, fraction);
+}
+
+// The camera latitude that puts a sheet's top edge (latitude `topLat`) at the
+// top of the viewport when the sheet's screen radius is `radiusPx`.
+export function topSnapLat(topLat, h, radiusPx) {
+  return topLat - h / (2 * radiusPx);
+}
+
 // how far off a sheet centre the zoom is considered settled, for the eased
 // re-aim: a convenience for the app.
 export const START_ZOOM = COMFORT_ZOOM;
@@ -91,13 +116,16 @@ export function createView() {
     camZoom: START_ZOOM,
     curv: CURV.default, // curvature of the sheet: 0 flat, 1 a unit cylinder
     grid: true,
-    // show the other sheets (the lattice of empty slots, and sheets other blocks
-    // occupy). On by default; turn it off to leave the active sheet alone,
-    // floating in space.
+    // show the sheet grid (the lattice of empty slots and block sheets). On by
+    // default; toggle independently of the graticule (grid).
     sheets: true,
     aimLon: START_LON,
     aimLat: ORIGIN.lat,
     following: false,
+    // A newly created sheet was framed at its top edge: typing keeps the camera
+    // still until the caret reaches the bottom (or top) of the viewport, then
+    // scrolls just enough to keep it in view.
+    pageFramed: false,
     // A hand has taken the camera: a manual rotation, drag or wheel stopped the
     // automatic follow (releaseAim), and it stays stopped -- typing does NOT
     // drag the view back to the field. Only an explicit re-frame (a double
@@ -130,6 +158,7 @@ export function snapAim(view, lon, lat) {
   view.lat0 = la;
   view.following = false;
   view.manual = false; // an explicit re-frame hands the camera back to the follow
+  view.pageFramed = false;
   return view;
 }
 
@@ -140,7 +169,27 @@ export function releaseAim(view) {
   view.aimLat = view.lat0;
   view.following = false;
   view.manual = true;
+  view.pageFramed = false;
   return view;
+}
+
+// Keep the caret in view vertically without recentring: if the caret's screen y
+// is inside [topMargin, h - bottomMargin], leave the camera alone (typing does
+// not scroll). Otherwise pan just enough to put it on that boundary. Pure, so
+// the page-framing follow rule is unit-testable.
+export function followCaretLat(view, caretLat, h, radiusPx, { topMargin = 0, bottomMargin = 0 } = {}) {
+  if (!(radiusPx > 0)) return false;
+  const y = h / 2 - (caretLat - view.lat0) * radiusPx;
+  let target = null;
+  if (y > h - bottomMargin) target = caretLat + (h / 2 - bottomMargin) / radiusPx;
+  else if (y < topMargin) target = caretLat - (h / 2 - topMargin) / radiusPx;
+  if (target === null) return false;
+  const lat = clamp(target, -LIMITS.vLimit, LIMITS.vLimit);
+  if (Math.abs(lat - view.lat0) < 1e-9) return false;
+  view.lat0 = lat;
+  view.aimLat = lat;
+  view.following = false;
+  return true;
 }
 
 // One step of the ease, `dt` seconds after the last. Returns true while it is
@@ -194,6 +243,20 @@ export function zoomCamera(view, deltaY, damp = 1) {
   return view;
 }
 
+// ctrl+wheel at a pointer: zoom while keeping the sheet point under the pointer
+// (device px px,py in a w x h frame) at the same screen position. If the
+// pointer is past the limb, fall back to the plain centre zoom.
+export function zoomCameraAt(view, deltaY, damp, { px, py, w, h }) {
+  const under = screenToLonLat(px, py, w, h, balloonRadiusPx(w, h, view), view.lon0, view.lat0, view.curv);
+  zoomCamera(view, deltaY, damp);
+  if (!under) return view;
+  const off = screenToLonLat(px, py, w, h, balloonRadiusPx(w, h, view), 0, 0, view.curv);
+  if (!off) return view; // pushed past the limb by zooming out
+  view.lon0 = under.lon - off.lon;
+  view.lat0 = clamp(under.lat - off.lat, -LIMITS.vLimit, LIMITS.vLimit);
+  return view;
+}
+
 // wheel: a deltaY>0 is a scroll down. It pans the sheet the way a scroll moves a
 // page: scrolling down brings lower content up into view (lat0 falls).
 export function turnBalloon(view, deltaY) {
@@ -213,7 +276,7 @@ export function toggleGrid(view) {
   return view;
 }
 
-// show / hide the other sheets, leaving the active one floating alone
+// show / hide the sheet grid (page lattice), independent of the graticule
 export function toggleSheets(view) {
   view.sheets = !view.sheets;
   return view;

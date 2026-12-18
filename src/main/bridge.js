@@ -200,20 +200,17 @@ export function createBridge(client, { buf = 0, root } = {}) {
     await input("i");
   }
 
-  // Drive Neovim's pointer over the buffer: a press/drag/release in visual mode,
-  // a wheel to scroll. `nvim_input_mouse` operates on the grid WITHOUT a
-  // ui_attach (spike, keymap-proposal §2): grid 0 (row, col) is the buffer cell
-  // 1:1, so no window/gutter offset is needed. `col` is a BYTE column; callers
-  // pass a code-unit caret and we convert, so the two never disagree on a
-  // multibyte line. The method is hidden (absent from nvim_get_api_info), so it
-  // is called by name and pinned by a test.
-  async function mouse(action, line0, cuCol, { button = "left", mod = "" } = {}) {
+  // Drive Neovim's pointer over its window grid: a press/drag/release selects
+  // (visual mode), a wheel scrolls. `nvim_input_mouse` takes GRID cell
+  // coordinates (row, col) -- not buffer line/byte-col -- so with wrap=true and
+  // a line-number gutter the renderer works out the visual cell under the
+  // pointer and passes it straight through. The method is hidden (absent from
+  // nvim_get_api_info), so it is called by name and pinned by a test.
+  async function mouse(action, row0, col0, { button = "left", mod = "" } = {}) {
     const em = await editorMode();
     if (em.blocking) return { blocking: true, mode: em.mode };
-    const [line] = await client.request("nvim_buf_get_lines", [buf, line0, line0 + 1, false]);
-    const col = codeUnitToByte(line ?? "", cuCol);
-    await client.request("nvim_input_mouse", [button, action, mod, 0, line0, col]);
-    return { line: line0 + 1, byteCol: col };
+    await client.request("nvim_input_mouse", [button, action, mod, 0, row0, col0]);
+    return { row: row0, col: col0 };
   }
 
   // Name the buffer after a file, so Neovim owns the block's path (it resolves a

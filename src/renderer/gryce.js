@@ -24,7 +24,8 @@
  *   ctrl+s / ctrl+o save / open a document (JSON file)
  *   ctrl+c / ctrl+x / ctrl+v   copy / cut / paste via the system clipboard
  *   ctrl+arrows     rotate the balloon
- *   ctrl+wheel      camera zoom (the only text-size control)
+ *   ctrl+wheel      camera zoom about the pointer (the only text-size control)
+ *   alt+arrows      move focus to the adjacent sheet (creating one if empty)
  *   ctrl +/-        camera zoom (the keyboard twin of ctrl+wheel)
  *   ctrl+shift+p    show the clipboard wound around the north pole
  *   ctrl+shift+[ ]  scale that polar cap
@@ -36,7 +37,7 @@
  *   double click    put the caret where you clicked, settle a whole sheet
  *   Tab / shift+Tab cycle the text blocks, each settled on a whole sheet
  *   C-b g           toggle the graticule
- *   C-b v           show / hide the other sheets (float the active one alone)
+ *   C-b v           show / hide the sheet grid (lattice)
  *
  * The zoom steps (ctrl+wheel, ctrl +/-) get finer once the camera is zoomed in
  * past the comfort zoom (view.zoomDamp), so a step close in is a small move on
@@ -246,24 +247,31 @@ export async function run(canvas, ui = {}) {
   // active block occupies, and kept separately so they can be drawn LAST.
   let activePaperFill = new Float32Array(0);
   let activePaperEdge = new Float32Array(0);
-  function latticeFor(rPx) {
+  // Sheet occupancy depends only on the blocks (text + origins + active), not on
+  // the camera. Cache it so panning/scrolling a long file does not re-walk every
+  // glyph on every frame.
+  let occupiedKey = "";
+  let occupiedCache = new Set();
+  let activeOccupiedCache = new Set();
+  function latticeFor(rPx, blocksKey) {
     const { w, h } = size();
     const halfHUnits = (h / 2) / rPx;
     const halfWUnits = (w / 2) / rPx;
     const halfLon = visibleHalfSpan(halfWUnits, cam.curv) * 1.05;
     const halfLat = halfHUnits * 1.05;
     const mm = m();
-    const occ = sheet.occupied(bufs.blocks, mm);
+    if (blocksKey !== occupiedKey) {
+      occupiedCache = sheet.occupied(bufs.blocks, mm);
+      activeOccupiedCache = sheet.occupied([bk()], mm);
+      occupiedKey = blocksKey;
+    }
+    const occ = occupiedCache;
     // The active block's own sheets, so its paper can be drawn on top of any
-    // other block that shares them. When sheets are off, only the active block's
-    // own sheets count -- the rest of the lattice is gone and the sheet you are
-    // writing on floats alone.
-    const mine = sheet.occupied([bk()], mm);
-    const keep = cam.sheets ? null : mine;
+    // other block that shares them.
+    const mine = activeOccupiedCache;
     const occKey = [...occ].join("|");
     const mineKey = [...mine].join("|");
-    const keepKey = keep ? [...keep].join("|") : "*";
-    const key = `${rPx.toFixed(2)}|${cam.lon0.toFixed(4)}|${cam.lat0.toFixed(4)}|${cam.curv.toFixed(4)}|${w}x${h}|${occKey}|${mineKey}|${keepKey}`;
+    const key = `${rPx.toFixed(2)}|${cam.lon0.toFixed(4)}|${cam.lat0.toFixed(4)}|${cam.curv.toFixed(4)}|${w}x${h}|${occKey}|${mineKey}`;
     if (key === latticeKey) return;
     const inView = sheet.sheetsInView(cam.lon0, cam.lat0, halfLon, halfLat, mm);
     const empties = [];
@@ -274,8 +282,7 @@ export async function run(canvas, ui = {}) {
     const halfRad = (GRID_PX / 2) / rPx;
     for (const { i, j } of inView) {
       const id = `${i},${j}`;
-      const here = occ.has(id) && (!keep || keep.has(id));
-      if (here) {
+      if (occ.has(id)) {
         // typed into: it is paper now. A faint fill so the glyphs sit on a sheet,
         // and a firmer border.
         const corners = sheet.sheetCorners(i, j, mm);
@@ -287,7 +294,7 @@ export async function run(canvas, ui = {}) {
           activeFills.push(geometry.pageFill(corners, 24, COLOR_SHEET_FILL));
           activeEdges.push(geometry.pageBorder(corners, halfRad, 24, COLOR_SHEET_EDGE));
         }
-      } else if (cam.sheets) {
+      } else {
         // an empty slot: a faint outline only, "where you could create a sheet"
         empties.push(geometry.pageBorder(sheet.sheetCorners(i, j, mm), halfRad, 24, COLOR_SHEET_EMPTY));
       }
@@ -375,6 +382,25 @@ export async function run(canvas, ui = {}) {
   let nvimBuftype = "";
   const metricsFor = (b) => buffers.metricsOf(b, atlas.lineRatio);
   const m = () => metricsFor(bk()); // the active block's metrics
+  // Reserve the bottom chrome (the HUD status line) when keeping the caret in
+  // view: the last sheet/line should sit above the HUD, not underneath it.
+  let bottomInsetPx = 0;
+  function measureBottomInset() {
+    const el = document.querySelector("#hud");
+    const r = el ? el.getBoundingClientRect() : null;
+    bottomInsetPx = r && r.height > 0
+      ? Math.max(0, Math.round((innerHeight - r.top + 6) * dpr))
+      : 0;
+  }
+  // Wrapped layout for the ACTIVE block: Neovim wraps at textCols and shifts
+  // text right by the number gutter. Inactive blocks use the plain sheet width.
+  const textOpts = () => ({ cols: gridLayout.textCols || text.FIELD_COLUMNS, offset: gridLayout.gutter || 0 });
+  function activeCaretLonLat(b = bk(), mm = m()) {
+    return text.caretLonLat(b.text, b.caret, mm, b.origin, textOpts());
+  }
+  function activeFieldAim(b = bk(), mm = m()) {
+    return text.fieldAim(b.text, b.caret, mm, b.origin, textOpts());
+  }
   const size = () => ({ w: Math.floor(innerWidth * dpr), h: Math.floor(innerHeight * dpr) });
   const radius = () => view.balloonRadiusPx(size().w, size().h, cam);
   const allCells = (ch) => atlas.cellFor(ch); // read the CURRENT atlas: it is replaced on a re-raster
@@ -385,7 +411,9 @@ export async function run(canvas, ui = {}) {
   // drawn from its own text, so a slow attach is not a blank canvas.
   let grid = null; // { cells, cursor, defaults }
   let gridBusy = false; // a fetch is in flight
-  let gridAgain = null; // lines to re-fetch with once it lands (coalesced)
+  let gridAgain = null; // text to re-fetch with once it lands (coalesced)
+  let lastFitText = null; // buffer text the grid was last SIZED to
+  let gridLayout = { cols: text.FIELD_COLUMNS, gutter: 0, textCols: text.FIELD_COLUMNS };
 
   // Pull the grid for a buffer. The main process sizes the grid to the lines,
   // redraws, and returns the cells -- one round-trip, and the redraw! it sends
@@ -395,16 +423,29 @@ export async function run(canvas, ui = {}) {
   // A keypress can arrive mid-fetch; rather than drop it (which would leave the
   // screen one edit stale), remember the latest `lines` and run once more when
   // the current fetch lands. So at most one extra round-trip per burst.
-  async function fetchGrid(lines) {
+  async function fetchGrid(text, { forceFit = false } = {}) {
     if (!ngrid) return;
-    if (gridBusy) { gridAgain = lines; return; }
+    if (gridBusy) { gridAgain = text; return; }
     gridBusy = true;
     try {
-      let want = lines;
+      let want = text;
       do {
         gridAgain = null;
-        const r = want ? await ngrid.fit(want) : await ngrid.read();
+        // Only resize/refit when the buffer text actually changed (or the caller
+        // needs a refit, e.g. an option like `number` changed); a wheel or motion
+        // on an unchanged buffer just needs the current grid re-read (redraw).
+        // Careful: an empty buffer is text === "", which is falsy -- compare
+        // against lastFitText directly so it still gets fitted.
+        let r;
+        if ((want !== null && want !== undefined && want !== lastFitText) || forceFit) {
+          r = await ngrid.fit(want.split("\n"));
+          if (r && r.ok) lastFitText = want;
+          forceFit = false;
+        } else {
+          r = await ngrid.read();
+        }
         if (r && r.ok && Array.isArray(r.cells)) {
+          if (r.layout) gridLayout = r.layout;
           grid = {
             cells: r.cells,
             cursor: r.cursor,
@@ -500,6 +541,9 @@ export async function run(canvas, ui = {}) {
     // branch below can say where it sent the event (its `route`). `journal`
     // returns the entry; the flush that writes it happens shortly after.
     const rec = journal(inputlog.keyEvent(e));
+    // If a ctrl+click on an empty cell is waiting out the double-click window,
+    // a key press commits it first.
+    flushPendingCtrl();
 
     // --- the prefix (docs/keymap-proposal.md) -------------------------------
     // By default every keystroke is Neovim's. gryce's own commands are reached
@@ -534,6 +578,16 @@ export async function run(canvas, ui = {}) {
     if (ctrl && e.key.toLowerCase() === "x") { e.preventDefault(); rec.route = "gryce:cut"; cutBlock(); return; }
     if (ctrl && e.key.toLowerCase() === "v") { e.preventDefault(); rec.route = "gryce:paste"; paste().then((did) => done(did)); return; }
 
+    // --- alt+arrows: sheet-to-sheet focus -------------------------------
+    // The keyboard twin of ctrl+click: move to the neighbouring sheet in that
+    // direction, focusing its block (or starting one on an empty sheet).
+    if (e.altKey && !ctrl && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      rec.route = "focus-sheet";
+      stepSheetFocus(e.key);
+      return;
+    }
+
     // --- everything else is Neovim's ----------------------------------------
     // Translate the DOM event to Neovim's notation and forward it; read the
     // resulting state back. Escape, arrows, Tab, ctrl chords and every printable
@@ -565,13 +619,21 @@ export async function run(canvas, ui = {}) {
         return;
       }
       case "newBlock": {
-        // a new, empty block anchored to the sheet under the view centre: text
-        // begins at a sheet's (0,0), never at an arbitrary point.
+        // Like ctrl+click at the view centre: create a sheet/block only if the
+        // cell under the view centre is empty; otherwise focus its owner and
+        // put the caret at the sheet entry. Never duplicate an occupied sheet.
         const m = metricsFor(bk());
         const { i, j } = sheet.sheetIndex(cam.lon0, cam.lat0, m);
-        buffers.addBlockAtSheet(bufs, i, j, m);
+        const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
+        const created = owner === null;
+        if (created) {
+          buffers.addBlockAtSheet(bufs, i, j, m);
+        } else {
+          buffers.select(bufs, owner, buffers.caretAtSheet(bufs.blocks[owner], i, j, m));
+        }
         focusActiveBlock();
-        settleView(false, true); // a new block is an explicit re-frame
+        if (created) frameSheetTop(i, j, bk());
+        else settleView(false, true); // focusing an existing sheet: explicit re-frame
         done(false);
         return;
       }
@@ -683,16 +745,27 @@ export async function run(canvas, ui = {}) {
     return nvQueue;
   }
 
+  // Rapid key repeats (holding j/k, or a fast keyboard repeat rate) can arrive
+  // faster than one Neovim round-trip. Queueing one job per key let the backlog
+  // build and kept moving/scrolling after the user stopped. Coalesce pending
+  // keys into one nvim_input per job instead (still in arrival order relative to
+  // other queued actions: a new job is only queued when one is not waiting).
+  let pendingKeys = "";
+  let keyFlushQueued = false;
   function forward(seq) {
     if (!nv) { done(false); return; }
+    pendingKeys += seq;
+    if (keyFlushQueued) return;
+    keyFlushQueued = true;
     queue(async () => {
-      const r = await nv.input(seq);
+      keyFlushQueued = false;
+      const keys = pendingKeys;
+      pendingKeys = "";
+      if (!keys) return;
+      const r = await nv.input(keys);
       if (r && r.ok) await applyNvimState(r);
-      // done(true): a keystroke can move the caret to a new line, and the field
-      // follows the line (text.fieldAim). This is safe after the manual fix --
-      // settleView respects cam.manual, so typing re-frames the line only when a
-      // hand is NOT holding the camera. (It used to stomp a manual drag because
-      // settleView ignored that; now it does not.)
+      // done(true): a keystroke can move the caret to a new line, and the view
+      // keeps the caret in view (settleView respects a manual/page-framed camera).
       done(true);
     });
   }
@@ -713,8 +786,13 @@ export async function run(canvas, ui = {}) {
     }
   }
 
-  async function applyNvimState(st) {
+  async function applyNvimState(st, { forceGrid = false } = {}) {
     const b = focusedBlock();
+    const prevText = b.text;
+    const prevMode = nvimMode;
+    const prevBufId = b.nvBuf;
+    const prevCmdline = nvimCmdline.open;
+    const prevBuftype = nvimBuftype;
     if (typeof st.generation === "number" && st.generation !== engineGen) {
       if (engineGen !== null) onEngineRestart(); // not the first sync: a real restart
       engineGen = st.generation;
@@ -753,13 +831,25 @@ export async function run(canvas, ui = {}) {
     if (typeof st.modified === "boolean") b.dirty = st.modified;
     dirty = true;
     // Refresh the grid from the same buffer text, so the surface draws what
-    // Neovim just showed. `fit` with the lines sizes the grid to them; the
-    // session skips the resize when the size has not changed, so this is cheap
-    // on a keystroke that does not grow the buffer. Awaited: the grid is the
-    // only draw path for the active block, so a state read is not complete
-    // until its cells are here. Skip while Neovim is operator-pending: it
-    // defers every RPC call except get_mode, so a grid fit now would wedge.
-    if (!st.blocking) await fetchGrid(b.text.split("\n"));
+    // Neovim just showed. Awaited: the grid is the only draw path for the active
+    // block, so a state read is not complete until its cells are here. Skip
+    // while Neovim is operator-pending (it defers every RPC except get_mode).
+    //
+    // A pure motion in normal/insert mode (j/k/h/l/arrows) does not change the
+    // text, mode, command line or buffer, so the grid cells cannot have changed
+    // -- gryce draws the caret itself from the synced caret index. Skipping the
+    // grid fetch there cuts the per-key round-trip on long files (no 500-row
+    // redraw/IPC), so held keys do not build a backlog.
+    const textChanged = typeof st.text === "string" && st.text !== prevText;
+    const modeChanged = nvimMode !== prevMode;
+    const bufChanged = typeof st.bufferId === "number" && st.bufferId !== prevBufId;
+    const cmdlineNow = nvimCmdline.open;
+    const cmdlineChanged = cmdlineNow !== prevCmdline || cmdlineNow;
+    const pureMotion = (nvimMode === "n" || nvimMode === "i")
+      && !textChanged && !modeChanged && !bufChanged && !cmdlineChanged
+      && nvimBuftype === "" && prevBuftype === "";
+    const needGrid = forceGrid || !grid || !pureMotion;
+    if (!st.blocking && needGrid) await fetchGrid(b.text, { forceFit: !pureMotion });
   }
 
   // Point Neovim at the active block. Each block owns its own Neovim buffer
@@ -783,10 +873,10 @@ export async function run(canvas, ui = {}) {
         b.nvBuf = made.bufferId;
       }
       const r = await useBlockBuffer(b); // switch, and record whose reads these are
-      if (r && r.ok) await applyNvimState(r);
+      if (r && r.ok) await applyNvimState(r, { forceGrid: true });
       await nv.caret(line, col);
       const r2 = await nv.sync();
-      if (r2 && r2.ok) await applyNvimState(r2);
+      if (r2 && r2.ok) await applyNvimState(r2, { forceGrid: true });
       // Publish now: the switch set b.nvBuf and moved the caret, which the test
       // seam (and the HUD) should see without waiting for the next frame or key.
       publish();
@@ -835,18 +925,39 @@ export async function run(canvas, ui = {}) {
     (e) => {
       e.preventDefault();
       const ctrl = e.ctrlKey || e.metaKey;
-      // Bare wheel is Neovim's (phedit-style): scroll the buffer under the pointer.
-      if (!ctrl && !e.altKey) {
+      // shift gates the wheel to Neovim: scroll the buffer under the pointer.
+      if (e.shiftKey) {
         journal(inputlog.wheelEvent(e, { route: "nvim", nvim: true }));
         nvimMouseAt(e.deltaY < 0 ? "up" : "down", e.offsetX, e.offsetY, { button: "wheel" });
         return;
       }
-      // Mouse+modifier meta gestures: ctrl/alt+shift+wheel turns the surface,
-      // ctrl/alt+wheel zooms the camera.
-      const turn = e.shiftKey;
-      journal(inputlog.wheelEvent(e, { route: turn ? "turn" : "zoom" }));
-      if (turn) view.releaseAim(view.turnBalloon(cam, e.deltaY));
-      else view.zoomCamera(cam, e.deltaY, view.zoomDamp(cam.camZoom));
+      // alt+wheel scrolls ONLY the active sheet vertically: the camera and the
+      // other sheets stay fixed (so one of two side-by-side files can scroll).
+      if (e.altKey) {
+        journal(inputlog.wheelEvent(e, { route: "move-sheet" }));
+        const b = bk();
+        b.origin = { lon: b.origin.lon, lat: b.origin.lat + e.deltaY * view.LIMITS.latPerDelta };
+        dirty = true;
+        hud();
+        return;
+      }
+      // Bare wheel scrolls the canvas (turns the balloon north/south);
+      // ctrl+wheel zooms the camera about the pointer.
+      if (ctrl) {
+        journal(inputlog.wheelEvent(e, { route: "zoom" }));
+        const { w, h } = size();
+        view.zoomCameraAt(cam, e.deltaY, view.zoomDamp(cam.camZoom), {
+          px: e.offsetX * dpr,
+          py: e.offsetY * dpr,
+          w,
+          h,
+        });
+        cam.aimLon = cam.lon0;
+        cam.aimLat = cam.lat0;
+      } else {
+        journal(inputlog.wheelEvent(e, { route: "turn" }));
+        view.releaseAim(view.turnBalloon(cam, e.deltaY));
+      }
       dirty = true;
       hud();
     },
@@ -854,25 +965,35 @@ export async function run(canvas, ui = {}) {
   );
 
   let drag = null;
+  // A ctrl+click on a black (empty) cell creates a sheet; defer it briefly so
+  // that a ctrl+double-click on that black cell can cancel it and be a noop.
+  let pendingCtrl = null;
+  function flushPendingCtrl() {
+    if (!pendingCtrl) return;
+    const p = pendingCtrl;
+    pendingCtrl = null;
+    clearTimeout(p.timer);
+    const created = activateSheetAt(p.ll.lon, p.ll.lat);
+    dirty = true;
+    if (!created) settleView(false, true);
+    hud();
+  }
   const buttonName = (n) => (n === 1 ? "middle" : n === 2 ? "right" : "left");
   function worldAtEvent(e) {
     return screenToLonLat(e.offsetX * dpr, e.offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
   }
-  // Focus the block under a bare pointer press (surface routing, not an edit):
-  // Neovim has one current buffer, so the block you click becomes the one it
-  // edits. The Neovim mouse event follows in the same queue.
-  function focusBlockAt(e) {
-    const ll = worldAtEvent(e);
-    if (!ll) return;
-    const hit = buffers.blockAt(bufs, ll.lon, ll.lat, m());
-    if (hit !== null && hit !== bufs.active) {
-      buffers.select(bufs, hit);
-      focusActiveBlock();
-      dirty = true;
-    }
-  }
   canvas.addEventListener("pointerdown", (e) => {
     const ctrl = e.ctrlKey || e.metaKey;
+    // shift gates the pointer to Neovim: all Neovim-destined mouse events carry
+    // shift; without it the pointer belongs to the surface.
+    if (e.shiftKey) {
+      const button = buttonName(e.button);
+      drag = { nvim: true, moved: false, button };
+      journal(inputlog.mouseEvent("down", e, { route: "nvim", nvim: true }));
+      nvimMouseAt("press", e.offsetX, e.offsetY, { button });
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
     // alt+drag MOVES the block under the pointer (it snaps to a sheet on
     // release). The grab records the offset from the pointer to the block's
     // origin, so the block does not jump to the cursor on the first move. Only a
@@ -892,20 +1013,10 @@ export async function run(canvas, ui = {}) {
       hud();
       return;
     }
-    // ctrl+drag rotates the surface; a ctrl+click with no movement activates
-    // the sheet under the pointer (meta gestures with no Neovim equivalent).
-    if (ctrl) {
-      journal(inputlog.mouseEvent("down", e, { route: "rotate" }));
-      drag = { rotate: true, x: e.clientX, y: e.clientY, moved: false };
-      canvas.setPointerCapture(e.pointerId);
-      return;
-    }
-    // Bare pointer is Neovim's, exactly as phedit forwards it (press/drag/release).
-    focusBlockAt(e);
-    const button = buttonName(e.button);
-    drag = { nvim: true, moved: false, button };
-    journal(inputlog.mouseEvent("down", e, { route: "nvim", nvim: true }));
-    nvimMouseAt("press", e.offsetX, e.offsetY, { button });
+    // drag rotates the surface. A press with no movement is a click: plain picks
+    // the nearest block and places the caret; ctrl+click activates the sheet.
+    journal(inputlog.mouseEvent("down", e, { route: "rotate" }));
+    drag = { rotate: true, x: e.clientX, y: e.clientY, moved: false, ctrl };
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", (e) => {
@@ -924,7 +1035,13 @@ export async function run(canvas, ui = {}) {
       }
       return;
     }
-    // ctrl+drag rotates the balloon with the surface under the pointer.
+    // Shift+drag extends Neovim's selection; the balloon does not move.
+    if (drag.nvim) {
+      if (!drag.moved) drag.moved = true;
+      journal(inputlog.mouseEvent("move", e, { route: "nvim", nvim: true, drag: true }));
+      nvimMouseAt("drag", e.offsetX, e.offsetY, { button: drag.button });
+      return;
+    }
     if (drag.rotate) {
       const dx = e.clientX - drag.x;
       const dy = e.clientY - drag.y;
@@ -935,17 +1052,11 @@ export async function run(canvas, ui = {}) {
       drag.y = e.clientY;
       dirty = true;
       hud();
-      return;
-    }
-    // Bare drag extends the Neovim selection; the balloon does not move.
-    if (drag.nvim) {
-      if (!drag.moved) drag.moved = true;
-      journal(inputlog.mouseEvent("move", e, { route: "nvim", nvim: true, drag: true }));
-      nvimMouseAt("drag", e.offsetX, e.offsetY, { button: drag.button });
     }
   });
   canvas.addEventListener("pointerup", (e) => {
-    // bare pointer: release Neovim's visual selection where the pointer ended.
+    // shift: hand the pointer to Neovim. A drag releases the visual selection
+    // where the pointer ended; a press sets the cursor to that cell.
     if (drag && drag.nvim) {
       journal(inputlog.mouseEvent("up", e, { route: "nvim", nvim: true, dragMoved: drag.moved }));
       nvimMouseAt("release", e.offsetX, e.offsetY, { button: drag.button });
@@ -968,32 +1079,47 @@ export async function run(canvas, ui = {}) {
         const p = ll || b.origin;
         buffers.moveBlockToSheet(bufs, bufs.active, p.lon, p.lat, m());
       }
-      // Focus on EVERY alt+drop, moved or not. The PRESS already selected the
-      // grabbed block -- that is exactly what makes it the one the drag carries
-      // -- so even a bare alt+click (press and release, no movement) has changed
-      // the active block, and Neovim must follow. `focusActiveBlock` is the only
-      // place a buffer switch happens; skipping it left Neovim on the old block's
-      // buffer while gryce drew the new one active, so the next keystroke synced
-      // the old buffer's text into the wrong block (the G5 race the one-buffer-
-      // per-block model exists to prevent). Every other select path focuses here.
-      focusActiveBlock();
+      focusActiveBlock(); // focus on every alt+drop, moved or not (G5 race)
       dirty = true;
       hud();
       drag = null;
       canvas.releasePointerCapture(e.pointerId);
       return;
     }
-    // ctrl+drag without movement is ctrl+click: activate the sheet under the
-    // pointer, caret at its (0,0). A ctrl+drag that moved already rotated.
     if (drag && drag.rotate) {
       if (!drag.moved) {
-        journal(inputlog.mouseEvent("up", e, { route: "click:sheet" }));
         const ll = worldAtEvent(e);
         if (ll) {
-          activateSheetAt(ll.lon, ll.lat);
-          dirty = true;
-          settleView(false, true); // a click is an explicit re-frame
-          hud();
+          if (drag.ctrl) {
+            // ctrl+click ACTIVATES the sheet under the pointer: focus its block
+            // (or start one on an empty sheet), then frame a newly created sheet.
+            journal(inputlog.mouseEvent("up", e, { route: "click:sheet" }));
+            const m = metricsFor(bk());
+            const { i, j } = sheet.sheetIndex(ll.lon, ll.lat, m);
+            const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
+            if (owner === null) {
+              // Black cell: defer creation so ctrl+double-click can cancel it.
+              if (pendingCtrl) clearTimeout(pendingCtrl.timer);
+              const p = { ll: { lon: ll.lon, lat: ll.lat } };
+              p.timer = setTimeout(() => { if (pendingCtrl === p) flushPendingCtrl(); }, 220);
+              pendingCtrl = p;
+            } else {
+              activateSheetAt(ll.lon, ll.lat);
+              dirty = true;
+              settleView(false, true);
+              hud();
+            }
+          } else {
+            // plain click picks the nearest block and places its caret.
+            journal(inputlog.mouseEvent("up", e, { route: "click:select" }));
+            const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
+            buffers.select(bufs, n.block, n.caret);
+            focusActiveBlock();
+            dirty = true;
+            if (!cam.pageFramed) settleView(false, true);
+            else settleView(false, false); // page-framed: keep framing, follow if needed
+            hud();
+          }
         }
       } else {
         journal(inputlog.mouseEvent("up", e, { route: "rotate-end", dragMoved: true }));
@@ -1003,62 +1129,162 @@ export async function run(canvas, ui = {}) {
     canvas.releasePointerCapture(e.pointerId);
   });
 
-  // Bare double-click is Neovim's word-select: the browser already delivered two
-  // bare press/release pairs (forwarded to Neovim above), and two pairs in one
-  // cell is Neovim's word-select. Sending another event here would make four
-  // clicks (visual-block). alt+double-click is gryce's comfort zoom instead.
+  // Frame a two-column spread around the clicked (active) sheet:
+  //   - pair it with the nearest other active sheet to its left/right (same
+  //     row), or if there is none, with a blank neighbour on whichever side
+  //     needs the least camera movement for the active sheet;
+  //   - the pair spans the full viewport width, top edge at the clicked sheet's
+  //     top.
+  function frameSheetSpread(i, j) {
+    const mm = metricsFor(bk());
+    const pitch = text.FIELD_COLUMNS * mm.advance;
+    const clickedCenter = sheet.sheetOrigin(i, j, mm).lon + pitch / 2;
+    const occ = sheet.occupied(bufs.blocks, mm);
+    let other = null;
+    let otherDist = Infinity;
+    let otherMove = Infinity;
+    for (const id of occ) {
+      const [si, sj] = id.split(",").map(Number);
+      if (sj !== j || si === i) continue;
+      const d = Math.abs(si - i);
+      const pairCenter = clickedCenter + ((si - i) * pitch) / 2;
+      const move = Math.abs(pairCenter - cam.lon0);
+      if (d < otherDist || (d === otherDist && move < otherMove)) {
+        other = si; otherDist = d; otherMove = move;
+      }
+    }
+    let centerLon;
+    let sheets;
+    if (other !== null) {
+      centerLon = clickedCenter + ((other - i) * pitch) / 2;
+      sheets = Math.max(2, otherDist + 1);
+    } else {
+      // no other active sheet left/right: pick the blank side requiring the
+      // least movement for the active (clicked) sheet
+      const leftCenter = clickedCenter - pitch / 2;
+      const rightCenter = clickedCenter + pitch / 2;
+      centerLon = Math.abs(leftCenter - cam.lon0) < Math.abs(rightCenter - cam.lon0)
+        ? leftCenter : rightCenter;
+      sheets = 2;
+    }
+    const topLat = sheet.sheetOrigin(i, j, mm).lat;
+    const { w, h } = size();
+    const zoom = view.spreadZoom(w, h, cam.curv, sheets);
+    cam.camZoom = zoom;
+    const rPx = view.BASE_FRACTION * Math.min(w, h) * zoom;
+    view.snapAim(cam, centerLon, view.topSnapLat(topLat, h, rPx));
+    cam.pageFramed = true;
+    dirty = true;
+  }
+
+  // Frame the sheet under a world point: zoom to ~80% of viewport width and
+  // snap its top edge to the top of the view. If the sheet has an owner block,
+  // focus it and put the caret nearest the click. `sheets=2` gives the two-sheet
+  // spread used by ctrl+double-click.
+  function frameClickedSheet(ll, { sheets = 1 } = {}) {
+    const m = metricsFor(bk());
+    const { i, j } = sheet.sheetIndex(ll.lon, ll.lat, m);
+    const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
+    if (owner !== null) {
+      const b = bufs.blocks[owner];
+      buffers.select(bufs, owner, text.nearestCaret(b.text, ll.lon, ll.lat, m, b.origin));
+      focusActiveBlock(); // Neovim must follow the focus/caret
+    }
+    if (sheets === 2) frameSheetSpread(i, j);
+    else frameSheetTop(i, j, bk());
+  }
   canvas.addEventListener("dblclick", (e) => {
-    if (!e.altKey) {
+    // shift+double-click is Neovim's word-select: the two shift press/release
+    // pairs were already forwarded above, so do not send another event.
+    if (e.shiftKey) {
       journal(inputlog.mouseEvent("dblclick", e, { route: "nvim", nvim: true }));
       return;
     }
-    journal(inputlog.mouseEvent("dblclick", e, { route: "zoom-block" }));
+    const two = e.ctrlKey || e.metaKey;
     const ll = worldAtEvent(e);
+    if (two) {
+      // ctrl+double-click on a black (unoccupied) cell is a noop: cancel any
+      // deferred creation from the first ctrl+click and change nothing.
+      if (pendingCtrl) {
+        clearTimeout(pendingCtrl.timer);
+        pendingCtrl = null;
+        journal(inputlog.mouseEvent("dblclick", e, { route: "noop:black-cell" }));
+        return;
+      }
+      if (!ll) return;
+      const m = metricsFor(bk());
+      const { i, j } = sheet.sheetIndex(ll.lon, ll.lat, m);
+      if (!sheet.occupied(bufs.blocks, m).has(`${i},${j}`)) {
+        journal(inputlog.mouseEvent("dblclick", e, { route: "noop:black-cell" }));
+        return;
+      }
+      journal(inputlog.mouseEvent("dblclick", e, { route: "zoom-sheet-pair" }));
+      frameClickedSheet(ll, { sheets: 2 });
+      dirty = true;
+      hud();
+      return;
+    }
+    // double-click frames the clicked sheet at 80% width, top-aligned.
+    journal(inputlog.mouseEvent("dblclick", e, { route: "zoom-sheet" }));
     if (!ll) return;
-    const n = buffers.nearest(bufs, ll.lon, ll.lat, metricsFor);
-    buffers.select(bufs, n.block, n.caret);
-    const b = bk();
-    cam.camZoom = comfortZoom(); // the WHOLE sheet now fits, not just its width
-    focusActiveBlock(); // the caret moved; Neovim must follow
-    settleView(false, true); // frame the block's field at the sheet zoom
+    frameClickedSheet(ll, { sheets: 1 });
     dirty = true;
     hud();
   });
 
-  // Activate the sheet under a world point: focus the block that owns it and put
-  // the caret at that sheet's (0,0). An empty sheet takes the old ctrl+click --
-  // a new block anchored to the sheet corner. (docs/sheets-gutters-and-focus.md
-  // §3b, with the empty-sheet decision from §5.)
-  function activateSheetAt(lon, lat) {
+  // Activate sheet (i, j): focus the block that owns it and put the caret at
+  // that sheet's (0,0). An empty sheet gets the old ctrl+click -- a new block
+  // anchored to the sheet corner, framed at 80% width top-aligned.
+  function activateSheet(i, j) {
     const m = metricsFor(bk());
-    const { i, j } = sheet.sheetIndex(lon, lat, m);
     const owner = buffers.blockForSheet(bufs, i, j, m, undefined, sheet.occupied);
-    if (owner === null) {
+    const created = owner === null;
+    if (created) {
       buffers.addBlockAtSheet(bufs, i, j, m); // an empty sheet: start text there
     } else {
       buffers.select(bufs, owner, buffers.caretAtSheet(bufs.blocks[owner], i, j, m));
     }
     focusActiveBlock(); // Neovim must follow the block and caret
+    if (created) frameSheetTop(i, j, bk());
+    return created;
   }
 
-  // Hand a screen point to Neovim as a pointer event, exactly as phedit does:
+  // Activate the sheet under a world point.
+  function activateSheetAt(lon, lat) {
+    const m = metricsFor(bk());
+    const { i, j } = sheet.sheetIndex(lon, lat, m);
+    return activateSheet(i, j);
+  }
+
+  // Move focus one sheet in the arrow's direction from the caret's sheet.
+  function stepSheetFocus(key) {
+    const m = metricsFor(bk());
+    const at = activeCaretLonLat(bk(), m);
+    const { i, j } = sheet.sheetIndex(at.lon, at.lat, m);
+    const di = key === "ArrowLeft" ? -1 : key === "ArrowRight" ? 1 : 0;
+    const dj = key === "ArrowUp" ? -1 : key === "ArrowDown" ? 1 : 0;
+    const created = activateSheet(i + di, j + dj);
+    if (!created) settleView(false, true); // an existing sheet: an explicit re-frame
+    done(false);
+  }
+
+  // Hand a screen point to Neovim as a pointer event (always gated by shift):
   // project it onto the active block, take the caret slot there, and send its
   // (line, code-unit col) to the bridge, which converts to a byte column and
   // calls nvim_input_mouse. Only the active block can be selected because one
-  // Neovim buffer follows the active block. A press/drag/release is visual mode;
-  // two clicks are a word-select; a wheel scrolls the buffer.
+  // Neovim buffer follows the active block.
   function nvimMouseAt(action, offsetX, offsetY, opts = {}) {
     if (!nv) return;
     const ll = screenToLonLat(offsetX * dpr, offsetY * dpr, size().w, size().h, radius(), cam.lon0, cam.lat0, cam.curv);
     if (!ll) return;
     const b = bk();
-    const caret = text.nearestCaret(b.text, ll.lon, ll.lat, metricsFor(b), b.origin);
-    const { line, col } = text.lineCol(b.text, caret);
-    // Do the mouse call AND the re-sync inside one queued step: calling resync()
-    // here would queue a second job behind this one and deadlock (each waits for
-    // the other), so the sync is inlined.
+    const mm = metricsFor(b);
+    // Visual grid cell under the pointer, including the number gutter and
+    // wrapped rows; nvim_input_mouse takes grid (row,col) directly.
+    const row = Math.max(0, Math.round((b.origin.lat - ll.lat) / mm.lineH));
+    const col = Math.max(0, Math.round((ll.lon - b.origin.lon) / mm.advance));
     queue(async () => {
-      const r = await nv.mouse(action, line, col, opts.button || "left", opts.mod || "");
+      const r = await nv.mouse(action, row, col, opts.button || "left", opts.mod || "");
       if (r && r.ok) {
         const st = await nv.sync();
         if (st && st.ok) await applyNvimState(st);
@@ -1176,7 +1402,7 @@ export async function run(canvas, ui = {}) {
     flashTimer = setTimeout(() => delete toastEl.dataset.show, 1200);
   }
 
-  // Settle the view on the block's field: the middle of the assumed 80-column
+  // Settle the view on the block's field: the middle of the assumed 85-column
   // buffer (column 40) in longitude, the insertion point's line in latitude
   // (text.fieldAim). Called after every edit, caret move and block change. The
   // longitude is a fixed offset from the block's origin, so typing does not
@@ -1192,10 +1418,28 @@ export async function run(canvas, ui = {}) {
   // An *explicit* re-frame (a load, a block switch, a click, a double click,
   // C-b =) passes force=true: it clears `manual` and takes over again.
   function settleView(now = false, force = false) {
-    if (cam.manual && !force) return;
-    cam.manual = false;
     const b = bk();
-    const a = text.fieldAim(b.text, b.caret, m(), b.origin);
+    const a = activeFieldAim(b, m());
+    const { w, h } = size();
+    const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
+    const margin = { bottomMargin: m().lineH * rPx + bottomInsetPx };
+    if (force) {
+      cam.manual = false;
+      cam.pageFramed = false;
+    }
+    if (cam.pageFramed) {
+      view.followCaretLat(cam, a.lat, h, rPx, margin);
+      dirty = true;
+      return;
+    }
+    if (cam.manual) {
+      // A hand still owns the camera (drag/wheel), so do not recentre it on
+      // every keystroke -- but never let j/k or typing walk the caret out of
+      // the viewport: pan just enough to keep it visible at the edge.
+      if (view.followCaretLat(cam, a.lat, h, rPx, margin)) dirty = true;
+      return;
+    }
+    cam.pageFramed = false;
     (now ? view.snapAim : view.aimAt)(cam, a.lon, a.lat);
   }
 
@@ -1204,18 +1448,38 @@ export async function run(canvas, ui = {}) {
   // sheet is taller than it is wide and the frame need not be square.
   const comfortZoom = () => view.sheetZoom(size().w, size().h, atlas.lineRatio);
 
+  // Frame a newly created sheet: ~80% of the viewport width, top edge snapped to
+  // the top of the view. Pure camera move (snap, not ease), so the page is
+  // immediately where the gesture put it.
+  function frameSheetTop(i, j, block) {
+    const mm = metricsFor(block);
+    const corners = sheet.sheetCorners(i, j, mm);
+    const topLon = (corners[0][0] + corners[1][0]) / 2;
+    const topLat = corners[0][1];
+    const { w, h } = size();
+    const zoom = view.pageZoom(w, h, cam.curv);
+    cam.camZoom = zoom;
+    const rPx = view.BASE_FRACTION * Math.min(w, h) * zoom;
+    view.snapAim(cam, topLon, view.topSnapLat(topLat, h, rPx));
+    // Page-framed: typing keeps the top edge pinned here until the caret reaches
+    // the viewport bottom (or top), instead of recentring the line on every key.
+    // An explicit re-frame (C-b =, double-click, block switch) clears this.
+    cam.pageFramed = true;
+    dirty = true;
+  }
+
   // Publish the live state so the integration suite (and any debugging) can read
-  // it. Called on every input and every frame, so it never lags behind the
-  // model. Cheap: a handful of small objects.
+  // it. Called on every input and every frame. Heavy, model-wide views (glyph
+  // lists, doc, occupancy) are lazy getters: the app itself never pays for them
+  // on a scroll frame, while a test or debugger reading gryceState still gets
+  // the same fields.
   function publish() {
     const { w, h } = size();
-    const b = bk();
-    const mm = metricsFor(b);
-    const c = text.caretLonLat(b.text, b.caret, mm, b.origin);
+    const mm = m();
     globalThis.gryceState = {
-      doc: serialize.toDoc(bufs), // exactly what save would write
-      text: b.text, // the active block's text (the common case)
-      caret: b.caret,
+      get doc() { return serialize.toDoc(bufs); }, // exactly what save would write
+      get text() { return bk().text; }, // the active block's text (the common case)
+      get caret() { return bk().caret; },
       // Derived live from Neovim's mode and the line we are mirroring.
       mode: gryceMode(nvimMode), // "insert" | "normal" | "command"
       nvimMode, // the raw Neovim mode string ("n", "i", "v", ...)
@@ -1231,26 +1495,28 @@ export async function run(canvas, ui = {}) {
       // Each block's Neovim buffer id (G5), so a test can prove one buffer per
       // block and that a switch is a switch, not a rewrite. null before the
       // buffer is made; a runtime handle, never saved.
-      nvBufs: bufs.blocks.map((b) => b.nvBuf),
+      get nvBufs() { return bufs.blocks.map((b) => b.nvBuf); },
       pending: keys.pending,
       hasNvim: !!nv,
-      active: bufs.active,
-      blocks: bufs.blocks.map((k) => ({
-        text: k.text,
-        caret: k.caret,
-        fontDeg: (text.FONT * 180) / Math.PI,
-        origin: { ...k.origin },
-        path: k.path,
-        dirty: k.dirty,
-        glyphs: text.glyphs(k.text, metricsFor(k), k.origin),
-      })),
+      get active() { return bufs.active; },
+      get blocks() {
+        return bufs.blocks.map((k) => ({
+          text: k.text,
+          caret: k.caret,
+          fontDeg: (text.FONT * 180) / Math.PI,
+          origin: { ...k.origin },
+          path: k.path,
+          dirty: k.dirty,
+          glyphs: text.glyphs(k.text, metricsFor(k), k.origin),
+        }));
+      },
       view: { ...cam },
       sheet: {
         cols: sheet.sheetShape().cols,
         lines: sheet.sheetShape().lines,
         // the sheets that currently hold text (the active block only when the
         // lattice is off), so a test can assert the page the text fills
-        occupied: [...(cam.sheets ? sheet.occupied(bufs.blocks, mm) : sheet.occupied([bk()], mm))],
+        get occupied() { return [...(cam.sheets ? sheet.occupied(bufs.blocks, mm) : sheet.occupied([bk()], mm))]; },
       },
       // the glyph raster: which texel density the atlas was built at, so a test
       // can assert it re-rasterises when the camera magnifies the glyphs.
@@ -1259,10 +1525,10 @@ export async function run(canvas, ui = {}) {
       h,
       radiusPx: radius(),
       metrics: mm,
-      caretAt: c,
-      fieldAt: text.fieldAim(b.text, b.caret, mm, b.origin),
-      glyphs: text.glyphs(b.text, mm, b.origin),
-      caretVisible: isVisible(c.lon, c.lat, cam.lon0, cam.lat0, cam.curv),
+      get caretAt() { return activeCaretLonLat(bk(), mm); },
+      get fieldAt() { return activeFieldAim(bk(), mm); },
+      get glyphs() { const b = bk(); return text.glyphs(b.text, mm, b.origin, textOpts()); },
+      get caretVisible() { const c = activeCaretLonLat(bk(), mm); return isVisible(c.lon, c.lat, cam.lon0, cam.lat0, cam.curv); },
       // the input log's identity and size, so a test can assert events were
       // recorded and name the session file a bug report should read.
       session: { ...globalThis.gryceSession, logged: inputLog.size() },
@@ -1278,8 +1544,9 @@ export async function run(canvas, ui = {}) {
       el.textContent =
         `${bk().text.length} chars · ${buffers.count(bufs)} block${buffers.count(bufs) > 1 ? "s" : ""}` +
         ` · ${formatAngle(cam.lat0, "lat")} ${formatAngle(cam.lon0, "lon")}` +
-        ` · cam ${cam.camZoom.toFixed(2)}x · font ${((text.FONT * 180) / Math.PI).toFixed(2)}°/glyph · curv ${cam.curv.toFixed(2)} · ${cam.grid ? "grid" : "no grid"}`;
+        ` · cam ${cam.camZoom.toFixed(2)}x · font ${((text.FONT * 180) / Math.PI).toFixed(2)}°/glyph · curv ${cam.curv.toFixed(2)} · ${cam.grid ? "grid" : "no grid"} ${cam.sheets ? "sheets" : "no sheets"}`;
     }
+    measureBottomInset(); // the HUD's height is known once its text is set
   }
 
   // The command line's file argument, if it is a file command we can complete.
@@ -1336,7 +1603,9 @@ export async function run(canvas, ui = {}) {
   function drawCmdline() {
     if (!cmdEl) return;
     const cmdlineOpen = String((grid && grid.mode) || "").startsWith("cmdline");
-    const msg = grid ? messageLine(grid.message, { cmdlineOpen }) : { lines: [], caret: null };
+    // Keep typed trailing spaces on the command line: prompt + line length.
+    const keepCols = nvimCmdline.open ? 1 + nvimCmdline.line.length : 0;
+    const msg = grid ? messageLine(grid.message, { cmdlineOpen, keepCols }) : { lines: [], caret: null };
     const show = msg.lines.length > 0 || nvimCmdline.open;
     if (show) cmdEl.dataset.show = "";
     else delete cmdEl.dataset.show;
@@ -1506,26 +1775,32 @@ export async function run(canvas, ui = {}) {
     gl.uniform2f(U.Res, w, h);
 
     const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
+    // One model key per frame: text + origin + active block. Reused by the
+    // lattice occupancy cache, the block buffers and the grid cell cache.
+    const active = bufs.active;
+    const key = `${active}|` + bufs.blocks.map((b) => `${b.text}@${b.origin.lon},${b.origin.lat}`).join("\u0000");
     if (cam.grid) {
       gl.bufferData(gl.ARRAY_BUFFER, graticuleFor(rPx), gl.STATIC_DRAW);
       gl.uniform1f(U.Solid, 1);
       gl.uniform1f(U.Fade, 1);
       gl.uniform4fv(U.Color, COLOR_GRID);
       gl.drawArrays(gl.TRIANGLES, 0, gridBuf.length / geometry.STRIDE);
-
-      // The page lattice under the graticule: filled sheets first (so their glyphs
-      // sit on paper), then the empty slots as outlines. Drawn before the text so
-      // nothing covers a glyph.
-      latticeFor(rPx);
+    }
+    // The sheet grid (page lattice) is its own toggle: the empty slots, filled
+    // sheets and borders, drawn under the text so nothing covers a glyph.
+    if (cam.sheets) {
+      latticeFor(rPx, key);
       if (latticeFill.length) draw(latticeFill, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
       if (latticeEmpty.length) draw(latticeEmpty, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
       if (latticeEdge.length) draw(latticeEdge, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
     }
 
-    // rebuild the block buffers when any text or origin changed
-    const key = bufs.blocks.map((b) => `${b.text}@${b.origin.lon},${b.origin.lat}`).join("\u0000");
+    // rebuild the block buffers when any text or origin changed. The active
+    // block is drawn from the grid, so only inactive blocks need text buffers.
     if (dirty || key !== carryKey) {
-      blockBufs = bufs.blocks.map((b) => geometry.textBuffer(b.text, metricsFor(b), allCells, b.origin));
+      blockBufs = bufs.blocks.map((b, i) => (
+        i === active ? new Float32Array(0) : geometry.textBuffer(b.text, metricsFor(b), allCells, b.origin)
+      ));
       carryKey = key;
       dirty = false;
     }
@@ -1533,7 +1808,6 @@ export async function run(canvas, ui = {}) {
     // the selection as highlight backgrounds). An inactive block is frozen text
     // (Neovim is not showing it), so it stays on the text path, dim. There is
     // no text fallback for the active block.
-    const active = bufs.active;
 
     // Draw one block. Split out so the pass can draw the active block LAST:
     // gryce paints back-to-front, so the block drawn last covers the ones before
@@ -1567,8 +1841,8 @@ export async function run(canvas, ui = {}) {
     for (const i of order) {
       if (i === active) {
         // the active block's own paper over the others, then its text on its paper
-        if (cam.grid && activePaperFill.length) draw(activePaperFill, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
-        if (cam.grid && activePaperEdge.length) draw(activePaperEdge, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
+        if (cam.sheets && activePaperFill.length) draw(activePaperFill, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
+        if (cam.sheets && activePaperEdge.length) draw(activePaperEdge, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
       }
       paintBlock(bufs.blocks[i], i, i === active);
     }
@@ -1584,8 +1858,7 @@ export async function run(canvas, ui = {}) {
     }
 
     if (Math.floor(performance.now() / 530) % 2 === 0) {
-      const b = bk();
-      const c = text.caretLonLat(b.text, b.caret, m(), b.origin);
+      const c = activeCaretLonLat();
       draw(geometry.glyphQuad(c.lon, c.lat, m().advance * 0.12, m().lineH * 0.85, atlas.white), {
         colour: COLOR_CARET,
         solid: 1,
@@ -1599,7 +1872,7 @@ export async function run(canvas, ui = {}) {
     requestAnimationFrame(render);
   }
 
-  addEventListener("resize", () => (dirty = true));
+  addEventListener("resize", () => { measureBottomInset(); dirty = true; });
   // Flush the input log when the page goes away, so the last keystrokes of a
   // session reach the file instead of dying in the pending buffer.
   addEventListener("pagehide", () => { if (logFlushTimer) { clearTimeout(logFlushTimer); flushInputLog(); } });
@@ -1633,7 +1906,7 @@ export async function run(canvas, ui = {}) {
   if (ngrid) {
     queue(async () => {
       const r = await ngrid.attach();
-      if (r && r.ok) fetchGrid(bk().text.split("\n"));
+      if (r && r.ok) fetchGrid(bk().text);
     });
   }
 
@@ -1645,12 +1918,21 @@ export async function run(canvas, ui = {}) {
   // deterministic way back to the baseline between tests. Tests share one page,
   // so without this, camera rotation and panned zoom leak across cases.
   globalThis.gryceReset = () => {
+    if (pendingCtrl) { clearTimeout(pendingCtrl.timer); pendingCtrl = null; }
     Object.assign(cam, view.reset());
-    settleView(true);
+    // Tests share one page; a loaded document may have left a block on a
+    // non-lattice origin, which would make later sheet/click tests depend on
+    // order. Restore every block to the default sheet corner with the camera.
+    for (const b of bufs.blocks) b.origin = { lon: text.ORIGIN.lon, lat: text.ORIGIN.lat };
+    frameSheetTop(0, 0, bk());
     dirty = true;
     hud();
   };
 
+  measureBottomInset();
+  // The default view frames the home sheet at ~80% of the viewport width with
+  // its top edge at the top, same as a newly created or double-clicked sheet.
+  frameSheetTop(0, 0, bk());
   if (!globalThis.__GREEN_NO_LOOP__) requestAnimationFrame(render);
   else render(); // one frame, for deterministic tests
   hud();

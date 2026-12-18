@@ -67,6 +67,25 @@ test("nearestCaret: a click at a caret's position returns that caret", () => {
   }
 });
 
+test("nearestCaret matches a brute-force scan of every caret index", () => {
+  const s = "ab\ncde\n\nf\nlonger line here";
+  const brute = (lon, lat) => {
+    let best = 0, bestD = Infinity;
+    const c = Math.cos(lat) || 1e-6;
+    for (let i = 0; i <= s.length; i++) {
+      const p = t.caretLonLat(s, i, m);
+      const dl = (p.lon - lon) * c, db = p.lat - lat;
+      const d = dl * dl + db * db;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  };
+  const pts = [[0, 0], [-0.85, 0.35], [0.5, -0.2], [-2, 1], [1.234, -0.567], [-0.8, 0.34]];
+  for (const [lon, lat] of pts) {
+    assert.equal(t.nearestCaret(s, lon, lat, m), brute(lon, lat), `point (${lon}, ${lat})`);
+  }
+});
+
 test("nearestCaret: a click just past a glyph snaps to the nearer slot", () => {
   const s = "ab";
   const p1 = t.caretLonLat(s, 1, m);
@@ -81,11 +100,45 @@ test("splitLines always yields at least one line", () => {
 });
 
 // --- the field: where the camera settles (not on the caret) ---
-test("fieldAim is the middle of the 80-column field in longitude", () => {
+test("glyphs wrap at the sheet width", () => {
+  const long = "a".repeat(t.FIELD_COLUMNS + 5);
+  const g = t.glyphs(long, m);
+  assert.equal(g.length, long.length, "every char kept");
+  assert.equal(g[t.FIELD_COLUMNS].lon, g[0].lon, "char 91 wraps to column 0");
+  assert.ok(Math.abs(g[0].lat - g[t.FIELD_COLUMNS].lat - m.lineH) < 1e-12, "and drops one row");
+});
+
+test("caretLonLat wraps at the sheet width", () => {
+  const long = "a".repeat(t.FIELD_COLUMNS + 3);
+  const p = t.caretLonLat(long, t.FIELD_COLUMNS + 3, m);
+  assert.ok(Math.abs(p.lon - (t.ORIGIN.lon + 3 * m.advance)) < 1e-12, "col 3 of the next visual row");
+  assert.ok(Math.abs(p.lat - (t.ORIGIN.lat - m.lineH)) < 1e-12, "one row down");
+});
+
+test("nearestCaret matches brute force with wrapping", () => {
+  const s = "abcdefghijklmnopqrstuvwxy\nshort\n" + "z".repeat(30);
+  const opts = { cols: 10 };
+  const brute = (lon, lat) => {
+    let best = 0, bestD = Infinity;
+    const c = Math.cos(lat) || 1e-6;
+    for (let i = 0; i <= s.length; i++) {
+      const p = t.caretLonLat(s, i, m, t.ORIGIN, opts);
+      const dl = (p.lon - lon) * c, db = p.lat - lat;
+      const d = dl * dl + db * db;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  };
+  for (const [lon, lat] of [[-0.85, 0.35], [-0.6, 0.28], [-1.2, 0.1], [-0.5, 0.2]]) {
+    assert.equal(t.nearestCaret(s, lon, lat, m, t.ORIGIN, opts), brute(lon, lat), `point (${lon},${lat})`);
+  }
+});
+
+test("fieldAim is the middle of the 100-column field in longitude", () => {
   const m = t.metrics(0.05, 1.5);
   const origin = { lon: 1, lat: 2 };
   const a = t.fieldAim("hello", 3, m, origin);
-  assert.equal(a.lon, 1 + (t.FIELD_COLUMNS / 2) * 0.05, "column 40, not the caret's column");
+  assert.equal(a.lon, 1 + (t.FIELD_COLUMNS / 2) * 0.05, "column 50, not the caret's column");
 });
 
 test("fieldAim does not move as the caret does (that is the point)", () => {

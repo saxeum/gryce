@@ -12,11 +12,13 @@ block is simply not drawn yet. Inactive blocks stay on the text path because
 Neovim only shows the active buffer. The grid's per-cell colour and selection
 are the reason to keep it (phedit does the same).
 
-Pointer input follows the same tmux-style split as the keyboard: **bare pointer
-events go to Neovim** (`nvim_input_mouse` press/drag/release/wheel, phedit-style);
-only mouse+modifier gestures with no Neovim equivalent are intercepted by gryce
-(`ctrl`+drag rotate, `ctrl`+click activate sheet, `ctrl`/`alt`+wheel zoom,
-`ctrl`+shift+wheel turn, `alt`+drag move block, `alt`+double-click comfort zoom).
+Pointer input follows the same tmux-style split as the keyboard: **all
+Neovim-destined mouse events are gated with `shift`** (`shift`+click/drag/
+double-click/wheel -> `nvim_input_mouse`). Bare pointer gestures belong to the
+surface (`click` picks a block/caret, `drag` rotates, `wheel` turns the canvas,
+`double-click` frames the clicked sheet at 80% width top-aligned), and only
+meta gestures with no Neovim equivalent use other modifiers (`ctrl`+click
+activate sheet, `ctrl`/`alt`+wheel zoom, `alt`+drag move block).
 
 ## 1. The decision, and why the old rule is now wrong
 
@@ -97,10 +99,10 @@ probe (`src/main/nvim.js`):
   horizontal scroll**. This is the property the wide-line model needs (§3) and it
   is only available in multigrid.
 - **In multigrid the message/cmdline is its own grid.** `msg_set_pos` targets a
-  separate grid (grid 3 in the probe), so the window grid is pure data: a 2-line
-  buffer in a 2-row grid shows exactly two rows, and a third row would be a `~`
-  filler. (The first cut added a row for the message line -- true in single-grid,
-  wrong here.)
+  separate grid (grid 3 in the probe), so the window grid is pure data. gryce
+  sizes it to at least one page (sheetLines = 80 rows) so Neovim paints its `~`
+  filler rows below a short buffer, like a normal window; when `number` is on,
+  the width grows by the line-number gutter so lines are not clipped.
 - **`grid_resize` does not clear.** It changes dimensions and Neovim sends only
   the deltas -- after growing a 70-wide grid it repainted from column 39,
   assuming 0..38 survived. A decoder that clears on resize (ours did) loses that
@@ -128,10 +130,10 @@ paint the grid as-is, a line longer than the grid is silently clipped and the
 window scrolls under the cursor: exactly the wrap-like breakage the old rule was
 dodging.
 
-**Resolution: give each window its own grid, and size it to the buffer.** With
-`ext_multigrid`, `nvim_ui_try_resize_grid` sizes the active window's grid to
-(`maxLineLen` columns by `lineCount` rows) *independent of the window*, and
-`set nowrap`. Then:
+**Resolution: give each window its own grid, and size it to the buffer (at least
+a page tall).** With `ext_multigrid`, `nvim_ui_try_resize_grid` sizes the active
+window's grid to (`maxLineLen` + gutter columns by `max(lineCount, pageLines)`
+rows) *independent of the window*, and `set nowrap`. Then:
 
 - every cell of every line is painted (measured: a 300-char line fits a 300-col
   grid entirely);

@@ -51,6 +51,24 @@ test("messageLine reports the caret from the message grid's own cursor", () => {
   assert.deepEqual(m.caret, { line: 0, col: 5 });
 });
 
+test("textRuns keeps typed trailing spaces up to keepCols", () => {
+  const row = [cell(":"), cell("e"), cell(" "), cell(" "), cell(" "), cell(" ")];
+  assert.equal(textRuns(row, {}, undefined, 0).map((r) => r.text).join(""), ":e");
+  assert.equal(textRuns(row, {}, undefined, 3).map((r) => r.text).join(""), ":e ");
+  assert.equal(textRuns(row, {}, undefined, 4).map((r) => r.text).join(""), ":e  ");
+});
+
+test("messageLine keeps command-line trailing spaces when told how many columns", () => {
+  const message = {
+    rows: [[cell(":"), cell("e"), cell(" "), cell(" "), cell(" ")]],
+    cursor: { row: 0, col: 3 },
+    defaults: {},
+  };
+  const line = messageLine(message, { cmdlineOpen: true, keepCols: 3 });
+  assert.equal(line.lines[0].runs.map((r) => r.text).join(""), ":e ");
+  assert.deepEqual(line.caret, { line: 0, col: 3 });
+});
+
 test("messageLine is empty for an empty message grid", () => {
   assert.deepEqual(messageLine(null), { lines: [], caret: null });
   assert.deepEqual(messageLine({ rows: [[cell(" ")]], cursor: { row: 0, col: 1 } }).lines, []);

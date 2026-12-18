@@ -67,7 +67,8 @@ it. (See `docs/keymap-proposal.md`.)
 | `s` / `o` | save / open the gryce document (JSON) |
 | `+` / `-` | grow / shrink the font (compensating the camera, see below) |
 | `=` | comfort zoom: the block's field across the frame |
-| `g` | toggle the graticule |
+| `g` | toggle the graticule (the 15° surface grid) |
+| `v` | toggle the sheet grid (page lattice) |
 | `[` / `]` | polar cap smaller / larger |
 | `t` | leave terminal job mode (a terminal you opened with `:terminal`) |
 | `?` / `h` | the cheat-sheet |
@@ -76,21 +77,29 @@ it. (See `docs/keymap-proposal.md`.)
 
 ### The pointer
 
-The rule mirrors the keyboard: **bare pointer is Neovim's (phedit-style);
-mouse+modifier is a gryce meta gesture that has no Neovim equivalent.**
+The rule mirrors the keyboard: **bare pointer is gryce's surface; `shift` gates
+the pointer to Neovim** (as originally decided). Only meta gestures with no
+Neovim equivalent use other modifiers.
 
 | gesture | owner | behaviour |
 | --- | --- | --- |
-| click | Neovim | set Neovim's cursor (focusing the block under the pointer) |
-| drag | Neovim | visual selection |
-| double-click | Neovim | select the word |
-| wheel | Neovim | scroll the buffer |
-| `ctrl`+drag | gryce | rotate the balloon |
-| `ctrl`+click | gryce | activate the sheet, caret at its (0,0) (new block if empty) |
-| `ctrl`+wheel / `alt`+wheel | gryce | zoom the camera |
-| `ctrl`+shift+wheel | gryce | turn the balloon north/south |
+| click | gryce | pick the nearest block, place the caret, re-aim |
+| drag | gryce | rotate the balloon |
+| wheel | gryce | scroll the canvas: turn the balloon north/south |
+| double-click | gryce | frame the clicked sheet: 80% width, top-aligned |
+| `ctrl`+double-click | gryce | frame the clicked sheet + nearest active sheet left/right (or a blank neighbour), two sheets wide, top-aligned; noop on a black cell |
+| `ctrl`+click | gryce | activate the sheet, caret at its (0,0) (new sheet if empty) |
+| `alt`+arrows | gryce | move focus to the adjacent sheet (new sheet if empty) |
+| `ctrl`+wheel | gryce | zoom the camera about the pointer |
+| `alt`+wheel | gryce | scroll the active sheet vertically (camera and other sheets fixed) |
 | `alt`+drag | gryce | move the block under the pointer; snap to a sheet on release |
-| `alt`+double-click | gryce | comfort-zoom the block |
+| **`shift`+click** | **Neovim** | set Neovim's cursor to that cell |
+| **`shift`+drag** | **Neovim** | visual selection |
+| **`shift`+double-click** | **Neovim** | select the word |
+| **`shift`+wheel** | **Neovim** | scroll the buffer |
+
+Keyboard: `alt`+arrow keys move focus to the adjacent sheet (the keyboard twin
+of `ctrl`+click), creating a block if the sheet is empty.
 
 ### Files
 
@@ -111,7 +120,7 @@ Because gryce *hosts* the editor, quitting a window (`:q`) never kills the
 engine: the next `:e`/`:w` keeps working. `ctrl+b t` leaves terminal job mode.
 
 Both size steps get finer once you are zoomed in past the standard reading zoom
-(`view.stepDamp`): above it a wheel notch or a `ctrl +/-` press moves the picture
+(`view.stepDamp`): above it a `ctrl`+wheel notch or a `ctrl +/-` press moves the picture
 by a smaller fraction, where a full step would be a jump across the screen. Below
 it the step is what it always was.
 
@@ -135,7 +144,7 @@ text is the same apparent size it would be at any other ratio, not tiny. A
 ctrl+click block starts at the same standard scale, so a fresh block and a fresh
 session look alike.
 
-That unit is the block's *field* -- an assumed 80 columns (`FIELD_COLUMNS`) --
+That unit is the block's *field* -- 100 columns (`FIELD_COLUMNS`) --
 and it is what the comfort zoom holds: `comfortZoom(ratio)` is the zoom at which
 one field spans the short side of the frame, `1/(FIELD_COLUMNS*ratio*
 BASE_FRACTION)`, clamped to the camera range. The `min(w,h)` in the balloon
@@ -151,20 +160,24 @@ many glyphs fit round the balloon -- about 12,500 -- and the physical limit is
 smearing, when the on-screen advance falls below a pixel; the floor sits well
 above it, still drawing a few px per glyph at max zoom.
 
-There is no word wrapping by design: a line runs on in longitude. The camera is
+Lines wrap at the sheet width (100 columns), like Neovim's default wrap; text
+never extends a sheet to the right. The camera is
 pinned to the block rather than to the caret: it settles on the middle of the
-block's field -- an assumed 80 columns, so column 40 -- and holds there as you
+block's field -- 100 columns, so column 50 -- and holds there as you
 type, so the text does not drag sideways under a pinned caret. Latitude still
 follows the line you are on, so a tall block scrolls. Any manual rotation
-(ctrl+drag, `ctrl+arrows`, meta+wheel) releases the follow, so the camera never
+(drag, `ctrl+arrows`, bare wheel) releases the follow, so the camera never
 fights your hand; the next edit resumes it.
 
 There can be more than one text block on the balloon. `C-b c` makes a new block
-at the view centre; `ctrl`+click activates the sheet under the pointer (starting
+at the view centre when its sheet is empty (otherwise it focuses that sheet's
+block); `ctrl`+click activates the sheet under the pointer (starting
 a block there if the sheet is empty); `alt`+drag moves a block and snaps it to a
-sheet on release; `alt`+double-click settles on a block's comfort zoom. A bare
-click focuses the block under the pointer and is forwarded to Neovim, so bare
-pointer input edits text like phedit. The block being edited is drawn from
+sheet on release; double-click frames the clicked sheet at ~80% of the viewport
+width with its top edge at the top; `ctrl`+double-click frames the clicked
+sheet plus its closest neighbour at 100% viewport width. A sheet is 100 columns
+wide (so an 80-column file with `:set number` still has margin before wrapping). A bare click picks the nearest block and
+places the caret there; `shift` hands the pointer to Neovim. The block being edited is drawn from
 Neovim's grid (bright, with its colours) and carries the caret; the rest are
 dimmed. `C-b n` / `C-b p` cycle blocks and `C-b d` takes back an empty one.
 

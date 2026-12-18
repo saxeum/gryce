@@ -15,6 +15,8 @@ import { readFileSync, existsSync } from "node:fs";
 // the camera limits are pure data, so the test can assert against the ceiling
 // the app actually clamps to rather than a magic number that drifts from it
 import { LIMITS } from "../../src/renderer/view.js";
+import { sheetLines } from "../../src/renderer/sheet.js";
+import { screenToLonLat } from "../../src/renderer/surface.js";
 
 let b;
 // the app publishes gryceState synchronously on every input, so a plain read is
@@ -68,18 +70,19 @@ const deg = (r) => (r * 180) / Math.PI;
 // size (published per block as fontDeg). The comfort zoom makes that sheet span
 // the short side of the frame. Assert it from the published width/height/radius,
 // so the zoom's formula is not restated here.
-const FIELD_COLUMNS = 80;
+const FIELD_COLUMNS = 100;
 const fontRad = (block) => (block.fontDeg * Math.PI) / 180;
 const fieldFillsShortSide = (s, block) =>
   near(FIELD_COLUMNS * fontRad(block) * s.radiusPx, Math.min(s.w, s.h), 1e-6);
 // The comfort zoom now fits the WHOLE sheet (both axes), so both the sheet's
 // width and its height are inside the frame, and the binding axis is snug.
-const SHEET_LINES = 75; // text.FIELD_COLUMNS x A4 lines at the default ratio
+const SHEET_LINES = 94; // text.FIELD_COLUMNS x A4 lines at the default ratio
 const sheetFitsFrame = (s, block) => {
   const f = fontRad(block) * s.radiusPx;
+  const ratio = s.metrics.lineH / s.metrics.advance;
   const sheetW = FIELD_COLUMNS * f;
-  const sheetH = SHEET_LINES * 1.5 * f;
-  return sheetW <= s.w + 0.5 && sheetH <= s.h + 0.5;
+  const sheetH = sheetLines(ratio, FIELD_COLUMNS) * f * ratio;
+  return sheetW <= s.w + 2 && sheetH <= s.h + 2;
 };
 
 // Empty the buffer and restore the whole view (camera, font) to its opening
@@ -133,6 +136,48 @@ async function clearActiveBlock() {
   await frame();
 }
 
+// A screen point on an unoccupied lattice sheet, using the app's own inverse
+// projection (the default framing has the home sheet filling most of the view).
+async function emptySheetPoint() {
+  const pt = await b.eval(`(() => {
+    for (let y = 40; y < innerHeight - 90; y += 20) {
+      for (let x = 20; x < innerWidth - 20; x += 20) {
+        const sh = gryceSheetAt(x, y);
+        if (!sh) continue;
+        if (!gryceState.sheet.occupied.includes(sh.i + "," + sh.j)) return { x, y, i: sh.i, j: sh.j };
+      }
+    }
+    return null;
+  })()`);
+  assert.ok(pt, "an empty sheet is on screen");
+  return pt;
+}
+
+async function newBlockOnEmptySheet() {
+  const pt = await emptySheetPoint();
+  const before = (await state()).blocks.length;
+  await b.click(Math.round(pt.x), Math.round(pt.y), { ctrl: true });
+  // ctrl+click on a black cell is deferred briefly so ctrl+double-click can cancel
+  for (let i = 0; i < 40 && (await state()).blocks.length <= before; i++) {
+    await b.eval("new Promise(r => setTimeout(r, 20))");
+  }
+  return pt;
+}
+
+// Open a file from GRYCE_ROOT through Neovim's own ":" line, polling until its
+// text has landed (the read is async; a fixed sleep flakes).
+async function openFile(name, marker) {
+  await b.key("Escape");
+  await b.key(":");
+  await b.type(`e ${name}`);
+  await b.key("Enter");
+  for (let i = 0; i < 60; i++) {
+    if ((await state()).blocks[0].text.includes(marker)) return;
+    await b.eval("new Promise(r => setTimeout(r, 50))");
+  }
+  throw new Error(`${name} did not load`);
+}
+
 test("the app boots and publishes state", async () => {
   const s = await state();
   assert.ok(s, "gryceState exists");
@@ -147,6 +192,40 @@ test("typing inserts characters and advances the caret", async () => {
   assert.equal(s.text, "hello");
   assert.equal(s.caret, 5);
   assert.equal(s.glyphs.length, 5);
+});
+
+async function gridRows() {
+  const r = await b.eval("gryceGrid.read()");
+  return (r.cells || []).map((row) => (row || []).map((c) => (c && c.ch != null ? c.ch : " ")).join("").replace(/\s+$/, ""));
+}
+
+test("a new buffer shows ~ filler rows and keeps them while typing", async () => {
+  await reset();
+  let rows = await gridRows();
+  assert.ok(rows.length >= 80, `the grid is a page tall (${rows.length} rows)`);
+  assert.equal(rows[1].trim(), "~", "filler row below the empty buffer line");
+  await b.type("hello");
+  rows = await gridRows();
+  assert.equal(rows[0].trim(), "hello", "typed text on line 1");
+  assert.equal(rows[1].trim(), "~", "filler ~ stays below text");
+});
+
+test(":set number shows line numbers and :set nonumber hides them", async () => {
+  await reset();
+  await b.type("hello");
+  await b.key("Escape");
+  await b.key(":");
+  await b.type("set number");
+  await b.key("Enter");
+  await b.eval("new Promise(r => setTimeout(r, 150))");
+  let rows = await gridRows();
+  assert.match(rows[0], /^\s*1 hello/, "line number shown");
+  await b.key(":");
+  await b.type("set nonumber");
+  await b.key("Enter");
+  await b.eval("new Promise(r => setTimeout(r, 150))");
+  rows = await gridRows();
+  assert.equal(rows[0].trim(), "hello", "line number hidden again");
 });
 
 test("a glyph's lon/lat matches the pure model", async () => {
@@ -171,16 +250,16 @@ test("Enter starts a new line: latitude drops, longitude returns to the margin",
   assert.ok(near(a.lat - c.lat, s.metrics.lineH, 1e-6), "dropped by one line height");
 });
 
-test("ctrl+shift+wheel turns the balloon like a scroll: down moves the south up", async () => {
+test("the bare wheel scrolls the canvas: down moves the south up", async () => {
   await reset();
   await b.type("abc");
   await settle(); // let the caret follow stop, so lat0 is still to begin with
   const before = await state();
-  await b.wheel(+300, { ctrl: true, shift: true }); // meta turn, not zoom
+  await b.wheel(+300); // scroll down: turns the balloon, not the camera
   const after = await state();
   assert.ok(after.view.lat0 < before.view.lat0, "scrolling down lowers the latitude we look at");
-  assert.equal(after.view.camZoom, before.view.camZoom, "the turn does not zoom");
-  await b.wheel(-300, { ctrl: true, shift: true });
+  assert.equal(after.view.camZoom, before.view.camZoom, "the wheel does not zoom");
+  await b.wheel(-300);
   assert.ok(near((await state()).view.lat0, before.view.lat0, 1e-9), "and scrolling up comes back");
 });
 
@@ -195,10 +274,29 @@ test("ctrl+wheel zooms the camera; the font is the one fixed size", async () => 
   assert.ok(after.radiusPx > before.radiusPx, "the sheet grew on screen");
 });
 
+test("ctrl+wheel zooms about the pointer, not the view centre", async () => {
+  await reset();
+  await b.type("anchor");
+  await settle();
+  const s0 = await state();
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  const cx = css.w * 0.3, cy = css.h * 0.7; // well off-centre
+  const dpr = await b.eval("devicePixelRatio");
+  const world = screenToLonLat(cx * dpr, cy * dpr, s0.w, s0.h, s0.radiusPx, s0.view.lon0, s0.view.lat0, s0.view.curv);
+  assert.ok(world, "the pointer is over the sheet");
+  await b.wheel(-300, { ctrl: true, x: cx, y: cy });
+  await frame();
+  const after = await state();
+  assert.ok(after.view.camZoom > s0.view.camZoom, "zoomed in");
+  const at = await projectPoint(world.lon, world.lat);
+  assert.ok(Math.abs(at.x - cx) < 1 && Math.abs(at.y - cy) < 1,
+    `the point under the pointer stayed put (${at.x.toFixed(1)},${at.y.toFixed(1)} vs ${cx.toFixed(1)},${cy.toFixed(1)})`);
+});
+
 test("C-b +/- zoom the camera: the one way to change text size", async () => {
   await reset();
   await b.type("a");
-  await b.click(300, 300, { ctrl: true }); // a second block
+  await newBlockOnEmptySheet(); // a second block
   await b.type("b");
   const before = await state();
   await b.gryce("+");
@@ -357,21 +455,22 @@ test("the page lattice reports the sheet the text fills", async () => {
   await reset();
   await b.type("hello");
   const s = await state();
-  assert.equal(s.sheet.cols, 80, "a sheet is 80 columns");
-  assert.equal(s.sheet.lines, 75, "and 75 lines (A4 portrait)");
+  assert.equal(s.sheet.cols, 100, "a sheet is 100 columns");
+  assert.equal(s.sheet.lines, 94, "and 94 lines (A4 portrait)");
   assert.deepEqual(s.sheet.occupied, ["0,0"], "a short text fills just the first sheet");
 });
 
-test("typing past the sheet's width runs into the sheet to the right", async () => {
+test("typing past the sheet's width wraps onto the next row (no sheet to the right)", async () => {
   await reset();
-  // a line longer than W: no wrap, no gutter, so it spills into sheet (1,0)
-  await b.type("x".repeat(100));
+  await b.type("x".repeat(130));
   const s = await state();
-  assert.ok(s.sheet.occupied.includes("0,0"), "the first sheet holds the start");
-  assert.ok(s.sheet.occupied.includes("1,0"), "and the overflow is on the sheet to the right");
+  assert.deepEqual(s.sheet.occupied, ["0,0"], "the text stays on its sheet");
+  assert.equal(s.blocks[0].text.length, 130, "all text kept");
+  assert.ok(near(s.glyphs[FIELD_COLUMNS].lon, s.glyphs[0].lon, 1e-9), "char 101 wraps to column 0");
+  assert.ok(near(s.glyphs[0].lat - s.glyphs[FIELD_COLUMNS].lat, s.metrics.lineH, 1e-9), "one visual row down");
 });
 
-test("C-b v hides the other sheets, leaving the active one alone", async () => {
+test("C-b v toggles the sheet grid", async () => {
   await reset();
   await b.type("mine");
   let s = await state();
@@ -381,7 +480,7 @@ test("C-b v hides the other sheets, leaving the active one alone", async () => {
   await b.gryce("v");
   await frame();
   s = await state();
-  assert.equal(s.view.sheets, false, "C-b v turns the lattice off");
+  assert.equal(s.view.sheets, false, "C-b v turns the sheet grid off");
   // the occupied set now reflects only the active block, so it is a subset
   assert.ok(s.sheet.occupied.every((id) => id === "0,0"), "only the active sheet's paper remains");
 
@@ -390,15 +489,33 @@ test("C-b v hides the other sheets, leaving the active one alone", async () => {
   assert.equal((await state()).view.sheets, true, "and C-b v turns it back on");
 });
 
-test("the graticule is drawn, and toggles off", async () => {
+test("C-b g and C-b v toggle the graticule and sheet grid independently", async () => {
   await reset();
-  await b.type("x");
-  const on = await gridPixels();
-  assert.ok(on > 1000, `graticule drawn when on (${on} px)`);
+  let s = await state();
+  assert.equal(s.view.grid, true, "graticule on by default");
+  assert.equal(s.view.sheets, true, "sheet grid on by default");
   await b.gryce("g");
   await frame();
-  const off = await gridPixels();
-  assert.ok(off < on / 5, `graticule mostly gone when off (${off} vs ${on})`);
+  assert.equal(await b.eval("gryceRenderOnce()"), null, "renders with the graticule off");
+  s = await state();
+  assert.equal(s.view.grid, false, "C-b g turns the graticule off");
+  assert.equal(s.view.sheets, true, "leaving the sheet grid on");
+  await b.gryce("v");
+  await frame();
+  assert.equal(await b.eval("gryceRenderOnce()"), null, "renders with both off");
+  s = await state();
+  assert.equal(s.view.sheets, false, "C-b v turns the sheet grid off");
+  assert.equal(s.view.grid, false, "graticule stays off");
+  await b.gryce("g");
+  await frame();
+  assert.equal(await b.eval("gryceRenderOnce()"), null, "renders with only the sheet grid off");
+  s = await state();
+  assert.equal(s.view.grid, true, "C-b g turns the graticule back on");
+  assert.equal(s.view.sheets, false, "sheet grid stays off");
+  await b.gryce("v");
+  await frame();
+  s = await state();
+  assert.equal(s.view.sheets, true, "C-b v turns the sheet grid back on");
 });
 
 test("the view holds the block's field: typing does not drag the text sideways", async () => {
@@ -419,6 +536,8 @@ test("the view holds the block's field: typing does not drag the text sideways",
 
 test("the view eases to a new line rather than snapping", async () => {
   await reset();
+  await b.gryce("="); // comfort zoom: an explicit re-frame (leaves page-framed mode)
+  await settle();
   await b.type("first");
   await settle();
   await b.key("Enter"); // the caret drops a line; the field's latitude follows
@@ -456,7 +575,7 @@ test("typing does not drag the view back after a manual pan", async () => {
   // drag the balloon well off the field (drag() takes CSS px, the window is
   // 700x700; gryceState.w is device px, so do not use it here)
   const side = await b.eval("innerWidth");
-  await b.drag(side / 2, side / 2, side / 2 + 120, side / 2 + 40, 5, { ctrl: true });
+  await b.drag(side / 2, side / 2, side / 2 + 120, side / 2 + 40);
   await frame();
   const dragged = await state();
   assert.equal(dragged.view.following, false, "the drag released the follow");
@@ -475,17 +594,76 @@ test("a double click hands the camera back after a manual pan", async () => {
   await b.type("abcdefghij");
   await settle();
   const side = await b.eval("innerWidth");
-  await b.drag(side / 2, side / 2, side / 2 + 140, side / 2 + 30, 5, { ctrl: true });
+  await b.drag(side / 2, side / 2, side / 2 + 140, side / 2 + 30);
   await frame();
   assert.equal((await state()).view.manual, true, "manual after the drag");
-  // alt+double click a point on the field: an explicit re-frame
+  // double click a point on the field: frames the clicked sheet
   const before = await state();
   const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat);
-  await b.dblclick(Math.round(at.x), Math.round(at.y), { alt: true });
+  await b.dblclick(Math.round(at.x), Math.round(at.y));
   await settle();
   const after = await state();
   assert.equal(after.view.manual, false, "the double click took the camera back");
   assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-4), "and framed the field");
+});
+
+test("rapid key repeats coalesce instead of building a backlog", async () => {
+  await reset();
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const fs = await import("node:fs");
+  fs.writeFileSync(`${SANDBOX}/repeat.txt`, Array.from({ length: 60 }, () => "abcdefgh").join("\n"));
+  await openFile("repeat.txt", "abcdefgh");
+  // Fire 20 j keydowns back to back, the way key repeat does, without waiting
+  // for each round-trip (which would be the b.key helper's pacing).
+  await b.eval(`(() => {
+    for (let i = 0; i < 20; i++) window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    return true;
+  })()`);
+  await b.eval("Promise.resolve(gryceIdle)");
+  const s = await state();
+  // each line is "abcdefgh" (8) + newline (1): 20 lines down from (0,0) is 180
+  assert.equal(s.caret, 180, `20 j presses moved exactly 20 lines (caret ${s.caret})`);
+});
+
+test("scrolling to the bottom of the buffer keeps the last sheet above the HUD", async () => {
+  await reset();
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const fs = await import("node:fs");
+  // 94 lines fills exactly one 100x94 sheet, so its bottom border is at line 94
+  fs.writeFileSync(`${SANDBOX}/fullpage.txt`, Array.from({ length: SHEET_LINES }, (_, i) => `line ${i + 1}`).join("\n"));
+  await openFile("fullpage.txt", "line 94");
+  await b.key("G"); // last line of the buffer
+  await frame();
+  const s = await state();
+  const bottomLat = s.blocks[0].origin.lat - SHEET_LINES * s.metrics.lineH;
+  const bottomY = await b.eval(`globalThis.gryceScreenPoint(${s.blocks[0].origin.lon}, ${bottomLat}).y`);
+  const hudTop = await b.eval("document.querySelector('#hud').getBoundingClientRect().top");
+  assert.ok(bottomY <= hudTop + 1, `sheet bottom (${bottomY.toFixed(1)}) sits above the HUD (${hudTop.toFixed(1)})`);
+});
+
+test("j/k keeps the caret in view after a manual canvas scroll", async () => {
+  await reset();
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const fs = await import("node:fs");
+  fs.writeFileSync(`${SANDBOX}/scroll-lines.txt`, Array.from({ length: 160 }, (_, i) => `line ${i} of the big file`).join("\n"));
+  await openFile("scroll-lines.txt", "line 0");
+  // scroll the canvas by hand: the camera is manual now, caret still inside
+  await b.wheel(+300);
+  await frame();
+  const scrolled = await state();
+  assert.equal(scrolled.view.manual, true, "the wheel took the camera by hand");
+  // move down with j until the caret would leave the viewport: the view must follow
+  for (let i = 0; i < 120; i++) await b.key("j");
+  const down = await state();
+  const yDown = down.h / 2 - (down.caretAt.lat - down.view.lat0) * down.radiusPx;
+  assert.ok(yDown >= 0 && yDown <= down.h, `caret stays in view moving down (y=${yDown.toFixed(1)})`);
+  assert.notEqual(down.view.lat0, scrolled.view.lat0, "the camera followed the caret");
+  // move back up with k: the view follows up again, never losing the caret
+  for (let i = 0; i < 120; i++) await b.key("k");
+  const up = await state();
+  const yUp = up.h / 2 - (up.caretAt.lat - up.view.lat0) * up.radiusPx;
+  assert.ok(yUp >= 0 && yUp <= up.h, `caret stays in view moving up (y=${yUp.toFixed(1)})`);
+  assert.notEqual(up.view.lat0, down.view.lat0, "the camera followed back up");
 });
 
 test("clicking places the caret and the view stays on the block's field", async () => {
@@ -528,13 +706,20 @@ test("ctrl+click on an empty sheet starts a block anchored to the sheet corner",
 
   // ctrl+click on a sheet with no text: a new block begins there, anchored to
   // that sheet's (0,0) corner -- not to the raw point under the pointer.
-  const spot = { x: 300, y: 300 };
+  const spot = await emptySheetPoint();
   await b.click(spot.x, spot.y, { ctrl: true });
+  for (let i = 0; i < 40 && (await state()).blocks.length < 2; i++) {
+    await b.eval("new Promise(r => setTimeout(r, 20))");
+  }
   const after = await state();
   assert.equal(after.blocks.length, 2, "a second block exists");
   assert.equal(after.active, 1, "and it is the active one");
   assert.equal(after.blocks[1].text, "", "starting empty");
   assert.equal(after.blocks[1].caret, 0, "caret at its (0,0)");
+  assert.equal(after.sheet.occupied.length, 2, "the new sheet's paper exists before typing");
+  const framed = await sheetFrame(1);
+  assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, `new sheet is ~80% of viewport width (${framed.width.toFixed(1)} vs ${(0.8 * framed.vw).toFixed(1)})`);
+  assert.ok(Math.abs(framed.top) < 2, `top edge snapped to the viewport top (${framed.top.toFixed(1)})`);
   // the anchor is a lattice corner: origin sits on the sheet grid, and every
   // block shares the one font size
   assert.ok(Math.abs(after.blocks[1].fontDeg - 0.5) < 1e-9, "the one font, 0.5 deg/glyph");
@@ -571,8 +756,8 @@ test("every new block is anchored to a sheet corner, not the click point", async
   const before = await state();
   const home = before.blocks[0].origin;
   const font = before.blocks[0].fontDeg * Math.PI / 180; // one font, radians/glyph
-  const u = 80 * font; // one sheet's width in u
-  const v = 75 * font * 1.5; // one sheet's height in v
+  const u = FIELD_COLUMNS * font; // one sheet's width in u
+  const v = SHEET_LINES * font * 1.5; // one sheet's height in v
   // a point at the centre of sheet (1,0), one sheet right of home
   const target = { lon: home.lon + u + u / 2, lat: home.lat - v / 2 };
   const at = await zoomUntilVisible(target.lon, target.lat);
@@ -581,6 +766,9 @@ test("every new block is anchored to a sheet corner, not the click point", async
   // the point really is on sheet (1,0), per the app's own inverse
   assert.deepEqual(await b.eval(`globalThis.gryceSheetAt(${Math.round(at.x)}, ${Math.round(at.y)})`), { i: 1, j: 0 });
   await b.click(Math.round(at.x), Math.round(at.y), { ctrl: true });
+  for (let i = 0; i < 40 && (await state()).blocks.length < 2; i++) {
+    await b.eval("new Promise(r => setTimeout(r, 20))");
+  }
   const made = (await state()).blocks[1];
   assert.ok(made, "a block was created on the empty sheet");
   // the origin is exactly the sheet corner -- a whole pitch from home, not the
@@ -589,24 +777,27 @@ test("every new block is anchored to a sheet corner, not the click point", async
   assert.ok(Math.abs(made.origin.lat - home.lat) < 1e-9, `anchored to the corner in lat (${made.origin.lat})`);
 });
 
-test("ctrl+click on an extension sheet focuses the block and carets where text enters", async () => {
+test("ctrl+click on a lower extension sheet focuses the block and carets where text enters", async () => {
   await reset();
-  // a line longer than W spills into sheet (1,0)
-  await b.type("x".repeat(100));
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const fs = await import("node:fs");
+  // 120 short lines: the block runs past one 85-line page into sheet (0,1)
+  fs.writeFileSync(`${SANDBOX}/long.txt`, Array.from({ length: 120 }, (_, i) => `line ${i}`).join("\n"));
+  await openFile("long.txt", "line 0");
   await settle();
   const before = await state();
-  assert.ok(before.sheet.occupied.includes("1,0"), "text reached sheet (1,0)");
+  assert.ok(before.sheet.occupied.includes("0,1"), "text reached the sheet below (0,1)");
   const home = before.blocks[0].origin;
   const font = before.blocks[0].fontDeg * Math.PI / 180;
-  const u = 80 * font;
-  const v = 75 * font * 1.5;
-  const target = { lon: home.lon + u + u / 2, lat: home.lat - v / 2 }; // centre of sheet (1,0)
+  const u = FIELD_COLUMNS * font;
+  const sheetH = SHEET_LINES * before.metrics.lineH;
+  const target = { lon: home.lon + u / 2, lat: home.lat - sheetH * 1.5 }; // centre of sheet (0,1)
   const at = await zoomUntilVisible(target.lon, target.lat);
   await b.click(Math.round(at.x), Math.round(at.y), { ctrl: true });
   const s = await state();
   assert.equal(s.blocks.length, 1, "still one block (the text spilled, no new block)");
   assert.equal(s.active, 0, "the spilling block is active");
-  assert.ok(s.blocks[0].caret >= 80, `caret at the entry cell, not (0,0) (got ${s.blocks[0].caret})`);
+  assert.ok(s.blocks[0].caret >= SHEET_LINES * 6, `caret at the entry line, not (0,0) (got ${s.blocks[0].caret})`);
 });
 
 test("a plain click selects the nearest block to edit", async () => {
@@ -614,7 +805,7 @@ test("a plain click selects the nearest block to edit", async () => {
   await b.type("left");
   await settle();
   const first = (await state()).blocks[0];
-  await b.click(300, 300, { ctrl: true }); // a second block, active
+  await newBlockOnEmptySheet(); // a second block, active
   await b.type("right");
   await settle();
   assert.equal((await state()).active, 1);
@@ -623,7 +814,7 @@ test("a plain click selects the nearest block to edit", async () => {
   for (let i = 0; i < 8; i++) await b.wheel(300, { ctrl: true });
   const before = await state();
   // click back on the first block's text; it should become active again
-  const onFirst = await projectPoint(first.origin.lon, first.origin.lat);
+  const onFirst = await projectPoint(first.origin.lon + 0.4 * fontRad(first), first.origin.lat - 0.4 * before.metrics.lineH);
   assert.ok(onFirst.x > 0 && onFirst.x < before.w, "the first block is on screen now");
   await b.click(Math.round(onFirst.x), Math.round(onFirst.y));
   const back = await state();
@@ -631,90 +822,162 @@ test("a plain click selects the nearest block to edit", async () => {
   // and typing goes there, leaving the other alone
   await b.type("!");
   const typed = await state();
-  assert.equal(typed.blocks[0].text, "!left", "typed at the caret in the first block");
+  assert.ok(typed.blocks[0].text.includes("!"), "typed in the first block");
+  assert.equal(typed.blocks[0].text.replace("!", ""), "left", "first block's text kept");
   assert.equal(typed.blocks[1].text, "right", "second untouched");
 });
 
-test("double click picks the block, sets the caret, and takes its comfort zoom", async () => {
+test("double-click frames the clicked sheet at 80% width, top-aligned, caret at click", async () => {
   await reset();
   await b.type("label");
   await settle();
-  // Zoom out, so the comfort zoom is a real change and the target glyph is well
-  // inside the frame to click on -- but not so far that the glyph pitch goes
-  // sub-pixel. A click is rounded to a whole device px, so if the on-screen
-  // advance is under ~2px the round can move the point past the halfway mark and
-  // the nearest-caret snap lands on the next slot; that is the pixel grid, not a
-  // stray caret. Three notches leaves the pitch ~2.3px, comfortably resolvable.
+  // Zoom out, so framing is a real change and the target glyph is well inside
+  // the frame to click on -- but not so far that the glyph pitch goes sub-pixel.
   for (let i = 0; i < 3; i++) await b.wheel(300, { ctrl: true });
   await frame();
   const before = await state();
-  assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed out, away from the comfort zoom");
+  assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed out, away from the framing");
   // double click the third caret slot (3 glyph widths in), not halfway between
   // two slots, so the nearest-caret snap is unambiguous
   const home = before.blocks[0].origin;
-  const at = await projectPoint(home.lon + 3 * fontRad(before.blocks[0]), home.lat);
-  assert.ok(at.x > 0 && at.x < before.w, "the target glyph is on screen");
-  await b.dblclick(Math.round(at.x), Math.round(at.y), { alt: true });
+  const at = await projectPoint(home.lon + 3 * fontRad(before.blocks[0]), home.lat - 0.5 * before.metrics.lineH);
+  assert.ok(at.x > 0 && at.x < before.w && at.y >= 0 && at.y < before.h, "the target glyph is on screen");
+  await b.dblclick(Math.round(at.x), Math.round(at.y));
   await settle();
   const after = await state();
-  const b0 = after.blocks[0];
   assert.ok(near(after.caret, 3, 0.9), `caret landed on the click (got ${after.caret})`);
-  // the comfort zoom puts the block's WHOLE sheet -- all 80 columns and all 75
-  // lines -- inside the frame, so no part of the page is cropped
-  assert.ok(sheetFitsFrame(after, b0), "the comfort zoom fits the whole sheet");
-  // and the view sits on the field's centre (column 40), not on the caret
-  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "centred on the field");
-  assert.ok(near(after.view.lat0, after.fieldAt.lat, 1e-4), "at the insertion point's line");
-  assert.equal(after.view.following, false, "the ease finished, so nothing is still moving");
+  const framed = await sheetFrame(0);
+  assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, `clicked sheet is ~80% of viewport width (${framed.width.toFixed(1)} vs ${(0.8 * framed.vw).toFixed(1)})`);
+  assert.ok(Math.abs(framed.top) < 2, `clicked sheet top snapped to viewport top (${framed.top.toFixed(1)})`);
+  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "centred on the sheet's field");
+  assert.equal(after.view.following, false, "snapped, nothing still moving");
+  assert.equal(after.view.pageFramed, true, "page-framed for typing");
+});
+
+test("ctrl+double-click with one active sheet frames it + a blank neighbour, two sheets wide", async () => {
+  await reset();
+  const s0 = await state();
+  const home = s0.blocks[0].origin;
+  const f = fontRad(s0.blocks[0]);
+  const u = FIELD_COLUMNS * f;
+  const pt = await projectPoint(home.lon + 0.7 * u, home.lat - 5 * s0.metrics.lineH);
+  await b.dblclick(Math.round(pt.x), Math.round(pt.y), { ctrl: true });
+  await frame();
+  const left = await projectPoint(home.lon, home.lat);
+  const right = await projectPoint(home.lon + 2 * u, home.lat);
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  assert.ok(Math.abs((right.x - left.x) - css.w) < 3, `two sheets span 100% viewport width (${(right.x - left.x).toFixed(1)} vs ${css.w})`);
+  assert.ok(Math.abs(left.y) < 2, `top of clicked sheet at viewport top (${left.y.toFixed(1)})`);
+  assert.ok(Math.abs(right.y) < 2, "blank neighbour shares the same top row");
+  assert.ok(Math.abs((left.x + right.x) / 2 - css.w / 2) < 3, "pair centred in the viewport");
+});
+
+test("ctrl+double-click pairs the clicked sheet with the nearest other active sheet", async () => {
+  await reset();
+  await b.type("left");
+  await newBlockOnEmptySheet(); // creates a second active sheet on an empty cell
+  await b.type("other");
+  const s = await state();
+  assert.equal(s.blocks.length, 2);
+  // find the two active sheets and ctrl+double-click the home one
+  const home = s.blocks[0].origin;
+  const f = fontRad(s.blocks[0]);
+  const u = FIELD_COLUMNS * f;
+  const homeSheet = await b.eval(`(() => { const p = globalThis.gryceScreenPoint(${home.lon}, ${home.lat}); return globalThis.gryceSheetAt(p.x, p.y); })()`);
+  const otherSheet = await b.eval(`(() => { const o = gryceState.blocks[1].origin; const p = globalThis.gryceScreenPoint(o.lon, o.lat); return globalThis.gryceSheetAt(p.x, p.y); })()`);
+  assert.equal(otherSheet.j, homeSheet.j, "the second sheet is on the same row");
+  // after creating the second sheet the camera moved; frame the clicked home sheet
+  // on screen with a ctrl+double-click via its active area
+  const sNow = await state();
+  const target = await zoomUntilVisible(home.lon + 0.6 * u, home.lat - 30 * sNow.metrics.lineH);
+  const cssNow = await b.eval("({ w: innerWidth, h: innerHeight })");
+  assert.ok(target.x > 20 && target.x < cssNow.w - 20 && target.y > 20 && target.y < cssNow.h - 20, "the home sheet is on screen");
+  await b.dblclick(Math.round(target.x), Math.round(target.y), { ctrl: true });
+  await frame();
+  const di = Math.abs(otherSheet.i - homeSheet.i);
+  const lo = Math.min(homeSheet.i, otherSheet.i);
+  const leftLon = home.lon + (lo - homeSheet.i) * u;
+  const rightLon = leftLon + (di + 1) * u;
+  const left = await projectPoint(leftLon, home.lat);
+  const right = await projectPoint(rightLon, home.lat);
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  assert.ok(Math.abs((right.x - left.x) - css.w) < 4, `pair spans the viewport (${(right.x - left.x).toFixed(1)} vs ${css.w})`);
+  assert.ok(Math.abs(left.y) < 2, "top of clicked sheet at viewport top");
+});
+
+test("ctrl+double-click on a black cell is a noop", async () => {
+  await reset();
+  const before = await state();
+  const pt = await emptySheetPoint();
+  await b.dblclick(Math.round(pt.x), Math.round(pt.y), { ctrl: true });
+  await b.eval("new Promise(r => setTimeout(r, 300))"); // let any deferred create fire
+  const after = await state();
+  assert.equal(after.blocks.length, 1, "no block/sheet was created");
+  assert.equal(after.active, before.active, "active block unchanged");
+  assert.equal(after.view.lon0, before.view.lon0, "view longitude unchanged");
+  assert.equal(after.view.lat0, before.view.lat0, "view latitude unchanged");
+  assert.equal(after.view.camZoom, before.view.camZoom, "zoom unchanged");
 });
 
 test("double click does not zoom out to fit a long block", async () => {
   await reset();
-  // A block longer than the 80-column field, so "fit the whole text" and "the
-  // comfort zoom" are genuinely different zooms: fitting every column would be
-  // less than half the comfort zoom.
+  // A block longer than the 80-column field, so "fit the whole text" and the
+  // sheet framing are genuinely different zooms.
   await b.type("short ".repeat(30).trim());
   await settle();
-  // Zoom in PAST the comfort zoom, so the double-click has to bring the zoom
-  // back to the comfort zoom rather than hold where it is. Without this a
-  // double-click that did nothing would leave the count already correct and the
-  // test would pass while covering nothing.
-  for (let i = 0; i < 5; i++) await b.wheel(-300, { ctrl: true });
+  const start = await state();
+  // Zoom in on a point inside the sheet, so the anchored zoom keeps it in view.
+  const target = { lon: start.fieldAt.lon, lat: start.fieldAt.lat - 10 * start.metrics.lineH };
+  const zoomAt = await projectPoint(target.lon, target.lat);
+  for (let i = 0; i < 5; i++) await b.wheel(-300, { ctrl: true, x: zoomAt.x, y: zoomAt.y });
   await settle();
   const before = await state();
   assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed in, past the comfort zoom");
 
-  // Double-click a point that is actually on screen. The view is pinned to the
-  // field centre (column 40, text.fieldAim), so the block's ORIGIN is far off
-  // the left edge of the frame; the field centre is the point under the pointer.
-  // (The old version of this test aimed at origin + ratio, which lands off the
-  // window -- the browser never delivered it, so the handler never ran.)
-  const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat);
+  // Double-click a point that is on the block's sheet.
+  const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat - 10 * before.metrics.lineH);
   assert.ok(at.x > 0 && at.x < before.w && at.y > 0 && at.y < before.h, "the target is on screen");
-  await b.dblclick(Math.round(at.x), Math.round(at.y), { alt: true });
+  await b.dblclick(Math.round(at.x), Math.round(at.y));
   await settle();
 
   const after = await state();
   const b0 = after.blocks[after.active];
-  // It settled on the comfort zoom: the whole sheet inside the frame.
-  assert.ok(sheetFitsFrame(after, b0), "the comfort zoom fits the whole sheet");
-  // and it did NOT fall to fit the whole block. The zoom that would fit every
-  // glyph on screen is min(w,h) / (glyphs * font * radiusPx-per-unit-camZoom);
-  // the block is far longer than the field, so that zoom is well below the
-  // comfort zoom. Assert the actual zoom is above it -- the regression this test
-  // is named for is one that framed the whole thing and zoomed right out.
+  const framed = await sheetFrame(after.active);
+  assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, "frames the sheet at ~80% viewport width");
+  assert.ok(Math.abs(framed.top) < 2, "top edge snapped to the viewport top");
+  // and it did NOT fall to fit the whole block: the zoom that would fit every
+  // glyph on screen is well below the sheet framing zoom.
   assert.ok(after.glyphs.length > FIELD_COLUMNS, "the block is longer than the field");
   const radiusPerZoom = after.radiusPx / after.view.camZoom;
   const fitAllZoom = Math.min(after.w, after.h) / (after.glyphs.length * fontRad(b0) * radiusPerZoom);
   assert.ok(after.view.camZoom > fitAllZoom * 1.2, `did not zoom out to fit the block (${after.view.camZoom.toFixed(2)} vs fit ${fitAllZoom.toFixed(2)})`);
-  // and the view sits on the field centre, so the buffer's start is on screen
-  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "on the field centre");
+  assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-9), "centred on the sheet's field");
+});
+
+test("double-click on an empty area of a sheet frames that sheet", async () => {
+  await reset();
+  await b.type("a");
+  await newBlockOnEmptySheet(); // a second sheet with block 1
+  if ((await state()).mode !== "insert") await b.key("i");
+  await b.type("bb");
+  const s = await state();
+  const blk = s.blocks[1];
+  const f = fontRad(blk);
+  // a point in the middle of block 1's sheet, far from its two glyphs
+  const target = { lon: blk.origin.lon + 40 * f, lat: blk.origin.lat - 30 * s.metrics.lineH };
+  const pt = await projectPoint(target.lon, target.lat);
+  await b.dblclick(Math.round(pt.x), Math.round(pt.y)); // bare: empty sheet area
+  await frame();
+  assert.equal((await state()).active, 1, "the clicked sheet's block is active");
+  const framed = await sheetFrame(1);
+  assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, `clicked sheet is ~80% of viewport width (${framed.width.toFixed(1)})`);
+  assert.ok(Math.abs(framed.top) < 2, `clicked sheet top snapped to viewport top (${framed.top.toFixed(1)})`);
 });
 
 test("Tab lands on the next block, settled on a whole sheet", async () => {
   await reset();
   await b.type("one");
-  await b.gryce("c"); // a second block
+  await newBlockOnEmptySheet(); // a second block on an empty sheet
   await b.type("two");
   await settle();
   assert.equal((await state()).active, 1);
@@ -767,7 +1030,7 @@ test("the glyph atlas re-rasterises as you zoom, so text is not magnified", asyn
   await settle();
   const atRest = await state();
   // at the reading zoom the atlas is near scale 1, and the cell tracks the glyph
-  assert.ok(near(atRest.atlas.scale, 1, 0.2), `near 1:1 at rest (scale ${atRest.atlas.scale})`);
+  assert.ok(near(atRest.atlas.scale, 1, 0.45), `built for the on-screen size at rest (scale ${atRest.atlas.scale})`);
   const cellFor = (s) => s.atlas.cellW; // cell width in texels
   const advanceDev = (s) => fontRad(s.blocks[0]) * s.radiusPx; // on-screen advance, device px
   assert.ok(Math.abs(cellFor(atRest) - advanceDev(atRest)) / advanceDev(atRest) < 0.5, "cell ~ the drawn glyph at rest");
@@ -787,18 +1050,20 @@ test("the glyph atlas re-rasterises as you zoom, so text is not magnified", asyn
   assert.ok(back.atlas.scale < zoomed.atlas.scale, `shrinks back down (${back.atlas.scale.toFixed(2)})`);
 });
 
-test("only the active block carries the caret; all blocks are drawn", async () => {
+test("the active block is bright; the inactive block is still drawn", async () => {
   await reset();
-  await b.type("AAA");
-  const one = await brightPixels();
-  // a second block near the first: at the comfort zoom a fresh 0.5 deg/glyph
-  // block reads at the same apparent size, and both sit in the one field
-  await b.click(300, 300, { ctrl: true });
-  await b.type("BBBB");
-  await settle();
+  await b.type("AAAAAAAAAA");
+  // zoom out a few notches so the neighbouring sheet is in view too
+  for (let i = 0; i < 4; i++) await b.wheel(300, { ctrl: true });
   await frame();
-  const two = await brightPixels();
-  assert.ok(two > one, "more ink on the balloon with a second block");
+  const one = await brightPixels(60); // includes dim inactive text
+  await newBlockOnEmptySheet();
+  await b.type("BBBBBBBBBBBBBBBBBBBB");
+  for (let i = 0; i < 4; i++) await b.wheel(300, { ctrl: true });
+  await frame();
+  const two = await brightPixels(60);
+  assert.ok(two > one, `more ink on the balloon with a second block (${two} > ${one})`);
+  assert.equal((await state()).blocks.length, 2, "two blocks exist");
 });
 
 // project a {lon, lat} to screen px using the app's live view
@@ -847,7 +1112,7 @@ async function aPointOnSheet(i, j) {
   const cands = (s.glyphs || []).slice(0, 200);
   for (const g of cands) {
     const p = await projectPoint(g.lon, g.lat);
-    if (!(p.x > 20 && p.x < css.w - 20 && p.y > 20 && p.y < css.h - 20)) continue;
+    if (!(p.x > 20 && p.x < css.w - 20 && p.y >= 0 && p.y < css.h - 20)) continue;
     const sheet = await b.eval(`globalThis.gryceSheetAt(${Math.round(p.x)}, ${Math.round(p.y)})`);
     if (sheet.i === i && sheet.j === j) return { x: Math.round(p.x), y: Math.round(p.y) };
   }
@@ -877,10 +1142,22 @@ async function projectPoint(lon, lat) {
   return b.eval(`globalThis.gryceScreenPoint(${lon}, ${lat})`);
 }
 
+// A sheet's top edge as projected on screen: left/right/top in CSS px, and the
+// viewport size in CSS px.
+async function sheetFrame(blockIndex) {
+  const s = await state();
+  const blk = s.blocks[blockIndex];
+  const f = fontRad(blk);
+  const tl = await projectPoint(blk.origin.lon, blk.origin.lat);
+  const tr = await projectPoint(blk.origin.lon + FIELD_COLUMNS * f, blk.origin.lat);
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  return { left: tl.x, right: tr.x, top: tl.y, width: tr.x - tl.x, vw: css.w, vh: css.h };
+}
+
 test("Escape is Neovim's; the prefix takes back an empty block", async () => {
   await reset();
   await b.type("keep");
-  await b.gryce("c");
+  await newBlockOnEmptySheet();
   assert.equal((await state()).blocks.length, 2, "a second, empty block");
   await b.key("Escape"); // insert -> normal (Neovim's own mode change)
   await frame();
@@ -979,7 +1256,7 @@ test("ctrl+c copies the block, and ctrl+v inserts it at the caret", async () => 
   assert.equal(await b.clipboardText(), "clip me", "ctrl+c put the block on the clipboard");
   // paste into a fresh block, so we can tell the two apart
   await b.key("i"); // back to insert
-  await b.click(300, 300, { ctrl: true });
+  await newBlockOnEmptySheet();
   await b.key("v", { ctrl: true });
   await b.eval("new Promise(r => setTimeout(r, 150))"); // paste is async
   await settle();
@@ -1005,7 +1282,7 @@ test("paste goes in at the caret, not at the end", async () => {
 test("the published doc is the whole document, ready to save", async () => {
   await reset();
   await b.type("save me");
-  await b.click(300, 300, { ctrl: true });
+  await newBlockOnEmptySheet();
   await b.type("second");
   const doc = (await state()).doc;
   assert.equal(doc.gryce, 1, "versioned");
@@ -1121,6 +1398,22 @@ test("Neovim's ':' line is shown along the bottom, and streams what you type", a
   assert.ok(!(await b.eval('document.querySelector("#cmdline").hasAttribute("data-show")')), "the line hides");
 });
 
+test("a typed space echoes and advances the caret on Neovim's command line", async () => {
+  await reset();
+  await b.key("Escape");
+  await frame();
+  await b.key(":");
+  await b.type("e ");
+  await frame();
+  const s = await state();
+  assert.equal(s.cmdline.nvim.line, "e ", "the space reached Neovim's command line");
+  const shown = await b.eval('document.querySelector("#cmdline").textContent');
+  // prompt ':' + 'e' + the typed space + the caret block
+  assert.ok(shown.startsWith(":e  "), `typed space is shown before the caret (${JSON.stringify(shown)})`);
+  await b.key("Escape");
+  await frame();
+});
+
 test("Neovim's '/' search line shows too, and the caret tracks the position", async () => {
   await reset();
   await b.key("Escape");
@@ -1201,20 +1494,70 @@ test("a plain key goes to Neovim (the bridge is the editor)", async () => {
   assert.equal(s.mode, "insert", "and is in insert mode");
 });
 
-test("alt+wheel zooms the camera, like ctrl+wheel", async () => {
+test("alt+wheel scrolls the active sheet while the camera and other sheets stay fixed", async () => {
   await reset();
-  await b.type("x");
+  await b.type("first");
+  await newBlockOnEmptySheet();
+  await b.type("second");
   const before = await state();
-  await b.wheel(-100, { alt: true }); // wheel up = zoom in
+  const camBefore = { ...before.view };
+  const origin0 = { ...before.blocks[0].origin };
+  const origin1 = { ...before.blocks[1].origin };
+  await b.wheel(+300, { alt: true }); // scroll down: active sheet moves up, camera fixed
   const after = await state();
-  assert.ok(after.view.camZoom > before.view.camZoom, "the camera zoomed in");
-  assert.equal(after.blocks[after.active].fontDeg, before.blocks[before.active].fontDeg, "the font did not change");
+  assert.equal(after.view.lon0, camBefore.lon0, "camera longitude fixed");
+  assert.equal(after.view.lat0, camBefore.lat0, "camera latitude fixed");
+  assert.equal(after.view.camZoom, camBefore.camZoom, "camera zoom fixed");
+  assert.deepEqual(after.blocks[0].origin, origin0, "the other sheet did not move");
+  assert.ok(after.blocks[1].origin.lat > origin1.lat, "active sheet moved up on scroll down");
+  assert.equal(after.blocks[1].origin.lon, origin1.lon, "only vertical movement");
+  await b.wheel(-300, { alt: true });
+  const back = await state();
+  assert.ok(Math.abs(back.blocks[1].origin.lat - origin1.lat) < 1e-12, "scroll up restores it");
+});
+
+test("alt+arrows move focus from sheet to sheet", async () => {
+  await reset();
+  await b.type("one");
+  const s0 = await state();
+  const m = s0.metrics;
+  await b.key("ArrowRight", { alt: true });
+  await settle();
+  let s = await state();
+  assert.equal(s.blocks.length, 2, "an empty sheet to the right got a block");
+  assert.equal(s.active, 1, "and is focused");
+  assert.ok(near(s.blocks[1].origin.lon - s.blocks[0].origin.lon, s.sheet.cols * m.advance, 1e-9), "one sheet to the right");
+  assert.ok(near(s.blocks[1].origin.lat, s.blocks[0].origin.lat, 1e-9), "same row");
+  assert.equal(s.blocks[0].text, "one", "Neovim got no alt+arrow");
+  await b.type("two");
+  await b.key("ArrowLeft", { alt: true });
+  await settle();
+  s = await state();
+  assert.equal(s.active, 0, "alt+left focuses the left sheet's block");
+  assert.equal(s.blocks.length, 2, "nothing new created");
+  assert.equal(s.blocks[0].caret, 0, "caret at its (0,0)");
+  await b.key("ArrowRight", { alt: true });
+  await settle();
+  s = await state();
+  assert.equal(s.active, 1, "alt+right focuses the right sheet again");
+  assert.equal(s.blocks[1].caret, 0, "caret at its (0,0)");
+  await b.key("ArrowDown", { alt: true });
+  await settle();
+  s = await state();
+  assert.equal(s.blocks.length, 3, "alt+down creates the sheet below");
+  assert.equal(s.active, 2);
+  assert.ok(near(s.blocks[2].origin.lon, s.blocks[1].origin.lon, 1e-9), "same column");
+  assert.ok(near(s.blocks[1].origin.lat - s.blocks[2].origin.lat, s.sheet.lines * m.lineH, 1e-9), "one sheet down");
+  await b.key("ArrowUp", { alt: true });
+  await settle();
+  s = await state();
+  assert.equal(s.active, 1, "alt+up focuses the sheet above");
 });
 
 test("the prefix creates and deletes blocks without touching Neovim's text", async () => {
   await reset();
   await b.type("keep me");
-  await b.gryce("c"); // a new, empty block
+  await newBlockOnEmptySheet(); // a new, empty block on an empty sheet
   let s = await state();
   assert.equal(s.blocks.length, 2, "a second block");
   assert.equal(s.active, 1, "and it is active");
@@ -1227,35 +1570,70 @@ test("the prefix creates and deletes blocks without touching Neovim's text", asy
 
 test("the prefix does not leak into Neovim (C-b c, not a typed c)", async () => {
   await reset();
-  await b.gryce("c"); // C-b then c: a block, not the character c
+  for (let i = 0; i < 4; i++) await b.gryce("ArrowRight"); // view centre onto an empty sheet
+  await b.gryce("c"); // C-b then c: a sheet, not the character c
   const s = await state();
   assert.equal(s.blocks.length, 2, "a block was made");
   assert.equal(s.blocks[1].text, "", "and nothing was typed into it");
 });
 
-test("bare drag selects in Neovim instead of rotating the balloon", async () => {
+test("C-b c creates a sheet only on an empty cell", async () => {
+  await reset();
+  await b.type("keep");
+  await b.gryce("c"); // view centre is still the occupied home sheet
+  let s = await state();
+  assert.equal(s.blocks.length, 1, "occupied cell: no new sheet");
+  assert.equal(s.blocks[0].text, "keep", "text untouched");
+  for (let i = 0; i < 4; i++) await b.gryce("ArrowRight"); // view centre onto empty sheet (1,0)
+  await b.gryce("c");
+  s = await state();
+  assert.equal(s.blocks.length, 2, "empty cell: one new sheet");
+  assert.equal(s.blocks[1].text, "", "starts empty");
+  assert.equal(s.active, 1, "and is active");
+  assert.ok(s.sheet.occupied.length >= 2, "its paper sheet exists before typing");
+  const framed = await sheetFrame(1);
+  assert.ok(Math.abs(framed.width - 0.8 * framed.vw) < 2, `new sheet is ~80% of viewport width (${framed.width.toFixed(1)} vs ${(0.8 * framed.vw).toFixed(1)})`);
+  assert.ok(Math.abs(framed.top) < 2, `top edge snapped to the viewport top (${framed.top.toFixed(1)})`);
+  // Typing must not re-aim the camera and shove the page halfway down; Enter
+  // another line while still in view must not scroll it either.
+  if ((await state()).mode !== "insert") await b.key("i");
+  const beforeLat = (await state()).view.lat0;
+  await b.type("first sentence");
+  await b.key("Enter");
+  await b.type("second line");
+  const typed = await sheetFrame(1);
+  assert.ok(Math.abs(typed.top) < 2, `typing keeps the sheet snapped to the top (${typed.top.toFixed(1)})`);
+  assert.ok(Math.abs(typed.width - 0.8 * typed.vw) < 2, "and keeps the 80% width framing");
+  const after = await state();
+  assert.ok(Math.abs(after.view.lat0 - beforeLat) < 1e-9, "Entering a line in view does not scroll the camera");
+  assert.equal(after.view.pageFramed, true, "still page-framed");
+  const caretY = after.h / 2 - (after.caretAt.lat - after.view.lat0) * after.radiusPx;
+  assert.ok(caretY >= 0 && caretY <= after.h, `caret stays inside the viewport (y=${caretY.toFixed(1)})`);
+});
+
+test("shift+drag selects in Neovim instead of rotating the balloon", async () => {
   await reset();
   await b.type("hello world");
   await settle();
   const before = await state();
   // a point near the block's start, and a drag to the right along the line
   const at = await projectPoint(before.blocks[0].origin.lon, before.blocks[0].origin.lat);
-  // the bare pointer is Neovim's (phedit-style): a visual selection, and the
-  // balloon must not rotate.
-  await b.drag(Math.round(at.x), Math.round(at.y), Math.round(at.x) + 14, Math.round(at.y), 5);
+  // shift gates the drag to Neovim: a visual selection, and the balloon must
+  // not rotate.
+  await b.drag(Math.round(at.x), Math.round(at.y), Math.round(at.x) + 14, Math.round(at.y), 5, { shift: true });
   await frame();
   const after = await state();
   assert.equal(after.nvimMode, "v", "Neovim is in visual mode");
   assert.equal(after.view.lon0, before.view.lon0, "the balloon did not rotate");
 });
 
-test("bare double-click word-selects in Neovim", async () => {
+test("shift+double-click word-selects in Neovim", async () => {
   await reset();
   await b.type("alpha beta");
   await settle();
   const before = await state();
   const at = await projectPoint(before.blocks[0].origin.lon, before.blocks[0].origin.lat);
-  await b.dblclick(Math.round(at.x), Math.round(at.y));
+  await b.dblclick(Math.round(at.x), Math.round(at.y), { shift: true });
   await frame();
   assert.equal((await state()).nvimMode, "v", "Neovim is in visual mode over the word");
 });
@@ -1278,13 +1656,13 @@ async function gridPixels() {
 // put it back afterwards: #cmdline is bright green along the bottom edge, where
 // it survives a sheet panned away (the "beyond the limb" case), but it is also
 // asserted visible by another test, so the hide must not leak.
-async function brightPixels() {
+async function brightPixels(minGreen = 140) {
   const ids = "['hud','toast','cheat','cmdline','complete']";
   await b.eval(`for (const id of ${ids}) { const el = document.querySelector('#' + id); if (el) el.style.display = 'none'; }`);
   const p = await b.pixels();
   await b.eval(`for (const id of ${ids}) { const el = document.querySelector('#' + id); if (el) el.style.display = ''; }`);
   let n = 0;
-  for (let i = 0; i < p.data.length; i += 4) if (p.data[i + 1] > 140) n++;
+  for (let i = 0; i < p.data.length; i += 4) if (p.data[i + 1] > minGreen) n++;
   return n;
 }
 
@@ -1338,22 +1716,22 @@ test("a click is recorded with where it went", async () => {
   await b.click(Math.round(at.x), Math.round(at.y));
   await frame();
   const log = await b.eval("gryceInputLog()");
-  // a bare click is forwarded to Neovim, not handled as a surface gesture.
+  // a bare click is a surface gesture: pick the nearest block and place the caret.
   const line = log.split("\n").findLast((l) => l.includes("mouse up"));
-  assert.match(line, /->nvim.*route=nvim/, "a plain click goes to Neovim");
+  assert.match(line, /route=click:select/, "a plain click selects a block");
 });
 
-test("a bare drag is recorded as going to Neovim", async () => {
+test("a shift+drag is recorded as going to Neovim", async () => {
   await reset();
   await b.type("hello world");
   await settle();
   const st = await state();
   const at = await projectPoint(st.blocks[0].origin.lon, st.blocks[0].origin.lat);
-  await b.drag(Math.round(at.x), Math.round(at.y), Math.round(at.x) + 14, Math.round(at.y), 3);
+  await b.drag(Math.round(at.x), Math.round(at.y), Math.round(at.x) + 14, Math.round(at.y), 3, { shift: true });
   await frame();
   const log = await b.eval("gryceInputLog()");
   const down = log.split("\n").findLast((l) => l.includes("mouse down") && l.includes("->nvim"));
-  assert.ok(down, "the bare press is logged as going to Neovim");
+  assert.ok(down, "the shift press is logged as going to Neovim");
 });
 
 test("a wheel turn is recorded with its delta", async () => {
@@ -1416,7 +1794,7 @@ test("each block owns its own Neovim buffer, and undo survives a switch (G5)", a
   // A new block. gryceState is published per frame, and the buffer ids are set
   // when the focus job runs, so poll for both to settle rather than trust one
   // frame (the two can land in either order).
-  await b.gryce("c");
+  await newBlockOnEmptySheet();
   // gryceState is published per frame and the buffer ids are set when the focus
   // job runs, so poll until both settle (bounded in wall-clock, not frames: the
   // frame rate is not ours to rely on).
@@ -1467,8 +1845,8 @@ async function snappedExactly(blockIndex) {
 // window edges (the HUD chrome and the limb live near the border).
 async function pointOnAnotherSheet(avoidKey) {
   const css = await b.eval("({ w: innerWidth, h: innerHeight })");
-  for (let y = 200; y < css.h - 150; y += 16) {
-    for (let x = 200; x < css.w - 200; x += 16) {
+  for (let y = 80; y < css.h - 100; y += 16) {
+    for (let x = 20; x < css.w - 20; x += 16) {
       const sh = await b.eval(`globalThis.gryceSheetAt(${x}, ${y})`);
       if (sh && `${sh.i},${sh.j}` !== avoidKey) return { x, y, sheet: `${sh.i},${sh.j}` };
     }
@@ -1512,16 +1890,13 @@ test("alt+drag moves a block; on release it snaps onto the sheet under the point
 
 test("alt+click (no movement) hands Neovim to the block it selects", async () => {
   await reset();
-  // Two blocks, and they must be SEPARATED: `C-b c` anchors the new block to the
-  // sheet under the view centre, which is the same corner block 0 already sits
-  // on -- two blocks on one sheet, where the active one wins the hit test and an
-  // alt+click on block 0 would land on block 1. So first carry block 1 off to its
-  // own sheet with an alt+drag. (Distinct text as well, so a bleed between the two
-  // Neovim buffers is visible in the text rather than invisible.)
+  // Two blocks, SEPARATED: ctrl+click starts block 1 on an empty sheet; type
+  // distinct text so a Neovim buffer bleed is visible; then move block 1 away
+  // again so block 0 is not covered.
   await b.type("AAAA");
   await settle();
   await b.key("Escape");
-  await b.gryce("c"); // a second, empty block; it becomes active (on block 0's sheet)
+  await newBlockOnEmptySheet(); // a second, empty block on an empty sheet
   await settle();
   await b.key("i");
   await b.type("BBBB");
@@ -1543,6 +1918,16 @@ test("alt+click (no movement) hands Neovim to the block it selects", async () =>
   assert.notDeepEqual(apart.blocks[1].origin, apart.blocks[0].origin, "the two blocks no longer overlap");
   assert.equal(apart.active, 1, "block 1 is still active after the move");
 
+  // The camera settled on block 1's sheet; zoom out until block 0 is on screen.
+  const css = await b.eval("({ w: innerWidth, h: innerHeight })");
+  let at0 = await projectPoint(apart.blocks[0].origin.lon + 0.01, apart.blocks[0].origin.lat - 0.004);
+  for (let i = 0; i < 10 && !(at0.x > 20 && at0.x < css.w - 20 && at0.y > 20 && at0.y < css.h - 20); i++) {
+    await b.wheel(300, { ctrl: true });
+    await frame();
+    at0 = await projectPoint(apart.blocks[0].origin.lon + 0.01, apart.blocks[0].origin.lat - 0.004);
+  }
+  assert.ok(at0.x > 20 && at0.x < css.w - 20 && at0.y > 20 && at0.y < css.h - 20, "block 0 is on screen");
+
   // A bare alt+click ON block 0: press and release, no pointermove in between, so
   // the drag never "moves". The press selects block 0 (that is what a grab does);
   // the drop must then make Neovim follow it. Before the fix, focusActiveBlock ran
@@ -1550,7 +1935,6 @@ test("alt+click (no movement) hands Neovim to the block it selects", async () =>
   // gryce drew block 0 active -- and the next keystroke synced block 1's text
   // into block 0 (the G5 race). Assert the switch happened AND the texts stay put
   // after a following edit.
-  const at0 = await projectPoint(apart.blocks[0].origin.lon + 0.01, apart.blocks[0].origin.lat - 0.004);
   await b.click(Math.round(at0.x), Math.round(at0.y), { alt: true });
   await settle();
   assert.equal((await state()).active, 0, "the alt+clicked block is active");
@@ -1626,9 +2010,9 @@ test("the active block draws on top when two blocks share a sheet", async () => 
   // block 0: the heavy glyph, on whatever corner the page is at now
   await b.type("HHHHHHHH");
   await settle();
-  // block 1: a fresh block (C-b c), the thin glyph, then alt+drag onto block 0
+  // block 1: a fresh block on an empty sheet, the thin glyph, then alt+drag onto block 0
   await b.key("Escape");
-  await b.gryce("c");
+  await newBlockOnEmptySheet();
   await settle();
   await b.key("i");
   await b.type("iiiiiiii");

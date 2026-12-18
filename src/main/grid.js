@@ -64,44 +64,38 @@
 // so a wide grid a line does not reach costs nothing.
 const EMPTY_ROW = () => new Map();
 
-// How wide/tall to make a grid so it holds a whole buffer without scrolling.
-// gryce sizes the grid to the buffer (docs/grid-mode.md §3): every cell painted,
-// no wrap, no window scroll, so grid (row,col) is buffer (line-1,col).
+// How wide/tall to make a grid so it holds a whole (wrapped) buffer without
+// scrolling. The grid width is fixed to the sheet width (100 columns); Neovim
+// wraps long lines inside it like a normal window. The height is the wrapped
+// screen-row count, at least one page tall so Neovim paints ~ filler rows.
 //
 // Two things are not obvious and are pinned by tests:
 //
-//  1. The grid height is the buffer's LINE COUNT, with no extra row. In MULTIGRID
-//     -- which gryce uses (see the header) -- messages and the command line get
-//     their own grid (`msg_set_pos` targets grid 3, not the window's), so the
-//     window grid is pure data: a 2-line buffer in a 2-row grid shows exactly two
-//     rows. Give it a third row and Neovim paints a "~" filler below the buffer.
-//     (This was "lineCount + 1" in the first cut, from a SINGLE-grid measurement
-//     where the last row really was the message line -- multigrid changed it.)
-//  2. There is a MINIMUM width (12 cols on this Neovim): nvim_ui_try_resize
-//     rounds a request up, so a narrow grid is wider than asked. Harmless, but
-//     it means we never get a one-cell grid.
-export const MAX_COLS = 2000;
-export const MAX_ROWS = 500;
-export const MIN_COLS = 12;
+//  1. In MULTIGRID (which gryce uses) messages and the command line get their
+//     own grid (`msg_set_pos` targets grid 3, not the window's), so the window
+//     grid is pure data. gridsession sizes it to at least a page (sheetLines)
+//     so Neovim paints "~" filler rows below a short buffer, like a real
+//     window; the filler is shown on the sheet too.
+//  2. The grid width is the sheet width (100). Neovim wraps lines inside it
+//     (wrap=true), so text never extends a sheet to the right; with 'number'
+//     on, the gutter comes out of that same 100 columns, leaving margin for an
+//     80-column file.
+import { FIELD_COLUMNS } from "../renderer/text.js";
 
-export function fitGrid(lines, { maxCols = MAX_COLS, maxRows = MAX_ROWS } = {}) {
-  let widest = 0;
-  for (const line of lines) {
-    // count display cells, not code units: a tab is at least one cell and we do
-    // not expand it (gryce is a no-wrap surface; Neovim draws the tab itself).
-    const n = Array.from(String(line)).length;
-    if (n > widest) widest = n;
-  }
-  // One column PAST the widest line. In insert mode the cursor sits at the end
-  // of the line -- its column equals the line's length -- so it is one cell
-  // right of the last character. A grid exactly as wide as the line leaves that
-  // cursor outside it, and with 'nowrap' Neovim scrolls the WINDOW sideways
-  // (`leftcol` 1) to keep the cursor on screen; row 0 is then painted from the
-  // line's SECOND character, so the left end walks off the sheet as you type
-  // (docs/grid-mode.md §3). The extra column is blank (it paints no cells), so
-  // it costs nothing and keeps `leftcol` at 0.
-  const cols = Math.max(MIN_COLS, Math.min(widest + 1, maxCols));
-  const rows = Math.max(1, Math.min(lines.length, maxRows));
+export const MAX_ROWS = 500;
+
+// How many screen rows the buffer needs at `textCols` columns (Neovim wrap).
+export function wrappedRows(lines, textCols = FIELD_COLUMNS) {
+  const w = Math.max(1, textCols);
+  let n = 0;
+  for (const line of lines) n += Math.max(1, Math.ceil(Array.from(String(line)).length / w));
+  return n;
+}
+
+export function fitGrid(lines, { cols = FIELD_COLUMNS, textCols = cols, minRows = 1, maxRows = MAX_ROWS } = {}) {
+  const wrapped = wrappedRows(lines, textCols);
+  // minRows gives Neovim a page-tall window so it paints filler rows ("~").
+  const rows = Math.max(1, Math.min(Math.max(wrapped, minRows), maxRows));
   return { cols, rows };
 }
 
