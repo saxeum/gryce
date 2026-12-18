@@ -382,6 +382,16 @@ export async function run(canvas, ui = {}) {
   let nvimBuftype = "";
   const metricsFor = (b) => buffers.metricsOf(b, atlas.lineRatio);
   const m = () => metricsFor(bk()); // the active block's metrics
+  // Reserve the bottom chrome (the HUD status line) when keeping the caret in
+  // view: the last sheet/line should sit above the HUD, not underneath it.
+  let bottomInsetPx = 0;
+  function measureBottomInset() {
+    const el = document.querySelector("#hud");
+    const r = el ? el.getBoundingClientRect() : null;
+    bottomInsetPx = r && r.height > 0
+      ? Math.max(0, Math.round((innerHeight - r.top + 6) * dpr))
+      : 0;
+  }
   // Wrapped layout for the ACTIVE block: Neovim wraps at textCols and shifts
   // text right by the number gutter. Inactive blocks use the plain sheet width.
   const textOpts = () => ({ cols: gridLayout.textCols || text.FIELD_COLUMNS, offset: gridLayout.gutter || 0 });
@@ -1274,7 +1284,7 @@ export async function run(canvas, ui = {}) {
     const a = activeFieldAim(b, m());
     const { w, h } = size();
     const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
-    const margin = { bottomMargin: m().lineH * rPx };
+    const margin = { bottomMargin: m().lineH * rPx + bottomInsetPx };
     if (force) {
       cam.manual = false;
       cam.pageFramed = false;
@@ -1399,6 +1409,7 @@ export async function run(canvas, ui = {}) {
         ` · ${formatAngle(cam.lat0, "lat")} ${formatAngle(cam.lon0, "lon")}` +
         ` · cam ${cam.camZoom.toFixed(2)}x · font ${((text.FONT * 180) / Math.PI).toFixed(2)}°/glyph · curv ${cam.curv.toFixed(2)} · ${cam.grid ? "grid" : "no grid"} ${cam.sheets ? "sheets" : "no sheets"}`;
     }
+    measureBottomInset(); // the HUD's height is known once its text is set
   }
 
   // The command line's file argument, if it is a file command we can complete.
@@ -1722,7 +1733,7 @@ export async function run(canvas, ui = {}) {
     requestAnimationFrame(render);
   }
 
-  addEventListener("resize", () => (dirty = true));
+  addEventListener("resize", () => { measureBottomInset(); dirty = true; });
   // Flush the input log when the page goes away, so the last keystrokes of a
   // session reach the file instead of dying in the pending buffer.
   addEventListener("pagehide", () => { if (logFlushTimer) { clearTimeout(logFlushTimer); flushInputLog(); } });
@@ -1778,6 +1789,7 @@ export async function run(canvas, ui = {}) {
     hud();
   };
 
+  measureBottomInset();
   // The default view frames the home sheet at ~80% of the viewport width with
   // its top edge at the top, same as a newly created or double-clicked sheet.
   frameSheetTop(0, 0, bk());

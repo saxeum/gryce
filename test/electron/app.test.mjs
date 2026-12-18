@@ -158,6 +158,20 @@ async function newBlockOnEmptySheet() {
   return pt;
 }
 
+// Open a file from GRYCE_ROOT through Neovim's own ":" line, polling until its
+// text has landed (the read is async; a fixed sleep flakes).
+async function openFile(name, marker) {
+  await b.key("Escape");
+  await b.key(":");
+  await b.type(`e ${name}`);
+  await b.key("Enter");
+  for (let i = 0; i < 60; i++) {
+    if ((await state()).blocks[0].text.includes(marker)) return;
+    await b.eval("new Promise(r => setTimeout(r, 50))");
+  }
+  throw new Error(`${name} did not load`);
+}
+
 test("the app boots and publishes state", async () => {
   const s = await state();
   assert.ok(s, "gryceState exists");
@@ -573,11 +587,7 @@ test("rapid key repeats coalesce instead of building a backlog", async () => {
   assert.ok(SANDBOX, "the runner provided a sandbox dir");
   const fs = await import("node:fs");
   fs.writeFileSync(`${SANDBOX}/repeat.txt`, Array.from({ length: 60 }, () => "abcdefgh").join("\n"));
-  await b.key("Escape");
-  await b.key(":");
-  await b.type("e repeat.txt");
-  await b.key("Enter");
-  await b.eval("new Promise(r => setTimeout(r, 300))");
+  await openFile("repeat.txt", "abcdefgh");
   // Fire 20 j keydowns back to back, the way key repeat does, without waiting
   // for each round-trip (which would be the b.key helper's pacing).
   await b.eval(`(() => {
@@ -590,16 +600,28 @@ test("rapid key repeats coalesce instead of building a backlog", async () => {
   assert.equal(s.caret, 180, `20 j presses moved exactly 20 lines (caret ${s.caret})`);
 });
 
+test("scrolling to the bottom of the buffer keeps the last sheet above the HUD", async () => {
+  await reset();
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const fs = await import("node:fs");
+  // 85 lines fills exactly one 90x85 sheet, so its bottom border is at line 85
+  fs.writeFileSync(`${SANDBOX}/fullpage.txt`, Array.from({ length: SHEET_LINES }, (_, i) => `line ${i + 1}`).join("\n"));
+  await openFile("fullpage.txt", "line 85");
+  await b.key("G"); // last line of the buffer
+  await frame();
+  const s = await state();
+  const bottomLat = s.blocks[0].origin.lat - SHEET_LINES * s.metrics.lineH;
+  const bottomY = await b.eval(`globalThis.gryceScreenPoint(${s.blocks[0].origin.lon}, ${bottomLat}).y`);
+  const hudTop = await b.eval("document.querySelector('#hud').getBoundingClientRect().top");
+  assert.ok(bottomY <= hudTop + 1, `sheet bottom (${bottomY.toFixed(1)}) sits above the HUD (${hudTop.toFixed(1)})`);
+});
+
 test("j/k keeps the caret in view after a manual canvas scroll", async () => {
   await reset();
   assert.ok(SANDBOX, "the runner provided a sandbox dir");
   const fs = await import("node:fs");
   fs.writeFileSync(`${SANDBOX}/scroll-lines.txt`, Array.from({ length: 160 }, (_, i) => `line ${i} of the big file`).join("\n"));
-  await b.key("Escape");
-  await b.key(":");
-  await b.type("e scroll-lines.txt");
-  await b.key("Enter");
-  await b.eval("new Promise(r => setTimeout(r, 300))");
+  await openFile("scroll-lines.txt", "line 0");
   // scroll the canvas by hand: the camera is manual now, caret still inside
   await b.wheel(+300);
   await frame();
@@ -730,11 +752,7 @@ test("ctrl+click on a lower extension sheet focuses the block and carets where t
   const fs = await import("node:fs");
   // 120 short lines: the block runs past one 85-line page into sheet (0,1)
   fs.writeFileSync(`${SANDBOX}/long.txt`, Array.from({ length: 120 }, (_, i) => `line ${i}`).join("\n"));
-  await b.key("Escape");
-  await b.key(":");
-  await b.type("e long.txt");
-  await b.key("Enter");
-  await b.eval("new Promise(r => setTimeout(r, 300))");
+  await openFile("long.txt", "line 0");
   await settle();
   const before = await state();
   assert.ok(before.sheet.occupied.includes("0,1"), "text reached the sheet below (0,1)");
