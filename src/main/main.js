@@ -19,6 +19,7 @@
  *      one local directory.
  */
 import { app, BrowserWindow, ipcMain, protocol, net, Menu } from "electron";
+import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { safePath } from "./servePath.js";
@@ -34,8 +35,14 @@ import { createRestartPolicy } from "./restart.js";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RENDERER = resolve(HERE, "../renderer");
 // The ":" file commands resolve inside this directory. Default: the working
-// directory the app was launched from.
-const FILE_ROOT = resolve(process.env.GRYCE_ROOT || process.cwd());
+// directory the app was launched from. Resolved through realpath because Neovim
+// reports buffer names as REAL paths: on macOS /tmp is a symlink to /private/tmp,
+// so a root of /tmp never prefix-matches a buffer named /private/tmp/x.c and
+// toBlockPath would hand the document an absolute path instead of a block name.
+function realOrSelf(p) {
+  try { return realpathSync(p); } catch { return p; } // a root that does not exist yet
+}
+const FILE_ROOT = realOrSelf(resolve(process.env.GRYCE_ROOT || process.cwd()));
 
 // A private scheme the page loads from. "standard" so relative URLs and fetch
 // behave normally; "secure" so it is treated like https, not file://.
