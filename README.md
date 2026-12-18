@@ -137,7 +137,7 @@ text is the same apparent size it would be at any other ratio, not tiny. A
 ctrl+click block starts at the same standard scale, so a fresh block and a fresh
 session look alike.
 
-That unit is the block's *field* -- an assumed 80 columns (`FIELD_COLUMNS`) --
+That unit is the block's *field* -- 85 columns (`FIELD_COLUMNS`) --
 and it is what the comfort zoom holds: `comfortZoom(ratio)` is the zoom at which
 one field spans the short side of the frame, `1/(FIELD_COLUMNS*ratio*
 BASE_FRACTION)`, clamped to the camera range. The `min(w,h)` in the balloon
@@ -155,7 +155,7 @@ above it, still drawing a few px per glyph at max zoom.
 
 There is no word wrapping by design: a line runs on in longitude. The camera is
 pinned to the block rather than to the caret: it settles on the middle of the
-block's field -- an assumed 80 columns, so column 40 -- and holds there as you
+block's field -- 85 columns, so column 42.5 -- and holds there as you
 type, so the text does not drag sideways under a pinned caret. Latitude still
 follows the line you are on, so a tall block scrolls. Any manual rotation
 (drag, `ctrl+arrows`, bare wheel) releases the follow, so the camera never

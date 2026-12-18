@@ -333,6 +333,7 @@ export async function run(canvas, ui = {}) {
   // --- state ---------------------------------------------------------------
   let bufs = buffers.createBuffers(); // one text block to start (replaced on load)
   const cam = view.createView();
+  let framedTopLat = 0; // top latitude of the page-framed sheet (for zoom keep-top)
   let dirty = true;
   const bk = () => buffers.activeBlock(bufs); // the block being edited
   // Neovim's OWN command line ("/" or ":" typed in normal mode), streamed back
@@ -753,7 +754,7 @@ export async function run(canvas, ui = {}) {
     }
   }
 
-  async function applyNvimState(st) {
+  async function applyNvimState(st, { forceGrid = false } = {}) {
     const b = focusedBlock();
     const prevText = b.text;
     const prevMode = nvimMode;
@@ -815,7 +816,7 @@ export async function run(canvas, ui = {}) {
     const pureMotion = (nvimMode === "n" || nvimMode === "i")
       && !textChanged && !modeChanged && !bufChanged && !cmdlineChanged
       && nvimBuftype === "" && prevBuftype === "";
-    const needGrid = !grid || !pureMotion;
+    const needGrid = forceGrid || !grid || !pureMotion;
     if (!st.blocking && needGrid) await fetchGrid(b.text);
   }
 
@@ -840,10 +841,10 @@ export async function run(canvas, ui = {}) {
         b.nvBuf = made.bufferId;
       }
       const r = await useBlockBuffer(b); // switch, and record whose reads these are
-      if (r && r.ok) await applyNvimState(r);
+      if (r && r.ok) await applyNvimState(r, { forceGrid: true });
       await nv.caret(line, col);
       const r2 = await nv.sync();
-      if (r2 && r2.ok) await applyNvimState(r2);
+      if (r2 && r2.ok) await applyNvimState(r2, { forceGrid: true });
       // Publish now: the switch set b.nvBuf and moved the caret, which the test
       // seam (and the HUD) should see without waiting for the next frame or key.
       publish();
@@ -903,6 +904,14 @@ export async function run(canvas, ui = {}) {
       if (ctrl || e.altKey) {
         journal(inputlog.wheelEvent(e, { route: "zoom" }));
         view.zoomCamera(cam, e.deltaY, view.zoomDamp(cam.camZoom));
+        if (cam.pageFramed) {
+          // Keep the page's top edge pinned to the top while zooming.
+          const { w, h } = size();
+          const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
+          cam.lat0 = view.topSnapLat(framedTopLat, h, rPx);
+          cam.aimLat = cam.lat0;
+          cam.following = false;
+        }
       } else {
         journal(inputlog.wheelEvent(e, { route: "turn" }));
         view.releaseAim(view.turnBalloon(cam, e.deltaY));
@@ -1233,7 +1242,7 @@ export async function run(canvas, ui = {}) {
     flashTimer = setTimeout(() => delete toastEl.dataset.show, 1200);
   }
 
-  // Settle the view on the block's field: the middle of the assumed 80-column
+  // Settle the view on the block's field: the middle of the assumed 85-column
   // buffer (column 40) in longitude, the insertion point's line in latitude
   // (text.fieldAim). Called after every edit, caret move and block change. The
   // longitude is a fixed offset from the block's origin, so typing does not
@@ -1287,6 +1296,7 @@ export async function run(canvas, ui = {}) {
     const corners = sheet.sheetCorners(i, j, mm);
     const topLon = (corners[0][0] + corners[1][0]) / 2;
     const topLat = corners[0][1];
+    framedTopLat = topLat;
     const { w, h } = size();
     const zoom = view.pageZoom(w, h, cam.curv);
     cam.camZoom = zoom;
@@ -1752,11 +1762,14 @@ export async function run(canvas, ui = {}) {
     // non-lattice origin, which would make later sheet/click tests depend on
     // order. Restore every block to the default sheet corner with the camera.
     for (const b of bufs.blocks) b.origin = { lon: text.ORIGIN.lon, lat: text.ORIGIN.lat };
-    settleView(true);
+    frameSheetTop(0, 0, bk());
     dirty = true;
     hud();
   };
 
+  // The default view frames the home sheet at ~80% of the viewport width with
+  // its top edge at the top, same as a newly created or double-clicked sheet.
+  frameSheetTop(0, 0, bk());
   if (!globalThis.__GREEN_NO_LOOP__) requestAnimationFrame(render);
   else render(); // one frame, for deterministic tests
   hud();

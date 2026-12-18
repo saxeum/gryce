@@ -27,7 +27,7 @@ export const PAGE_ASPECT = 297 / 210;
 export const DEFAULT_LINE_RATIO = 1.5;
 
 // How many lines tall a W-column page is, at a given cell aspect. At the default
-// 80 columns and 1.5 line ratio that is round(80 * 1.4142 / 1.5) = 75 lines.
+// 85 columns and 1.5 line ratio that is round(85 * 1.4142 / 1.5) = 80 lines.
 export function sheetLines(lineRatio = DEFAULT_LINE_RATIO, cols = FIELD_COLUMNS) {
   return Math.max(1, Math.round((PAGE_ASPECT * cols) / lineRatio));
 }
@@ -47,9 +47,14 @@ export function sheetOrigin(i, j, m = metrics(), origin = ORIGIN, lineRatio = DE
 // Which sheet a point (u, v) falls in: floor division on the lattice pitch.
 export function sheetIndex(lon, lat, m = metrics(), origin = ORIGIN, lineRatio = DEFAULT_LINE_RATIO) {
   const { lines } = sheetShape(lineRatio);
+  // A point exactly on a lattice corner must belong to the sheet it anchors
+  // (floor), not the previous one from a 1e-16 float remainder -- e.g. a block
+  // snapped to sheet -1 has longitude origin - 1*width, which divides to
+  // -1.0000000000000002. The epsilon is far below any real coordinate.
+  const EPS = 1e-12;
   return {
-    i: Math.floor((lon - origin.lon) / (FIELD_COLUMNS * m.advance)),
-    j: Math.floor((origin.lat - lat) / (lines * m.lineH)),
+    i: Math.floor((lon - origin.lon) / (FIELD_COLUMNS * m.advance) + EPS),
+    j: Math.floor((origin.lat - lat) / (lines * m.lineH) + EPS),
   };
 }
 
@@ -93,11 +98,12 @@ export function sheetsInView(lon0, lat0, halfLon, halfLat, m = metrics(), origin
 export function occupied(blocks, m = metrics(), origin = ORIGIN, lineRatio = DEFAULT_LINE_RATIO) {
   const { cols, lines } = sheetShape(lineRatio);
   const set = new Set();
+  const EPS = 1e-12;
   for (const b of blocks) {
     // Every block owns its home sheet from creation, even while empty, so a
     // sheet created by ctrl+click / C-b c draws its paper immediately.
-    const hi = Math.floor((b.origin.lon - origin.lon) / (cols * m.advance));
-    const hj = Math.floor((origin.lat - b.origin.lat) / (lines * m.lineH));
+    const hi = Math.floor((b.origin.lon - origin.lon) / (cols * m.advance) + EPS);
+    const hj = Math.floor((origin.lat - b.origin.lat) / (lines * m.lineH) + EPS);
     set.add(`${hi},${hj}`);
     if (!b.text) continue;
     for (const g of glyphRuns(b)) {
@@ -105,8 +111,8 @@ export function occupied(blocks, m = metrics(), origin = ORIGIN, lineRatio = DEF
       // hence which sheet
       const u = b.origin.lon + g.col * m.advance;
       const v = b.origin.lat - g.line * m.lineH;
-      const i = Math.floor((u - origin.lon) / (cols * m.advance));
-      const j = Math.floor((origin.lat - v) / (lines * m.lineH));
+      const i = Math.floor((u - origin.lon) / (cols * m.advance) + EPS);
+      const j = Math.floor((origin.lat - v) / (lines * m.lineH) + EPS);
       set.add(`${i},${j}`);
       // a glyph sitting exactly on a sheet boundary also fills the cell to its
       // right in the eye of the reader, but the lattice pitch is exact, so one

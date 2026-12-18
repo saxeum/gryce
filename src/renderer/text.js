@@ -37,7 +37,7 @@ export const ORIGIN = { lon: -0.85, lat: 0.35 };
 // (column W/2) rather than on the insertion point, so typing fills the sheet
 // from a still frame instead of dragging the text sideways under a pinned caret.
 // With word wrap off, a line longer than W runs on to the sheet to the right.
-export const FIELD_COLUMNS = 80;
+export const FIELD_COLUMNS = 85;
 
 // Where the camera settles for a block: the middle of that field in longitude,
 // the insertion point's line in latitude. Longitude is a fixed offset from the

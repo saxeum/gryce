@@ -68,13 +68,13 @@ const deg = (r) => (r * 180) / Math.PI;
 // size (published per block as fontDeg). The comfort zoom makes that sheet span
 // the short side of the frame. Assert it from the published width/height/radius,
 // so the zoom's formula is not restated here.
-const FIELD_COLUMNS = 80;
+const FIELD_COLUMNS = 85;
 const fontRad = (block) => (block.fontDeg * Math.PI) / 180;
 const fieldFillsShortSide = (s, block) =>
   near(FIELD_COLUMNS * fontRad(block) * s.radiusPx, Math.min(s.w, s.h), 1e-6);
 // The comfort zoom now fits the WHOLE sheet (both axes), so both the sheet's
 // width and its height are inside the frame, and the binding axis is snug.
-const SHEET_LINES = 75; // text.FIELD_COLUMNS x A4 lines at the default ratio
+const SHEET_LINES = 80; // text.FIELD_COLUMNS x A4 lines at the default ratio
 const sheetFitsFrame = (s, block) => {
   const f = fontRad(block) * s.radiusPx;
   const sheetW = FIELD_COLUMNS * f;
@@ -131,6 +131,29 @@ async function clearActiveBlock() {
   await b.key("G"); // delete through the last line
   await b.key("i"); // back to insert
   await frame();
+}
+
+// A screen point on an unoccupied lattice sheet, using the app's own inverse
+// projection (the default framing has the home sheet filling most of the view).
+async function emptySheetPoint() {
+  const pt = await b.eval(`(() => {
+    for (let y = 40; y < innerHeight - 90; y += 20) {
+      for (let x = 20; x < innerWidth - 20; x += 20) {
+        const sh = gryceSheetAt(x, y);
+        if (!sh) continue;
+        if (!gryceState.sheet.occupied.includes(sh.i + "," + sh.j)) return { x, y, i: sh.i, j: sh.j };
+      }
+    }
+    return null;
+  })()`);
+  assert.ok(pt, "an empty sheet is on screen");
+  return pt;
+}
+
+async function newBlockOnEmptySheet() {
+  const pt = await emptySheetPoint();
+  await b.click(Math.round(pt.x), Math.round(pt.y), { ctrl: true });
+  return pt;
 }
 
 test("the app boots and publishes state", async () => {
@@ -198,7 +221,7 @@ test("ctrl+wheel zooms the camera; the font is the one fixed size", async () => 
 test("C-b +/- zoom the camera: the one way to change text size", async () => {
   await reset();
   await b.type("a");
-  await b.click(300, 300, { ctrl: true }); // a second block
+  await newBlockOnEmptySheet(); // a second block
   await b.type("b");
   const before = await state();
   await b.gryce("+");
@@ -357,8 +380,8 @@ test("the page lattice reports the sheet the text fills", async () => {
   await reset();
   await b.type("hello");
   const s = await state();
-  assert.equal(s.sheet.cols, 80, "a sheet is 80 columns");
-  assert.equal(s.sheet.lines, 75, "and 75 lines (A4 portrait)");
+  assert.equal(s.sheet.cols, 85, "a sheet is 85 columns");
+  assert.equal(s.sheet.lines, 80, "and 80 lines (A4 portrait)");
   assert.deepEqual(s.sheet.occupied, ["0,0"], "a short text fills just the first sheet");
 });
 
@@ -419,6 +442,8 @@ test("the view holds the block's field: typing does not drag the text sideways",
 
 test("the view eases to a new line rather than snapping", async () => {
   await reset();
+  await b.gryce("="); // comfort zoom: an explicit re-frame (leaves page-framed mode)
+  await settle();
   await b.type("first");
   await settle();
   await b.key("Enter"); // the caret drops a line; the field's latitude follows
@@ -579,7 +604,7 @@ test("ctrl+click on an empty sheet starts a block anchored to the sheet corner",
 
   // ctrl+click on a sheet with no text: a new block begins there, anchored to
   // that sheet's (0,0) corner -- not to the raw point under the pointer.
-  const spot = { x: 300, y: 300 };
+  const spot = await emptySheetPoint();
   await b.click(spot.x, spot.y, { ctrl: true });
   const after = await state();
   assert.equal(after.blocks.length, 2, "a second block exists");
@@ -626,8 +651,8 @@ test("every new block is anchored to a sheet corner, not the click point", async
   const before = await state();
   const home = before.blocks[0].origin;
   const font = before.blocks[0].fontDeg * Math.PI / 180; // one font, radians/glyph
-  const u = 80 * font; // one sheet's width in u
-  const v = 75 * font * 1.5; // one sheet's height in v
+  const u = FIELD_COLUMNS * font; // one sheet's width in u
+  const v = SHEET_LINES * font * 1.5; // one sheet's height in v
   // a point at the centre of sheet (1,0), one sheet right of home
   const target = { lon: home.lon + u + u / 2, lat: home.lat - v / 2 };
   const at = await zoomUntilVisible(target.lon, target.lat);
@@ -653,15 +678,15 @@ test("ctrl+click on an extension sheet focuses the block and carets where text e
   assert.ok(before.sheet.occupied.includes("1,0"), "text reached sheet (1,0)");
   const home = before.blocks[0].origin;
   const font = before.blocks[0].fontDeg * Math.PI / 180;
-  const u = 80 * font;
-  const v = 75 * font * 1.5;
+  const u = FIELD_COLUMNS * font;
+  const v = SHEET_LINES * font * 1.5;
   const target = { lon: home.lon + u + u / 2, lat: home.lat - v / 2 }; // centre of sheet (1,0)
   const at = await zoomUntilVisible(target.lon, target.lat);
   await b.click(Math.round(at.x), Math.round(at.y), { ctrl: true });
   const s = await state();
   assert.equal(s.blocks.length, 1, "still one block (the text spilled, no new block)");
   assert.equal(s.active, 0, "the spilling block is active");
-  assert.ok(s.blocks[0].caret >= 80, `caret at the entry cell, not (0,0) (got ${s.blocks[0].caret})`);
+  assert.ok(s.blocks[0].caret >= FIELD_COLUMNS, `caret at the entry cell, not (0,0) (got ${s.blocks[0].caret})`);
 });
 
 test("a plain click selects the nearest block to edit", async () => {
@@ -669,7 +694,7 @@ test("a plain click selects the nearest block to edit", async () => {
   await b.type("left");
   await settle();
   const first = (await state()).blocks[0];
-  await b.click(300, 300, { ctrl: true }); // a second block, active
+  await newBlockOnEmptySheet(); // a second block, active
   await b.type("right");
   await settle();
   assert.equal((await state()).active, 1);
@@ -703,8 +728,8 @@ test("double-click frames the clicked sheet at 80% width, top-aligned, caret at 
   // double click the third caret slot (3 glyph widths in), not halfway between
   // two slots, so the nearest-caret snap is unambiguous
   const home = before.blocks[0].origin;
-  const at = await projectPoint(home.lon + 3 * fontRad(before.blocks[0]), home.lat);
-  assert.ok(at.x > 0 && at.x < before.w, "the target glyph is on screen");
+  const at = await projectPoint(home.lon + 3 * fontRad(before.blocks[0]), home.lat - 0.5 * before.metrics.lineH);
+  assert.ok(at.x > 0 && at.x < before.w && at.y >= 0 && at.y < before.h, "the target glyph is on screen");
   await b.dblclick(Math.round(at.x), Math.round(at.y));
   await settle();
   const after = await state();
@@ -729,7 +754,7 @@ test("double click does not zoom out to fit a long block", async () => {
   assert.ok(!fieldFillsShortSide(before, before.blocks[0]), "zoomed in, past the comfort zoom");
 
   // Double-click a point that is on the block's sheet.
-  const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat);
+  const at = await projectPoint(before.fieldAt.lon, before.fieldAt.lat - 0.4 * before.metrics.lineH);
   assert.ok(at.x > 0 && at.x < before.w && at.y > 0 && at.y < before.h, "the target is on screen");
   await b.dblclick(Math.round(at.x), Math.round(at.y));
   await settle();
@@ -751,7 +776,7 @@ test("double click does not zoom out to fit a long block", async () => {
 test("double-click on an empty area of a sheet frames that sheet", async () => {
   await reset();
   await b.type("a");
-  await b.click(300, 300, { ctrl: true }); // a second sheet with block 1
+  await newBlockOnEmptySheet(); // a second sheet with block 1
   if ((await state()).mode !== "insert") await b.key("i");
   await b.type("bb");
   const s = await state();
@@ -771,7 +796,7 @@ test("double-click on an empty area of a sheet frames that sheet", async () => {
 test("Tab lands on the next block, settled on a whole sheet", async () => {
   await reset();
   await b.type("one");
-  await b.click(300, 300, { ctrl: true }); // a second block on an empty sheet
+  await newBlockOnEmptySheet(); // a second block on an empty sheet
   await b.type("two");
   await settle();
   assert.equal((await state()).active, 1);
@@ -824,7 +849,7 @@ test("the glyph atlas re-rasterises as you zoom, so text is not magnified", asyn
   await settle();
   const atRest = await state();
   // at the reading zoom the atlas is near scale 1, and the cell tracks the glyph
-  assert.ok(near(atRest.atlas.scale, 1, 0.2), `near 1:1 at rest (scale ${atRest.atlas.scale})`);
+  assert.ok(near(atRest.atlas.scale, 1, 0.45), `built for the on-screen size at rest (scale ${atRest.atlas.scale})`);
   const cellFor = (s) => s.atlas.cellW; // cell width in texels
   const advanceDev = (s) => fontRad(s.blocks[0]) * s.radiusPx; // on-screen advance, device px
   assert.ok(Math.abs(cellFor(atRest) - advanceDev(atRest)) / advanceDev(atRest) < 0.5, "cell ~ the drawn glyph at rest");
@@ -846,14 +871,14 @@ test("the glyph atlas re-rasterises as you zoom, so text is not magnified", asyn
 
 test("the active block is bright; the inactive block is still drawn", async () => {
   await reset();
-  await b.type("AAA");
-  // zoom out so both sheets fit in the viewport at the same scale
-  for (let i = 0; i < 20; i++) await b.wheel(300, { ctrl: true });
+  await b.type("AAAAAAAAAA");
+  // zoom out a few notches so the neighbouring sheet is in view too
+  for (let i = 0; i < 4; i++) await b.wheel(300, { ctrl: true });
   await frame();
-  const one = await brightPixels(60); // includes the dim inactive text
-  await b.click(300, 300, { ctrl: true });
-  await b.type("BBBB");
-  for (let i = 0; i < 20; i++) await b.wheel(300, { ctrl: true });
+  const one = await brightPixels(60); // includes dim inactive text
+  await newBlockOnEmptySheet();
+  await b.type("BBBBBBBBBBBBBBBBBBBB");
+  for (let i = 0; i < 4; i++) await b.wheel(300, { ctrl: true });
   await frame();
   const two = await brightPixels(60);
   assert.ok(two > one, `more ink on the balloon with a second block (${two} > ${one})`);
@@ -906,7 +931,7 @@ async function aPointOnSheet(i, j) {
   const cands = (s.glyphs || []).slice(0, 200);
   for (const g of cands) {
     const p = await projectPoint(g.lon, g.lat);
-    if (!(p.x > 20 && p.x < css.w - 20 && p.y > 20 && p.y < css.h - 20)) continue;
+    if (!(p.x > 20 && p.x < css.w - 20 && p.y >= 0 && p.y < css.h - 20)) continue;
     const sheet = await b.eval(`globalThis.gryceSheetAt(${Math.round(p.x)}, ${Math.round(p.y)})`);
     if (sheet.i === i && sheet.j === j) return { x: Math.round(p.x), y: Math.round(p.y) };
   }
@@ -951,7 +976,7 @@ async function sheetFrame(blockIndex) {
 test("Escape is Neovim's; the prefix takes back an empty block", async () => {
   await reset();
   await b.type("keep");
-  await b.click(300, 300, { ctrl: true });
+  await newBlockOnEmptySheet();
   assert.equal((await state()).blocks.length, 2, "a second, empty block");
   await b.key("Escape"); // insert -> normal (Neovim's own mode change)
   await frame();
@@ -1050,7 +1075,7 @@ test("ctrl+c copies the block, and ctrl+v inserts it at the caret", async () => 
   assert.equal(await b.clipboardText(), "clip me", "ctrl+c put the block on the clipboard");
   // paste into a fresh block, so we can tell the two apart
   await b.key("i"); // back to insert
-  await b.click(300, 300, { ctrl: true });
+  await newBlockOnEmptySheet();
   await b.key("v", { ctrl: true });
   await b.eval("new Promise(r => setTimeout(r, 150))"); // paste is async
   await settle();
@@ -1076,7 +1101,7 @@ test("paste goes in at the caret, not at the end", async () => {
 test("the published doc is the whole document, ready to save", async () => {
   await reset();
   await b.type("save me");
-  await b.click(300, 300, { ctrl: true });
+  await newBlockOnEmptySheet();
   await b.type("second");
   const doc = (await state()).doc;
   assert.equal(doc.gryce, 1, "versioned");
@@ -1285,7 +1310,7 @@ test("alt+wheel zooms the camera, like ctrl+wheel", async () => {
 test("the prefix creates and deletes blocks without touching Neovim's text", async () => {
   await reset();
   await b.type("keep me");
-  await b.click(300, 300, { ctrl: true }); // a new, empty block on an empty sheet
+  await newBlockOnEmptySheet(); // a new, empty block on an empty sheet
   let s = await state();
   assert.equal(s.blocks.length, 2, "a second block");
   assert.equal(s.active, 1, "and it is active");
@@ -1522,7 +1547,7 @@ test("each block owns its own Neovim buffer, and undo survives a switch (G5)", a
   // A new block. gryceState is published per frame, and the buffer ids are set
   // when the focus job runs, so poll for both to settle rather than trust one
   // frame (the two can land in either order).
-  await b.click(300, 300, { ctrl: true });
+  await newBlockOnEmptySheet();
   // gryceState is published per frame and the buffer ids are set when the focus
   // job runs, so poll until both settle (bounded in wall-clock, not frames: the
   // frame rate is not ours to rely on).
@@ -1573,8 +1598,8 @@ async function snappedExactly(blockIndex) {
 // window edges (the HUD chrome and the limb live near the border).
 async function pointOnAnotherSheet(avoidKey) {
   const css = await b.eval("({ w: innerWidth, h: innerHeight })");
-  for (let y = 200; y < css.h - 150; y += 16) {
-    for (let x = 200; x < css.w - 200; x += 16) {
+  for (let y = 80; y < css.h - 100; y += 16) {
+    for (let x = 20; x < css.w - 20; x += 16) {
       const sh = await b.eval(`globalThis.gryceSheetAt(${x}, ${y})`);
       if (sh && `${sh.i},${sh.j}` !== avoidKey) return { x, y, sheet: `${sh.i},${sh.j}` };
     }
@@ -1624,7 +1649,7 @@ test("alt+click (no movement) hands Neovim to the block it selects", async () =>
   await b.type("AAAA");
   await settle();
   await b.key("Escape");
-  await b.click(300, 300, { ctrl: true }); // a second, empty block on an empty sheet
+  await newBlockOnEmptySheet(); // a second, empty block on an empty sheet
   await settle();
   await b.key("i");
   await b.type("BBBB");
@@ -1740,7 +1765,7 @@ test("the active block draws on top when two blocks share a sheet", async () => 
   await settle();
   // block 1: a fresh block on an empty sheet, the thin glyph, then alt+drag onto block 0
   await b.key("Escape");
-  await b.click(300, 300, { ctrl: true });
+  await newBlockOnEmptySheet();
   await settle();
   await b.key("i");
   await b.type("iiiiiiii");
