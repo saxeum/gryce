@@ -60,7 +60,6 @@ export const COMMANDS = {
   ArrowRight: "camRight",
   ArrowUp: "camUp",
   ArrowDown: "camDown",
-  ":": "commandLine",
   "?": "help",
   h: "help",
   // leave Terminal-JOB mode (gryce's terminal): the stock <C-\><C-n> is not
@@ -85,7 +84,6 @@ export const HELP_ROWS = [
   { key: ", / .", what: "sheet flatter / rounder" },
   { key: "[ / ]", what: "polar cap smaller / larger" },
   { key: "arrows", what: "nudge the camera (the pointer is the primary way)" },
-  { key: ":", what: "gryce command line (block list, etc.)" },
   { key: "? / h", what: "this helper" },
   { key: "C-b", what: "send a literal C-b to Neovim" },
   { key: "q", what: "quit" },

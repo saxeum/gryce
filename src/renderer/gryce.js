@@ -67,9 +67,7 @@ import * as sheet from "./sheet.js";
 import * as buffers from "./buffers.js";
 import * as serialize from "./serialize.js";
 import * as nvimkeys from "./nvimkeys.js";
-import * as excmd from "./excmd.js";
 import * as commands from "./commands.js";
-import * as files from "./files.js";
 import * as polarClip from "./polarClip.js";
 import * as inputlog from "./inputlog.js";
 import { textColour, backgroundColour } from "./gridcolour.js";
@@ -91,10 +89,6 @@ const COLOR_BG = [0.02, 0.03, 0.02, 1.0];
 
 export async function run(canvas, ui = {}) {
   const { picker, toastEl, cmdEl, completeEl, cheatEl } = ui;
-  // The preload exposes a sandboxed filesystem bridge; install it as the file
-  // backend, so ":e" / ":w" name real files. This is the one line where the app
-  // touches its host -- everything downstream sees only files.js's read/write.
-  if (globalThis.gryceFiles) files.useBackend(globalThis.gryceFiles);
   // The editing bridge: the renderer has no editor, so the main process owns an
   // embedded Neovim and this is how keys go out and state comes back. Absent in
   // a plain browser run, where editing keys have no engine to reach.
@@ -330,10 +324,6 @@ export async function run(canvas, ui = {}) {
   const cam = view.createView();
   let dirty = true;
   const bk = () => buffers.activeBlock(bufs); // the block being edited
-  // the ":" command line, held here while gryce still owns ":" itself. `open`
-  // is true while the line is up; `line` is the text being typed; `error` is the
-  // last complaint. (Milestone 4 hands ":" to Neovim; until then gryce runs it.)
-  const cmdline = { open: false, line: "", error: "" };
   // Neovim's OWN command line ("/" or ":" typed in normal mode), streamed back
   // in sync(). gryce draws it as chrome along the bottom, like vim's, so the
   // user sees the line Neovim is editing. `pos` is a 1-based caret column.
@@ -383,12 +373,6 @@ export async function run(canvas, ui = {}) {
   // The active buffer's Neovim type ("", "terminal", "nofile", ...). A terminal
   // buffer is not text to lay out as glyphs, so the renderer needs to know.
   let nvimBuftype = "";
-  // "dirty" means "there are unsaved changes worth losing". An empty block is
-  // not that: the app already treats an empty block as disposable (Escape takes
-  // it back), so there is nothing for ":e" or ":q" to protect. Only a block
-  // with text is worth refusing to clobber.
-  const dirtyWork = (b) => b.dirty && b.text.length > 0;
-
   const metricsFor = (b) => buffers.metricsOf(b, atlas.lineRatio);
   const m = () => metricsFor(bk()); // the active block's metrics
   const size = () => ({ w: Math.floor(innerWidth * dpr), h: Math.floor(innerHeight * dpr) });
@@ -480,7 +464,7 @@ export async function run(canvas, ui = {}) {
   // reads the resulting state back; it keeps only its own gestures (camera
   // chords, Tab, click, the ":" line for now) and one local notion -- "command
   // mode", while gryce's own ":" line is open.
-  const keys = { mode: "normal", pending: "" };
+  const keys = { pending: "" };
   // Whether the tmux-style prefix is armed (the next key is a gryce command).
   // See docs/keymap-proposal.md.
   let prefixArmed = false;
@@ -489,7 +473,7 @@ export async function run(canvas, ui = {}) {
   // actually been handled (the Neovim round-trip that follows is async).
   globalThis.gryceGen = 0;
   // Pull Neovim's mode string ("n", "i", "v", ...) into gryce's HUD vocabulary.
-  const gryceMode = (m) => (cmdline.open || nvimCmdline.open ? "command" : m && m.startsWith("i") ? "insert" : "normal");
+  const gryceMode = (m) => (nvimCmdline.open ? "command" : m && m.startsWith("i") ? "insert" : "normal");
 
   // the yanked text, laid out as a small cap around the north pole. ctrl+shift+p
   // toggles it; the scale steps with ctrl+shift+[ and ].
@@ -538,19 +522,6 @@ export async function run(canvas, ui = {}) {
       rec.route = "prefix-armed";
       prefixArmed = true;
       showCheat(); // the moment you arm the prefix, show the map
-      return;
-    }
-
-    // --- gryce's ":" command line (until milestone 4) ---
-    // With the line open, nearly every key edits it. Neovim is not involved.
-    if (cmdline.open) {
-      e.preventDefault();
-      if (e.key === "Escape") { rec.route = "cmdline:close"; closeCmdline(); return; }
-      if (e.key === "Enter") { rec.route = "cmdline:submit"; submitCmdline(); return; }
-      if (e.key === "Backspace") { rec.route = "cmdline:backspace"; cmdline.line = cmdline.line.slice(0, -1); return; }
-      if (e.key.length === 1 && !ctrl) { rec.route = "cmdline:type"; cmdline.line += e.key; }
-      else rec.route = "cmdline:ignore";
-      done(false);
       return;
     }
 
@@ -672,12 +643,6 @@ export async function run(canvas, ui = {}) {
         clip.shown = true;
         done(false);
         return;
-      case "commandLine":
-        cmdline.open = true;
-        cmdline.line = "";
-        cmdline.error = "";
-        done(false);
-        return;
       case "help":
         // C-b ? is the reference map: it stays up until dismissed (any key).
         showCheat();
@@ -786,7 +751,6 @@ export async function run(canvas, ui = {}) {
       b.nvBuf = st.bufferId;
     }
     if (typeof st.modified === "boolean") b.dirty = st.modified;
-    keys.mode = gryceMode(nvimMode);
     dirty = true;
     // Refresh the grid from the same buffer text, so the surface draws what
     // Neovim just showed. `fit` with the lines sizes the grid to them; the
@@ -854,177 +818,6 @@ export async function run(canvas, ui = {}) {
       if (r && r.ok) applyNvimState(r);
       done(false);
     });
-  }
-
-  // --- gryce's ":" command line (until milestone 4) -------------------------
-  // The line is gryce chrome for now: closing it returns to Normal, submitting
-  // parses with excmd and runs it. Milestone 4 hands ":" to Neovim (spike #4).
-  function closeCmdline() {
-    cmdline.open = false;
-    cmdline.line = "";
-    done(false);
-  }
-
-  function submitCmdline() {
-    const line = cmdline.line;
-    cmdline.open = false;
-    cmdline.line = "";
-    runCommandLine(line);
-  }
-
-  // parse and run one ":" line. Always leaves command mode, like vim/helix: a
-  // command that failed reports in the toast and drops you back to normal.
-  function runCommandLine(line) {
-    const parsed = excmd.parse(line);
-    cmdline.line = "";
-    if (parsed.error) {
-      cmdline.error = parsed.error;
-      flash(parsed.error);
-      done(false);
-      return;
-    }
-    runEx(parsed);
-  }
-
-  // carry out a parsed ":" command. Writes and reads are async (the file API is
-  // over fetch), so this does not settle the view; the callbacks do.
-  function runEx(c) {
-    const b = bk();
-    if (excmd.reads(c)) {
-      const path = c.path;
-      // refuse to throw away unsaved changes unless banged (:e! )
-      if (dirtyWork(b) && !c.force) {
-        cmdline.error = "unsaved changes (use :e! to discard)";
-        flash(cmdline.error);
-        done(false);
-        return;
-      }
-      files.read(path).then((r) => {
-        if (!r.ok) {
-          // surface the failure on the ":" line as well as the toast: the
-          // parse-failure and unsaved-changes paths both set cmdline.error, and
-          // a read that fails (missing file, refused path) should read the same.
-          cmdline.error = r.error;
-          flash(r.error);
-          done(false);
-          return;
-        }
-        openInto(b, path, r.text);
-      });
-      return;
-    }
-    if (excmd.writes(c)) {
-      const path = excmd.target(c, b.path);
-      if (!path) {
-        flash("w: no file name");
-        done(false);
-        return;
-      }
-      files.write(path, b.text).then((r) => {
-        if (!r.ok) {
-          flash(r.error);
-          done(false);
-          return;
-        }
-        b.path = path;
-        b.dirty = false;
-        cmdline.error = "";
-        flash(`wrote ${files.basename(path)}`);
-        if (c.name === "writeQuit") quitBuffer(c.force);
-        else done(false);
-      });
-      return;
-    }
-    if (c.name === "quit") quitBuffer(c.force);
-  }
-
-  // put a file's text into a block and name it. Used by ":e", the picker and a
-  // document load. The text goes INTO Neovim (it is the source of truth); the
-  // block's copy follows from a resync.
-  function openInto(block, path, contents) {
-    block.path = path;
-    block.dirty = false;
-    cmdline.error = "";
-    dirty = true;
-    if (nv) {
-      queue(async () => {
-        // Load INTO the block's own buffer. If it has none yet, make one. This
-        // keeps one buffer per block (G5): a load replaces this block's text, and
-        // no other block's buffer is touched.
-        if (block.nvBuf === null && nv.newBuffer) {
-          const made = await nv.newBuffer(String(contents).split("\n"));
-          if (made && made.ok) block.nvBuf = made.bufferId;
-        }
-        if (block.nvBuf === null) {
-          // no buffer API (a browser run): fall back to the old single-buffer load
-          const r = await nv.open(String(contents).split("\n"));
-          if (r && r.ok) applyNvimState(r);
-        } else {
-          // into the block's own buffer: replace ITS lines (buffer 0 = current,
-          // which useBuffer just made it), then read back
-          await useBlockBuffer(block);
-          const r = await nv.setLines(String(contents).split("\n"));
-          if (r && r.ok) applyNvimState(r);
-        }
-        // Name the buffer after the file, so Neovim owns the path and the next
-        // sync reports it (gryce no longer guesses the name).
-        if (nv.name) {
-          const nr = await nv.name(path);
-          if (nr && nr.ok) applyNvimState(nr);
-        }
-        block.path = path;
-        block.dirty = false; // it now matches the file on disk
-        settleView(true);
-        hud();
-      });
-    } else {
-      block.text = contents;
-      block.caret = 0;
-      block.dirty = false;
-      settleView(true);
-    }
-    flash(`loaded ${files.basename(path)}`);
-  }
-
-  // ":q" (and the tail of ":wq"): drop the block, refusing if it is dirty and
-  // not forced. Never removes the last block: an empty one is left instead.
-  function quitBuffer(force) {
-    const b = bk();
-    if (dirtyWork(b) && !force) {
-      cmdline.error = "unsaved changes (use :q! to discard)";
-      flash(cmdline.error);
-      done(false);
-      return;
-    }
-    b.path = null;
-    b.dirty = false;
-    dirty = true;
-    if (nv) {
-      queue(async () => {
-        // ":q" empties the block. With one buffer per block (G5) that is a
-        // set_lines on its OWN buffer, not a shared open -- no other block is
-        // touched.
-        let r;
-        if (b.nvBuf !== null && nv.setLines) {
-          await useBlockBuffer(b);
-          r = await nv.setLines([""]);
-        } else {
-          r = await nv.open([""]);
-        }
-        if (r && r.ok) applyNvimState(r);
-        if (nv.name && b.nvBuf !== null) {
-          const nr = await nv.name("");
-          if (nr && nr.ok) applyNvimState(nr);
-        }
-        settleView(true);
-        hud();
-      });
-    } else {
-      b.text = "";
-      b.caret = 0;
-      settleView(true);
-    }
-    done(false);
   }
 
   // mark the frame dirty and re-settle the view if the field moved; refresh the hud
@@ -1405,14 +1198,11 @@ export async function run(canvas, ui = {}) {
       doc: serialize.toDoc(bufs), // exactly what save would write
       text: b.text, // the active block's text (the common case)
       caret: b.caret,
-      // Derived live, not from the stored keys.mode: opening gryce's own line
-      // (C-b :) sets cmdline.open but never round-trips Neovim, so the stored
-      // mode would lag behind. gryceMode() folds cmdline.open in.
+      // Derived live from Neovim's mode and the line we are mirroring.
       mode: gryceMode(nvimMode), // "insert" | "normal" | "command"
       nvimMode, // the raw Neovim mode string ("n", "i", "v", ...)
       buftype: nvimBuftype, // "", "terminal", ... -- the active buffer's type
       cmdline: {
-        open: cmdline.open, line: cmdline.line, error: cmdline.error,
         // Neovim's own line (a bare ":" / "/" in normal mode), so a test can see
         // exactly what the bottom line shows and where its caret is.
         nvim: { open: nvimCmdline.open, type: nvimCmdline.type, line: nvimCmdline.line, pos: nvimCmdline.pos },
@@ -1518,24 +1308,18 @@ export async function run(canvas, ui = {}) {
   // crisp and legible at any camera zoom, which the surface is not. Text is set
   // via textContent on child spans, never innerHTML, so a path with "<" is safe.
   //
-  // Two lines can be up, and both look the same:
-  //   - Neovim's own ":" / "/" (normal mode): streamed live in sync(), with a
-  //     caret at the real command-line position. This is what a bare ":" gives.
-  //   - gryce's small line (C-b :): still gryce's own until the ":e/:w" commands
-  //     it carries migrate to Neovim, so it is drawn from `cmdline`.
+  // Neovim owns the command line. What the bottom line shows, in priority order:
+  //   1. the grid's message grid (G4): the cmdline Neovim is editing, a
+  //      message it just printed, or an error -- with Neovim's own colours;
+  //   2. the getCmdline() readback, as before (the fallback with no grid).
+  // Neovim reports the cmdline as a distinct mode ("cmdline_normal" for ":",
+  // "cmdline_insert" for a search), so the caret is drawn only then -- a message
+  // leaves the cursor at 0,0 and would otherwise grow a stray block.
   function drawCmdline() {
     if (!cmdEl) return;
-    // What the bottom line shows, in priority order:
-    //   1. gryce's own ":" line (C-b :), still gryce's until milestone 6;
-    //   2. the grid's message grid (G4): the cmdline Neovim is editing, a
-    //      message it just printed, or an error -- with Neovim's own colours;
-    //   3. the getCmdline() readback, as before (the fallback with no grid).
-    // Neovim reports the cmdline as a distinct mode ("cmdline_normal" for ":",
-    // "cmdline_insert" for a search), so the caret is drawn only then -- a message
-    // leaves the cursor at 0,0 and would otherwise grow a stray block.
     const cmdlineOpen = String((grid && grid.mode) || "").startsWith("cmdline");
     const msg = grid ? messageLine(grid.message, { cmdlineOpen }) : { lines: [], caret: null };
-    const show = cmdline.open || msg.lines.length > 0 || nvimCmdline.open;
+    const show = msg.lines.length > 0 || nvimCmdline.open;
     if (show) cmdEl.dataset.show = "";
     else delete cmdEl.dataset.show;
     if (!show) return;
@@ -1549,15 +1333,6 @@ export async function run(canvas, ui = {}) {
       cmdEl.append(span);
       return span;
     };
-
-    if (cmdline.open) {
-      // gryce's own line: text, then a caret block, then any error.
-      append(":");
-      append(cmdline.line);
-      append(" ", "caret");
-      if (cmdline.error) append(`  ${cmdline.error}`, "err");
-      return;
-    }
 
     // The grid's message line: runs of Neovim's own coloured text, joined with
     // newlines for a multi-line message, with the caret IN the row Neovim put it.
