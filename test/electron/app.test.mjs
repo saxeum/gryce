@@ -394,7 +394,7 @@ test("typing past the sheet's width runs into the sheet to the right", async () 
   assert.ok(s.sheet.occupied.includes("1,0"), "and the overflow is on the sheet to the right");
 });
 
-test("C-b v hides the other sheets, leaving the active one alone", async () => {
+test("C-b v toggles the sheet grid", async () => {
   await reset();
   await b.type("mine");
   let s = await state();
@@ -404,7 +404,7 @@ test("C-b v hides the other sheets, leaving the active one alone", async () => {
   await b.gryce("v");
   await frame();
   s = await state();
-  assert.equal(s.view.sheets, false, "C-b v turns the lattice off");
+  assert.equal(s.view.sheets, false, "C-b v turns the sheet grid off");
   // the occupied set now reflects only the active block, so it is a subset
   assert.ok(s.sheet.occupied.every((id) => id === "0,0"), "only the active sheet's paper remains");
 
@@ -413,15 +413,33 @@ test("C-b v hides the other sheets, leaving the active one alone", async () => {
   assert.equal((await state()).view.sheets, true, "and C-b v turns it back on");
 });
 
-test("the graticule is drawn, and toggles off", async () => {
+test("C-b g and C-b v toggle the graticule and sheet grid independently", async () => {
   await reset();
-  await b.type("x");
-  const on = await gridPixels();
-  assert.ok(on > 1000, `graticule drawn when on (${on} px)`);
+  let s = await state();
+  assert.equal(s.view.grid, true, "graticule on by default");
+  assert.equal(s.view.sheets, true, "sheet grid on by default");
   await b.gryce("g");
   await frame();
-  const off = await gridPixels();
-  assert.ok(off < on / 5, `graticule mostly gone when off (${off} vs ${on})`);
+  assert.equal(await b.eval("gryceRenderOnce()"), null, "renders with the graticule off");
+  s = await state();
+  assert.equal(s.view.grid, false, "C-b g turns the graticule off");
+  assert.equal(s.view.sheets, true, "leaving the sheet grid on");
+  await b.gryce("v");
+  await frame();
+  assert.equal(await b.eval("gryceRenderOnce()"), null, "renders with both off");
+  s = await state();
+  assert.equal(s.view.sheets, false, "C-b v turns the sheet grid off");
+  assert.equal(s.view.grid, false, "graticule stays off");
+  await b.gryce("g");
+  await frame();
+  assert.equal(await b.eval("gryceRenderOnce()"), null, "renders with only the sheet grid off");
+  s = await state();
+  assert.equal(s.view.grid, true, "C-b g turns the graticule back on");
+  assert.equal(s.view.sheets, false, "sheet grid stays off");
+  await b.gryce("v");
+  await frame();
+  s = await state();
+  assert.equal(s.view.sheets, true, "C-b v turns the sheet grid back on");
 });
 
 test("the view holds the block's field: typing does not drag the text sideways", async () => {

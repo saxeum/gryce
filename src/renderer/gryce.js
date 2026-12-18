@@ -36,7 +36,7 @@
  *   double click    put the caret where you clicked, settle a whole sheet
  *   Tab / shift+Tab cycle the text blocks, each settled on a whole sheet
  *   C-b g           toggle the graticule
- *   C-b v           show / hide the other sheets (float the active one alone)
+ *   C-b v           show / hide the sheet grid (lattice)
  *
  * The zoom steps (ctrl+wheel, ctrl +/-) get finer once the camera is zoomed in
  * past the comfort zoom (view.zoomDamp), so a step close in is a small move on
@@ -266,15 +266,11 @@ export async function run(canvas, ui = {}) {
     }
     const occ = occupiedCache;
     // The active block's own sheets, so its paper can be drawn on top of any
-    // other block that shares them. When sheets are off, only the active block's
-    // own sheets count -- the rest of the lattice is gone and the sheet you are
-    // writing on floats alone.
+    // other block that shares them.
     const mine = activeOccupiedCache;
-    const keep = cam.sheets ? null : mine;
     const occKey = [...occ].join("|");
     const mineKey = [...mine].join("|");
-    const keepKey = keep ? [...keep].join("|") : "*";
-    const key = `${rPx.toFixed(2)}|${cam.lon0.toFixed(4)}|${cam.lat0.toFixed(4)}|${cam.curv.toFixed(4)}|${w}x${h}|${occKey}|${mineKey}|${keepKey}`;
+    const key = `${rPx.toFixed(2)}|${cam.lon0.toFixed(4)}|${cam.lat0.toFixed(4)}|${cam.curv.toFixed(4)}|${w}x${h}|${occKey}|${mineKey}`;
     if (key === latticeKey) return;
     const inView = sheet.sheetsInView(cam.lon0, cam.lat0, halfLon, halfLat, mm);
     const empties = [];
@@ -285,8 +281,7 @@ export async function run(canvas, ui = {}) {
     const halfRad = (GRID_PX / 2) / rPx;
     for (const { i, j } of inView) {
       const id = `${i},${j}`;
-      const here = occ.has(id) && (!keep || keep.has(id));
-      if (here) {
+      if (occ.has(id)) {
         // typed into: it is paper now. A faint fill so the glyphs sit on a sheet,
         // and a firmer border.
         const corners = sheet.sheetCorners(i, j, mm);
@@ -298,7 +293,7 @@ export async function run(canvas, ui = {}) {
           activeFills.push(geometry.pageFill(corners, 24, COLOR_SHEET_FILL));
           activeEdges.push(geometry.pageBorder(corners, halfRad, 24, COLOR_SHEET_EDGE));
         }
-      } else if (cam.sheets) {
+      } else {
         // an empty slot: a faint outline only, "where you could create a sheet"
         empties.push(geometry.pageBorder(sheet.sheetCorners(i, j, mm), halfRad, 24, COLOR_SHEET_EMPTY));
       }
@@ -1385,7 +1380,7 @@ export async function run(canvas, ui = {}) {
       el.textContent =
         `${bk().text.length} chars · ${buffers.count(bufs)} block${buffers.count(bufs) > 1 ? "s" : ""}` +
         ` · ${formatAngle(cam.lat0, "lat")} ${formatAngle(cam.lon0, "lon")}` +
-        ` · cam ${cam.camZoom.toFixed(2)}x · font ${((text.FONT * 180) / Math.PI).toFixed(2)}°/glyph · curv ${cam.curv.toFixed(2)} · ${cam.grid ? "grid" : "no grid"}`;
+        ` · cam ${cam.camZoom.toFixed(2)}x · font ${((text.FONT * 180) / Math.PI).toFixed(2)}°/glyph · curv ${cam.curv.toFixed(2)} · ${cam.grid ? "grid" : "no grid"} ${cam.sheets ? "sheets" : "no sheets"}`;
     }
   }
 
@@ -1623,10 +1618,10 @@ export async function run(canvas, ui = {}) {
       gl.uniform1f(U.Fade, 1);
       gl.uniform4fv(U.Color, COLOR_GRID);
       gl.drawArrays(gl.TRIANGLES, 0, gridBuf.length / geometry.STRIDE);
-
-      // The page lattice under the graticule: filled sheets first (so their glyphs
-      // sit on paper), then the empty slots as outlines. Drawn before the text so
-      // nothing covers a glyph.
+    }
+    // The sheet grid (page lattice) is its own toggle: the empty slots, filled
+    // sheets and borders, drawn under the text so nothing covers a glyph.
+    if (cam.sheets) {
       latticeFor(rPx, key);
       if (latticeFill.length) draw(latticeFill, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
       if (latticeEmpty.length) draw(latticeEmpty, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
@@ -1679,8 +1674,8 @@ export async function run(canvas, ui = {}) {
     for (const i of order) {
       if (i === active) {
         // the active block's own paper over the others, then its text on its paper
-        if (cam.grid && activePaperFill.length) draw(activePaperFill, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
-        if (cam.grid && activePaperEdge.length) draw(activePaperEdge, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
+        if (cam.sheets && activePaperFill.length) draw(activePaperFill, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
+        if (cam.sheets && activePaperEdge.length) draw(activePaperEdge, { colour: [1, 1, 1, 1], solid: 1, fade: 1 });
       }
       paintBlock(bufs.blocks[i], i, i === active);
     }

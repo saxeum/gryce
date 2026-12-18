@@ -45,8 +45,8 @@ export const COMMANDS = {
   // "=" is the comfort zoom: a whole sheet across the frame.
   "=": "comfortZoom",
   g: "toggleGrid",
-  // show / hide the other sheets: "v" (visible) leaves the active sheet floating
-  // alone in space, the rest of the lattice gone.
+  // show / hide the sheet grid (page lattice): "v" (visible) toggles the
+  // sheet outlines/paper independently of the graticule ("g").
   v: "toggleSheets",
   // the curvature of the sheet: "," flatter, "." rounder (0 = flat plane,
   // 1 = a unit cylinder, like a curved monitor)
@@ -80,7 +80,7 @@ export const HELP_ROWS = [
   { key: "+ / -", what: "zoom the camera in / out" },
   { key: "=", what: "comfort zoom: a whole sheet across the frame" },
   { key: "g", what: "toggle the graticule" },
-  { key: "v", what: "show / hide the other sheets (float one alone)" },
+  { key: "v", what: "toggle the sheet grid (page lattice)" },
   { key: ", / .", what: "sheet flatter / rounder" },
   { key: "[ / ]", what: "polar cap smaller / larger" },
   { key: "arrows", what: "nudge the camera (the pointer is the primary way)" },

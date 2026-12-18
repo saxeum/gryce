@@ -67,7 +67,8 @@ it. (See `docs/keymap-proposal.md`.)
 | `s` / `o` | save / open the gryce document (JSON) |
 | `+` / `-` | grow / shrink the font (compensating the camera, see below) |
 | `=` | comfort zoom: the block's field across the frame |
-| `g` | toggle the graticule |
+| `g` | toggle the graticule (the 15° surface grid) |
+| `v` | toggle the sheet grid (page lattice) |
 | `[` / `]` | polar cap smaller / larger |
 | `t` | leave terminal job mode (a terminal you opened with `:terminal`) |
 | `?` / `h` | the cheat-sheet |
