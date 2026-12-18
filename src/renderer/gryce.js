@@ -1223,15 +1223,25 @@ export async function run(canvas, ui = {}) {
   function settleView(now = false, force = false) {
     const b = bk();
     const a = text.fieldAim(b.text, b.caret, m(), b.origin);
-    if (cam.pageFramed && !force) {
-      const { w, h } = size();
-      const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
-      view.followCaretLat(cam, a.lat, h, rPx, { bottomMargin: m().lineH * rPx });
+    const { w, h } = size();
+    const rPx = view.BASE_FRACTION * Math.min(w, h) * cam.camZoom;
+    const margin = { bottomMargin: m().lineH * rPx };
+    if (force) {
+      cam.manual = false;
+      cam.pageFramed = false;
+    }
+    if (cam.pageFramed) {
+      view.followCaretLat(cam, a.lat, h, rPx, margin);
       dirty = true;
       return;
     }
-    if (cam.manual && !force) return;
-    cam.manual = false;
+    if (cam.manual) {
+      // A hand still owns the camera (drag/wheel), so do not recentre it on
+      // every keystroke -- but never let j/k or typing walk the caret out of
+      // the viewport: pan just enough to keep it visible at the edge.
+      if (view.followCaretLat(cam, a.lat, h, rPx, margin)) dirty = true;
+      return;
+    }
     cam.pageFramed = false;
     (now ? view.snapAim : view.aimAt)(cam, a.lon, a.lat);
   }

@@ -488,6 +488,35 @@ test("a double click hands the camera back after a manual pan", async () => {
   assert.ok(near(after.view.lon0, after.fieldAt.lon, 1e-4), "and framed the field");
 });
 
+test("j/k keeps the caret in view after a manual canvas scroll", async () => {
+  await reset();
+  assert.ok(SANDBOX, "the runner provided a sandbox dir");
+  const fs = await import("node:fs");
+  fs.writeFileSync(`${SANDBOX}/scroll-lines.txt`, Array.from({ length: 160 }, (_, i) => `line ${i} of the big file`).join("\n"));
+  await b.key("Escape");
+  await b.key(":");
+  await b.type("e scroll-lines.txt");
+  await b.key("Enter");
+  await b.eval("new Promise(r => setTimeout(r, 300))");
+  // scroll the canvas by hand: the camera is manual now, caret still inside
+  await b.wheel(+300);
+  await frame();
+  const scrolled = await state();
+  assert.equal(scrolled.view.manual, true, "the wheel took the camera by hand");
+  // move down with j until the caret would leave the viewport: the view must follow
+  for (let i = 0; i < 120; i++) await b.key("j");
+  const down = await state();
+  const yDown = down.h / 2 - (down.caretAt.lat - down.view.lat0) * down.radiusPx;
+  assert.ok(yDown >= 0 && yDown <= down.h, `caret stays in view moving down (y=${yDown.toFixed(1)})`);
+  assert.notEqual(down.view.lat0, scrolled.view.lat0, "the camera followed the caret");
+  // move back up with k: the view follows up again, never losing the caret
+  for (let i = 0; i < 120; i++) await b.key("k");
+  const up = await state();
+  const yUp = up.h / 2 - (up.caretAt.lat - up.view.lat0) * up.radiusPx;
+  assert.ok(yUp >= 0 && yUp <= up.h, `caret stays in view moving up (y=${yUp.toFixed(1)})`);
+  assert.notEqual(up.view.lat0, down.view.lat0, "the camera followed back up");
+});
+
 test("clicking places the caret and the view stays on the block's field", async () => {
   await reset();
   await b.type("abcdefghijklmnopqrstuvwxyz0123456789");
