@@ -210,17 +210,17 @@ test("journey: move the camera and the blocks", async () => {
   assert.ok(s.view.camZoom > 0, "camera is sane");
 });
 
-// The pointer as a selector: bare click sets Neovim's cursor, bare drag makes a
-// visual selection, bare double-click selects the word (phedit-style).
+// The pointer as a selector: shift gates Neovim's mouse events; shift+click sets
+// the cursor, shift+drag selects visually, shift+double-click selects the word.
 test("journey: select with the mouse", async () => {
   await reset();
   await b.journey("mouse selection", [
     ["type words", async () => { await b.type("alpha beta gamma"); }],
     ["drop to normal", () => b.key("Escape")],
     ["place the caret on a word", () => b.key("0")],
-    ["double-click the word", async () => {
+    ["shift+double-click the word", async () => {
       const p = await b.eval(`(() => { const s = gryceState; return { x: s.w / 2 / devicePixelRatio, y: s.h / 2 / devicePixelRatio }; })()`);
-      await b.dblclick(Math.round(p.x), Math.round(p.y));
+      await b.dblclick(Math.round(p.x), Math.round(p.y), { shift: true });
     }],
     ["yank the selection", () => b.key("y")],
   ]);

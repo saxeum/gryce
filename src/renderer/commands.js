@@ -92,15 +92,15 @@ export const HELP_ROWS = [
 // The pointer's own map, shown under the keyboard rows: bare pointer is Neovim's
 // (like phedit); mouse+modifier gestures are the surface meta commands.
 export const HELP_POINTER = [
-  { key: "click / drag", what: "Neovim: place the cursor, select (visual)" },
-  { key: "double-click", what: "Neovim: select the word" },
-  { key: "wheel", what: "Neovim: scroll the buffer" },
-  { key: "ctrl+drag", what: "rotate the balloon" },
-  { key: "ctrl+click", what: "activate the sheet, caret at its 0,0" },
-  { key: "ctrl/alt+wheel", what: "zoom the camera" },
-  { key: "ctrl+shift+wheel", what: "turn the balloon north/south" },
+  { key: "click / drag", what: "pick block / rotate the balloon" },
+  { key: "wheel", what: "scroll the canvas (turn the balloon)" },
+  { key: "double-click", what: "frame the clicked sheet: 80% width, top-aligned" },
+  { key: "ctrl+click", what: "activate the sheet, caret at its 0,0 (new sheet if empty)" },
   { key: "alt+drag", what: "move a block; it snaps to a sheet" },
-  { key: "double-click sheet", what: "frame the clicked sheet: 80% width, top-aligned" },
+  { key: "ctrl/alt+wheel", what: "zoom the camera" },
+  { key: "shift+click/drag", what: "Neovim: set cursor / visual selection" },
+  { key: "shift+double-click", what: "Neovim: select the word" },
+  { key: "shift+wheel", what: "Neovim: scroll the buffer" },
 ];
 
 // A literal prefix: pressing the prefix twice sends the prefix chord itself on

@@ -12,11 +12,13 @@ block is simply not drawn yet. Inactive blocks stay on the text path because
 Neovim only shows the active buffer. The grid's per-cell colour and selection
 are the reason to keep it (phedit does the same).
 
-Pointer input follows the same tmux-style split as the keyboard: **bare pointer
-events go to Neovim** (`nvim_input_mouse` press/drag/release/wheel, phedit-style);
-only mouse+modifier gestures with no Neovim equivalent are intercepted by gryce
-(`ctrl`+drag rotate, `ctrl`+click activate sheet, `ctrl`/`alt`+wheel zoom,
-`ctrl`+shift+wheel turn, `alt`+drag move block, `alt`+double-click comfort zoom).
+Pointer input follows the same tmux-style split as the keyboard: **all
+Neovim-destined mouse events are gated with `shift`** (`shift`+click/drag/
+double-click/wheel -> `nvim_input_mouse`). Bare pointer gestures belong to the
+surface (`click` picks a block/caret, `drag` rotates, `wheel` turns the canvas,
+`double-click` frames the clicked sheet at 80% width top-aligned), and only
+meta gestures with no Neovim equivalent use other modifiers (`ctrl`+click
+activate sheet, `ctrl`/`alt`+wheel zoom, `alt`+drag move block).
 
 ## 1. The decision, and why the old rule is now wrong
 

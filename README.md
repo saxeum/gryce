@@ -76,22 +76,23 @@ it. (See `docs/keymap-proposal.md`.)
 
 ### The pointer
 
-The rule mirrors the keyboard: **bare pointer is Neovim's (phedit-style);
-mouse+modifier is a gryce meta gesture that has no Neovim equivalent.**
+The rule mirrors the keyboard: **bare pointer is gryce's surface; `shift` gates
+the pointer to Neovim** (as originally decided). Only meta gestures with no
+Neovim equivalent use other modifiers.
 
 | gesture | owner | behaviour |
 | --- | --- | --- |
-| click | Neovim | set Neovim's cursor (focusing the block under the pointer) |
-| drag | Neovim | visual selection |
-| double-click text | Neovim | select the word |
-| double-click empty sheet | gryce | frame the clicked sheet: 80% width, top-aligned |
-| wheel | Neovim | scroll the buffer |
-| `ctrl`+drag | gryce | rotate the balloon |
-| `ctrl`+click | gryce | activate the sheet, caret at its (0,0) (new block if empty) |
+| click | gryce | pick the nearest block, place the caret, re-aim |
+| drag | gryce | rotate the balloon |
+| wheel | gryce | scroll the canvas: turn the balloon north/south |
+| double-click | gryce | frame the clicked sheet: 80% width, top-aligned |
+| `ctrl`+click | gryce | activate the sheet, caret at its (0,0) (new sheet if empty) |
 | `ctrl`+wheel / `alt`+wheel | gryce | zoom the camera |
-| `ctrl`+shift+wheel | gryce | turn the balloon north/south |
 | `alt`+drag | gryce | move the block under the pointer; snap to a sheet on release |
-| `alt`+double-click | gryce | frame the clicked sheet: 80% width, top-aligned |
+| **`shift`+click** | **Neovim** | set Neovim's cursor to that cell |
+| **`shift`+drag** | **Neovim** | visual selection |
+| **`shift`+double-click** | **Neovim** | select the word |
+| **`shift`+wheel** | **Neovim** | scroll the buffer |
 
 ### Files
 
@@ -157,17 +158,16 @@ pinned to the block rather than to the caret: it settles on the middle of the
 block's field -- an assumed 80 columns, so column 40 -- and holds there as you
 type, so the text does not drag sideways under a pinned caret. Latitude still
 follows the line you are on, so a tall block scrolls. Any manual rotation
-(ctrl+drag, `ctrl+arrows`, meta+wheel) releases the follow, so the camera never
+(drag, `ctrl+arrows`, bare wheel) releases the follow, so the camera never
 fights your hand; the next edit resumes it.
 
 There can be more than one text block on the balloon. `C-b c` makes a new block
 at the view centre when its sheet is empty (otherwise it focuses that sheet's
 block); `ctrl`+click activates the sheet under the pointer (starting
 a block there if the sheet is empty); `alt`+drag moves a block and snaps it to a
-sheet on release; `alt`+double-click (or double-click on an empty sheet) frames the clicked
-sheet at ~80% of the viewport width with its top edge at the top. A bare
-click focuses the block under the pointer and is forwarded to Neovim, so bare
-pointer input edits text like phedit. The block being edited is drawn from
+sheet on release; double-click frames the clicked sheet at ~80% of the viewport
+width with its top edge at the top. A bare click picks the nearest block and
+places the caret there; `shift` hands the pointer to Neovim. The block being edited is drawn from
 Neovim's grid (bright, with its colours) and carries the caret; the rest are
 dimmed. `C-b n` / `C-b p` cycle blocks and `C-b d` takes back an empty one.
 
